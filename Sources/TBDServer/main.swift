@@ -48,10 +48,13 @@ case .launch(let daemonPath, let logPath):
         writeStandardError("TBDServer: \(reason)\n")
         exit(1)
     }
-case .job:
-    writeStandardError("TBDServer: --job is not built yet\n")
-    exit(1)
-case .serve:
-    writeStandardError("TBDServer: --serve is not built yet\n")
-    exit(1)
+case .job(let launchDirectory, let daemonPath, let logPath):
+    // `--serve` is this same executable, like `--job` itself.
+    guard let helperExecutable = Bundle.main.executablePath else {
+        exit(JobCommand.fail("TBD Server cannot find its own executable", launchDirectory: launchDirectory))
+    }
+    exit(JobCommand.run(launchDirectory: launchDirectory, daemonPath: daemonPath, logPath: logPath,
+                        helperExecutable: helperExecutable))
+case .serve(let launchDirectory, let daemonPath, let logPath):
+    exit(await ServeCommand.run(launchDirectory: launchDirectory, daemonPath: daemonPath, logPath: logPath))
 }
