@@ -49,7 +49,7 @@ these steps in order.
   rewrites those very files in place. That is how the procedure updates
   itself, and an environment marker holds it to a single hop.
 - **Builds** the same products `scripts/restart.sh` builds — `TBDDaemon`,
-  `TBDApp`, `TBDCLI`, `TBDHolder` and `TBDPeerHelper` — through
+  `TBDApp`, `TBDCLI`, `TBDHolder`, `TBDPeerHelper` and `TBDServer` — through
   `scripts/swift-safe`, with the same shared module cache. With the update
   source at `release`, it downloads and verifies the published build instead
   and compiles only `TBDApp`; see "Where the binaries come from". A failed build
@@ -268,7 +268,7 @@ woken, and how many could not be.
 By default `tbd update` compiles every product in the update clone. The
 release workflow (`.github/workflows/release.yml`) also publishes a release
 build for every commit on `main` whose tests passed: `TBDDaemon`, `TBDCLI`,
-`TBDHolder` and `TBDPeerHelper`, with their resource bundles,
+`TBDHolder`, `TBDPeerHelper` and `TBDServer`, with their resource bundles,
 in the `main-builds` prerelease on GitHub. With the update source set to
 `release`, `tbd update` installs that build and compiles only `TBDApp`, which
 cannot yet run from a build made on another machine.

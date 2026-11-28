@@ -59,13 +59,17 @@ BUILD_IDENTITY_PATHSPECS=(
 #   TBDPeerHelper  the shadow-peer helper for remote peer messaging
 #                  (ShadowPeerHelperProcessSpawner). Missing, a remote lane
 #                  fails to arm with executableMissing.
+#   TBDServer      the helper app's executable (TBD Server.app), which launches
+#                  the daemon outside the app's coalition when
+#                  daemon_launch_helper_enabled is on. Missing, the install
+#                  step has nothing to bundle and the daemon launches directly.
 #
 # Every product here is all-or-nothing: a helper that fails to compile stops
 # the restart or update the same way a daemon that fails to compile does. That
 # is deliberate. Each helper degrades gracefully at runtime when it is ABSENT,
 # and that graceful path is exactly how a never-built helper went unnoticed;
 # building it as a warning would put the same silent degradation one scroll
-# above the "Daemon ready" line. The holder and peer helper depend on
+# above the "Daemon ready" line. The holder, peer helper and server depend on
 # TBDKernel and nothing else, and the CLI on TBDShared, TBDKernel and packages
 # the daemon also links, so a helper that
 # fails while the daemon builds is a broken tree, and a broken tree is what a
@@ -75,7 +79,7 @@ BUILD_IDENTITY_PATHSPECS=(
 # target in Package.swift, so a rename or typo fails there and not on the next
 # restart.
 # shellcheck disable=SC2034 # consumed by the two scripts that source this file
-RUNTIME_PRODUCTS=(TBDDaemon TBDApp TBDCLI TBDHolder TBDPeerHelper)
+RUNTIME_PRODUCTS=(TBDDaemon TBDApp TBDCLI TBDHolder TBDPeerHelper TBDServer)
 
 # MARK: - Build identity
 

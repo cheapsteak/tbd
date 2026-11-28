@@ -231,6 +231,20 @@ let package = Package(
             ],
             path: "Sources/TBDHolder"
         ),
+        // TBD Server: the helper app (`TBD Server.app`) that launches the
+        // daemon as a one-shot launchd job outside any GUI app's coalition,
+        // behind `daemon_launch_helper_enabled`. The bundle's `Info.plist`
+        // sits beside the sources and is excluded from the target; the
+        // install step copies it into the bundle.
+        //
+        // Depends on `TBDKernel` alone, like the other helpers: the launch
+        // contract it shares with the daemon lives there.
+        .executableTarget(
+            name: "TBDServer",
+            dependencies: ["TBDKernel"],
+            path: "Sources/TBDServer",
+            exclude: ["Info.plist"]
+        ),
         .systemLibrary(
             name: "CComrakFFI",
             path: "Sources/CComrakFFI"
@@ -489,6 +503,11 @@ let package = Package(
                 // library nor `TBDShared` through it.
                 "TestSupport",
             ]
+        ),
+        // The helper's own suite: argument grammar and the bundle plist.
+        .testTarget(
+            name: "TBDServerTests",
+            dependencies: ["TBDServer", "TBDKernel", "TestSupport"]
         ),
     ]
 )

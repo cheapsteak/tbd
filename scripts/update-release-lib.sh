@@ -36,7 +36,7 @@ RELEASE_ALREADY_CURRENT=6
 # its bundles sit beside it. Publishing TBDApp in the asset is a separate
 # change.
 # shellcheck disable=SC2034 # read by update.sh and scripts/ci/package-release.sh
-RELEASE_PRODUCTS=(TBDDaemon TBDCLI TBDHolder TBDPeerHelper)
+RELEASE_PRODUCTS=(TBDDaemon TBDCLI TBDHolder TBDPeerHelper TBDServer)
 # shellcheck disable=SC2034 # read by update.sh
 RELEASE_LOCAL_PRODUCTS=(TBDApp)
 
