@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Testing
+import DaemonTestSupport
 
 @testable import TBDDaemonLib
 @testable import TBDShared
@@ -98,5 +99,26 @@ struct DaemonLaunchHelperFlagTests {
         config.daemonLaunchHelperEnabled = true
         let decoded = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
         #expect(decoded.daemonLaunchHelperEnabled == true)
+    }
+
+    @Test func theRouterPersistsAnExplicitChoice() async throws {
+        let db = try TBDDatabase(inMemory: true)
+        let router = RPCRouter(
+            db: db,
+            lifecycle: WorktreeLifecycle(db: db, git: GitManager(), hooks: HookResolver(), leftoverTmuxProbe: .absent),
+            startTime: Date(), actuationLog: makeTestActuationLog())
+        #expect(RPCMethod.configSetDaemonLaunchHelperEnabled == "config.setDaemonLaunchHelperEnabled")
+        let response = await router.handle(try RPCRequest(
+            method: RPCMethod.configSetDaemonLaunchHelperEnabled,
+            params: ConfigSetDaemonLaunchHelperEnabledParams(enabled: false)))
+        #expect(response.success)
+        let record = try #require(try await fetchConfigRecord(db))
+        #expect(record.daemon_launch_helper_enabled == false)
+        #expect(try await db.config.get().daemonLaunchHelperEnabled == false)
+        let on = await router.handle(try RPCRequest(
+            method: RPCMethod.configSetDaemonLaunchHelperEnabled,
+            params: ConfigSetDaemonLaunchHelperEnabledParams(enabled: true)))
+        #expect(on.success)
+        #expect(try await db.config.get().daemonLaunchHelperEnabled == true)
     }
 }

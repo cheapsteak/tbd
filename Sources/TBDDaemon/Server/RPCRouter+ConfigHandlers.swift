@@ -581,4 +581,15 @@ extension RPCRouter {
         subscriptions.broadcast(delta: .modelProfilesChanged)
         return .ok()
     }
+
+    /// Persist the daemon-launch-helper gate (default OFF, soaking). No live
+    /// switch: a launcher reads the column when it starts a daemon.
+    func handleConfigSetDaemonLaunchHelperEnabled(_ paramsData: Data) async throws -> RPCResponse {
+        let params = try decoder.decode(
+            ConfigSetDaemonLaunchHelperEnabledParams.self, from: paramsData)
+        try await db.config.setDaemonLaunchHelperEnabled(params.enabled)
+        // Reuse the existing config-change channel so the app reloads Config.
+        subscriptions.broadcast(delta: .modelProfilesChanged)
+        return .ok()
+    }
 }

@@ -970,6 +970,18 @@ public struct ConfigStore: Sendable {
         }
     }
 
+    /// Persist the daemon-launch-helper gate. Written on every call, so either
+    /// value is the explicit gesture that lifts the column out of NULL. Read
+    /// only when a launcher starts a daemon, so it never moves a running one.
+    public func setDaemonLaunchHelperEnabled(_ enabled: Bool) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE config SET daemon_launch_helper_enabled = ? WHERE id = ?",
+                arguments: [enabled, Self.singletonID]
+            )
+        }
+    }
+
     /// Persist the schedule-based PR polling gate. Written on every call, so
     /// either value is the explicit gesture that lifts the column out of NULL.
     public func setPRPollScheduleEnabled(_ enabled: Bool) async throws {

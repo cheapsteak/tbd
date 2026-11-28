@@ -1100,6 +1100,8 @@ public final class RPCRouter: Sendable {
                 return try await handleConfigSetRemoteTranscriptLiveSyncEnabled(request.paramsData)
             case RPCMethod.configSetCloneCheckoutEnabled:
                 return try await handleConfigSetCloneCheckoutEnabled(request.paramsData)
+            case RPCMethod.configSetDaemonLaunchHelperEnabled:
+                return try await handleConfigSetDaemonLaunchHelperEnabled(request.paramsData)
             case RPCMethod.remoteProviders:
                 return try await handleRemoteProviders()
             case RPCMethod.remoteSessions:

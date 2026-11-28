@@ -550,6 +550,11 @@ public enum RPCMethod {
     /// Reading needs no method of its own: `config.get` carries the resolved
     /// value.
     public static let configSetCloneCheckoutEnabled = "config.setCloneCheckoutEnabled"
+    /// The daemon-launch-helper gate (`daemon_launch_helper_enabled`). Read when
+    /// a launcher starts a daemon, so it takes effect at the next daemon launch
+    /// and never moves a running daemon. Reading needs no method of its own:
+    /// `config.get` carries the resolved value.
+    public static let configSetDaemonLaunchHelperEnabled = "config.setDaemonLaunchHelperEnabled"
     /// Per-profile opt-out from the balancing pool. Reading needs no method of
     /// its own: the opt-out is already carried in `model.profiles` as
     /// `ModelProfile.poolOptOut`.
@@ -4004,6 +4009,12 @@ public struct ConfigSetRemoteLiveSyncEnabledParams: Codable, Sendable {
 
 /// Params for `config.setCloneCheckoutEnabled`.
 public struct ConfigSetCloneCheckoutEnabledParams: Codable, Sendable {
+    public var enabled: Bool
+    public init(enabled: Bool) { self.enabled = enabled }
+}
+
+/// Params for `config.setDaemonLaunchHelperEnabled`.
+public struct ConfigSetDaemonLaunchHelperEnabledParams: Codable, Sendable {
     public var enabled: Bool
     public init(enabled: Bool) { self.enabled = enabled }
 }
