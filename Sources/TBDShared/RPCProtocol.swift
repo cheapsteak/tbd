@@ -4763,13 +4763,23 @@ public struct DaemonStatusResult: Codable, Sendable {
     /// update checker is not running (`update_mode` is `off`) or has not
     /// completed a check yet.
     public let update: UpdateStatus?
+    /// `TBD_LAUNCH_MODE` this daemon was launched with (`helper`); nil on a
+    /// direct launch and on an older daemon.
+    public let launchMode: String?
+    /// Why a helper launch fell back to a direct one; nil otherwise.
+    public let launchFallbackReason: String?
+    /// The helper version that launched this daemon; nil on a direct launch.
+    public let helperVersion: String?
     public init(
         version: String,
         uptime: TimeInterval,
         connectedClients: Int,
         executablePath: String? = nil,
         buildIdentity: BuildIdentity? = nil,
-        update: UpdateStatus? = nil
+        update: UpdateStatus? = nil,
+        launchMode: String? = nil,
+        launchFallbackReason: String? = nil,
+        helperVersion: String? = nil
     ) {
         self.version = version
         self.uptime = uptime
@@ -4777,6 +4787,9 @@ public struct DaemonStatusResult: Codable, Sendable {
         self.executablePath = executablePath
         self.buildIdentity = buildIdentity
         self.update = update
+        self.launchMode = launchMode
+        self.launchFallbackReason = launchFallbackReason
+        self.helperVersion = helperVersion
     }
 }
 
