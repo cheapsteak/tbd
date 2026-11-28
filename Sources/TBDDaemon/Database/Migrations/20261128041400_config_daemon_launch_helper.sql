@@ -1,0 +1,12 @@
+-- Gate for launching the daemon through the TBD Server helper app, outside any
+-- GUI app's launchd coalition (docs/specs/2026-11-22-daemon-launch-helper-design.md,
+-- "The flag"). The launch path is load-bearing for every session, so it soaks
+-- behind its own switch. It is read only at a daemon launch, by
+-- `TBDDaemon --launch-mode`: a change takes effect at the next launch and
+-- never moves a running daemon.
+--
+-- No DEFAULT clause, deliberately. ADD COLUMN ... DEFAULT would backfill every
+-- existing row, destroying the distinction between "nobody has chosen" (NULL)
+-- and "chose off" (0). The shipped default lives in exactly one place:
+-- Config.daemonLaunchHelperDefault.
+ALTER TABLE config ADD COLUMN daemon_launch_helper_enabled INTEGER;
