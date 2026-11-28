@@ -1,6 +1,6 @@
 # TBDKernel
 
-The contract the helper programs share with the daemon: the holder's wire protocol, framing, rendezvous paths and creation lock, the descriptor channel, the peer helper's frame codec and shadow peer record, and the process helpers and paths those need. `TBDHolder` and `TBDPeerHelper` depend on this module alone. Design: [`docs/specs/2026-10-30-helper-kernel-design.md`](../../docs/specs/2026-10-30-helper-kernel-design.md).
+The contract the helper programs share with the daemon: the holder's wire protocol, framing, rendezvous paths and creation lock, the descriptor channel, the peer helper's frame codec and shadow peer record, and the process helpers and paths those need, and TBD Server's launch contract: the helper's paths, launch-job label and environment names, the `launchctl` runner, resource-coalition reads and the responsible-process lookup. `TBDHolder` and `TBDPeerHelper` depend on this module alone. Design: [`docs/specs/2026-10-30-helper-kernel-design.md`](../../docs/specs/2026-10-30-helper-kernel-design.md).
 
 - **A declaration goes into the kernel only if a helper program or its tests need it,** directly or through another kernel declaration. Everything else goes into `TBDShared`.
 - **The kernel depends on no other module,** first-party or package.
