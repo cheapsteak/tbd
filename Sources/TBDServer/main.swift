@@ -17,6 +17,7 @@ let mode: ServerMode
 do {
     mode = try ServerMode.parse(Array(CommandLine.arguments.dropFirst()))
 } catch {
+    writeStandardError("TBDServer: \(error.localizedDescription)\n")
     writeStandardError(ServerMode.usage)
     exit(2)
 }

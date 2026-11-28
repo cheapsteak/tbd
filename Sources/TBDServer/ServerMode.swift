@@ -1,8 +1,10 @@
 import Foundation
 
 /// The command line did not name a mode TBD Server has.
-struct ServerUsageError: Error, Equatable {
+struct ServerUsageError: LocalizedError, Equatable {
     let message: String
+
+    var errorDescription: String? { message }
 }
 
 /// What one invocation of TBD Server was asked to do.
