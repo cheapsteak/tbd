@@ -927,21 +927,35 @@ struct EventDrivenTestClockSelfTests {
     /// a diagnostic-free hang, the worst failure shape available. It now
     /// reports the contract and releases the displaced consumer with `nil`.
     ///
-    /// The deliberately generous 10 s guards are what make the displacement
-    /// deterministic instead of a race against expiry: with nothing recorded,
-    /// whichever call parks first is still parked when the second arrives, so
-    /// exactly one displacement happens whichever order the executor picks.
-    /// Neither call sits out its guard on a healthy run — the displaced one
-    /// returns immediately and the `record` releases the survivor — so a
-    /// regression shows up as this test hanging, not as a slow pass.
+    /// Both guards take `TestDeadlines.saturatedPass`, as every bounded wait
+    /// in a fast-pass target must (`Tests/CLAUDE.md`, "No bounded wait in a
+    /// fast-pass target carries a literal deadline"). They are long so the
+    /// displacement is deterministic instead of a race against expiry: with
+    /// nothing recorded, whichever call parks first is still parked when the
+    /// second arrives, so exactly one displacement happens whichever order
+    /// the executor picks.
     ///
-    /// Those same generous guards are what the matcher below polices. The
+    /// The survivor's guard must also outlast a scheduling chain this test
+    /// does not control: the displaced call's continuation resuming, its inner
+    /// task group tearing down (cancelling its own hang-guard sleep), the
+    /// outer group handing that result to the test, and the test task running
+    /// `record`. In a saturated parallel pass each of those hops waits behind
+    /// other runnable tasks, and CI showed the chain outrunning a short
+    /// literal guard: the survivor reported "no value was recorded" with 0
+    /// values observed, or with "after-displacement" observed because `record`
+    /// landed just after its guard gave up. Neither call sits out its guard on
+    /// a healthy run — the displaced one returns immediately and the `record`
+    /// releases the survivor — so the length costs passing runs nothing, and a
+    /// regression shows up as a hang-guard diagnostic within the suite's
+    /// `.clockDriven` limit.
+    ///
+    /// Those same long guards are what the matcher below polices. The
     /// displaced wait returns in milliseconds, so a hang-guard diagnostic from
-    /// it would be pure fabrication — a "no value was recorded within 10 s" on
-    /// a call that never waited ten seconds, sending a reader after a fire
-    /// nobody owed. The matcher therefore accepts **only** the contract issue:
-    /// any timeout issue reaching it is unmatched, which `withKnownIssue`
-    /// surfaces as a real failure.
+    /// it would be pure fabrication — a "no value was recorded within …"
+    /// diagnostic on a call that never sat out its guard, sending a reader
+    /// after a fire nobody owed. The matcher therefore accepts **only** the
+    /// contract issue: any timeout issue reaching it is unmatched, which
+    /// `withKnownIssue` surfaces as a real failure.
     @Test("two concurrent next() calls report the single-consumer contract instead of hanging")
     func recorderReportsConcurrentConsumers() async {
         let recorder = FireRecorder<String>()
@@ -952,8 +966,8 @@ struct EventDrivenTestClockSelfTests {
         await withKnownIssue("a second next() displaces the first, which the contract forbids",
                              isIntermittent: false) {
             results = await withTaskGroup(of: String?.self, returning: [String?].self) { group in
-                group.addTask { await recorder.next(timeout: .seconds(10)) }
-                group.addTask { await recorder.next(timeout: .seconds(10)) }
+                group.addTask { await recorder.next(timeout: TestDeadlines.saturatedPass) }
+                group.addTask { await recorder.next(timeout: TestDeadlines.saturatedPass) }
                 var settled: [String?] = []
                 if let displaced = await group.next() { settled.append(displaced) }
                 // The displaced call is back, so the survivor is the one parked
