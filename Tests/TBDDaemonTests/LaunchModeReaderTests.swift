@@ -60,6 +60,28 @@ struct LaunchModeReaderTests: ~Copyable {
         #expect(LaunchModeReader.mode(home: home) == .helper(executablePath: expected))
     }
 
+    @Test func aColdWALDatabaseStillReads() throws {
+        do {
+            let queue = try DatabaseQueue(path: databasePath)
+            try queue.writeWithoutTransaction { db in
+                try db.execute(sql: "PRAGMA journal_mode = WAL")
+                try db.execute(sql: "CREATE TABLE config (id TEXT PRIMARY KEY, daemon_launch_helper_enabled INTEGER)")
+                try db.execute(sql: "INSERT INTO config VALUES ('singleton', 1)")
+                try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+            }
+        }
+        for suffix in ["-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: databasePath + suffix)
+            #expect(!FileManager.default.fileExists(atPath: databasePath + suffix))
+        }
+        let expected = KernelPaths.helperExecutable(
+            version: HelperVersion.current, environment: ["TBD_HOME": home]).path
+        #expect(LaunchModeReader.mode(home: home) == .helper(executablePath: expected))
+        for suffix in ["-wal", "-shm"] {
+            #expect(!FileManager.default.fileExists(atPath: databasePath + suffix))
+        }
+    }
+
     @Test(arguments: [nil, false, true] as [Bool?], [false, true])
     func bothReadersAgree(stored: Bool?, shippedDefault: Bool) {
         var record = ConfigRecord(id: "singleton")
