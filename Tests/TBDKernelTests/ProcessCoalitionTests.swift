@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import TBDKernel
@@ -12,6 +13,15 @@ struct ProcessCoalitionTests {
 
     @Test func listingContainsOwnProcess() {
         #expect(ProcessCoalition.allProcessIDs()?.contains(getpid()) == true)
+    }
+
+    @Test func listingIsCompleteNotTruncated() {
+        let pids = ProcessCoalition.allProcessIDs() ?? []
+        #expect(pids.contains(1))
+        let expected = Int(proc_listallpids(nil, 0))
+        #expect(expected > 0)
+        // Processes come and go between the two reads; allow a few percent.
+        #expect(abs(pids.count - expected) <= max(20, expected / 10))
     }
 
     @Test func anImpossiblePidReadsNil() {

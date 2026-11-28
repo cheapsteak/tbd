@@ -26,16 +26,17 @@ public enum ProcessCoalition {
 
     /// Every pid the kernel lists, or nil when the listing fails.
     public static func allProcessIDs() -> [pid_t]? {
-        let sizeNeeded = proc_listallpids(nil, 0)
-        guard sizeNeeded > 0 else { return nil }
+        // libproc's wrapper takes a buffer size in bytes but returns a count of pids.
+        let counted = proc_listallpids(nil, 0)
+        guard counted > 0 else { return nil }
         // Headroom: processes may start between the sizing and filling calls.
-        var pids = [pid_t](repeating: 0, count: Int(sizeNeeded) / MemoryLayout<pid_t>.size + 64)
-        let bytes = pids.withUnsafeMutableBytes { raw in
-            proc_listallpids(raw.baseAddress, Int32(raw.count))
+        let capacity = Int(counted) + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let filled = pids.withUnsafeMutableBytes { raw in
+            proc_listallpids(raw.baseAddress, Int32(capacity * MemoryLayout<pid_t>.size))
         }
-        guard bytes > 0 else { return nil }
-        let count = min(Int(bytes) / MemoryLayout<pid_t>.size, pids.count)
-        return pids.prefix(count).filter { $0 > 0 }
+        guard filled > 0 else { return nil }
+        return pids.prefix(min(Int(filled), capacity)).filter { $0 > 0 }
     }
 
     /// Pids other than `pid` in `pid`'s resource coalition; nil when `pid`'s own
