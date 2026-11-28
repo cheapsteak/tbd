@@ -26,9 +26,28 @@ switch mode {
 case .helperVersion:
     FileHandle.standardOutput.write(Data("\(HelperVersion.current)\n".utf8))
     exit(0)
-case .launch:
-    writeStandardError("TBDServer: --launch is not built yet\n")
-    exit(1)
+case .launch(let daemonPath, let logPath):
+    // The job runs this same executable as `--job`. Inside the bundle that is
+    // `Contents/MacOS/TBDServer`; in a bare SwiftPM build, the binary itself.
+    guard let helperExecutable = Bundle.main.executablePath else {
+        writeStandardError("TBDServer: cannot find its own executable\n")
+        exit(1)
+    }
+    let command = LaunchCommand(
+        daemonPath: daemonPath,
+        logPath: logPath,
+        environment: ProcessInfo.processInfo.environment,
+        helperExecutable: helperExecutable,
+        processContext: JobPlist.currentProcessContext()
+    )
+    switch await command.run() {
+    case .launched(let pid):
+        FileHandle.standardOutput.write(Data("\(pid)\n".utf8))
+        exit(0)
+    case .failed(let reason):
+        writeStandardError("TBDServer: \(reason)\n")
+        exit(1)
+    }
 case .job:
     writeStandardError("TBDServer: --job is not built yet\n")
     exit(1)
