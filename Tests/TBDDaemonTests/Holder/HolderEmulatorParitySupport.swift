@@ -814,16 +814,18 @@ enum EmulatorParity {
 
     // MARK: - The thread
 
-    /// Runs `body` on a thread the tests own, not on the cooperative pool, as the engine's
-    /// handover suites do (`onHandoverThread`): a body feeds a megabyte and walks thousands of
-    /// rows without suspending, and on CI's three-thread pool that would hold up every suite
-    /// waiting on it (`Tests/CLAUDE.md`, "A stall is a spell of 1–20 s"). The thread is checked by
-    /// name first, so a preference that stopped reaching the body fails instead of quietly putting
-    /// the work back on the pool. Suites that use it are `.serialized`, because `GateExecutor`
-    /// starts a thread for every job.
+    /// Runs `body` on a thread the tests own, below the cooperative pool's priority, as the
+    /// engine's handover suites do (`onHandoverThread`): a body feeds a megabyte and walks
+    /// thousands of rows without suspending, and on CI's three-thread pool that would hold up
+    /// every suite waiting on it (`Tests/CLAUDE.md`, "A stall is a spell of 1–20 s"). A thread
+    /// that outranks the pool would hold them up as well, by taking its cores, so the body runs
+    /// on a `.utility` thread of `BatchExecutor`. The thread is checked by name first, so a
+    /// preference that stopped reaching the body fails instead of quietly putting the work back
+    /// on the pool. Suites that use it are `.serialized`, because `BatchExecutor` starts a thread
+    /// for every job.
     static func onOwnThread(_ body: () throws -> Void) async throws {
-        try await withTaskExecutorPreference(GateExecutor.shared) {
-            #expect(threadName() == GateExecutor.threadName)
+        try await withTaskExecutorPreference(BatchExecutor.shared) {
+            #expect(threadName() == BatchExecutor.threadName)
             try body()
         }
     }

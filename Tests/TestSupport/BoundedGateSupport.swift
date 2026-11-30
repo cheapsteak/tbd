@@ -74,6 +74,16 @@ import Testing
 /// completes or suspends, and the next continuation gets another thread. Gate
 /// tasks follow finite test-only RPC paths, so this bounded resumption churn is
 /// preferable to sharing either of the process-wide worker pools they test.
+///
+/// **Its threads run at `.userInitiated` (25), above the pool's medium (21),
+/// because what runs here must run promptly whatever the pool is doing.** A
+/// gate's holder, the hand-off that releases it, a latch's run and a reply a
+/// fake daemon holds open come here precisely so that a saturated pool cannot
+/// delay them; `gateHoldingTask`'s pattern for a releasing hand-off that must
+/// complete "whatever the pool is doing" depends on it. A gate holder spends
+/// its time blocked, so the priority costs the pool almost nothing. Long
+/// CPU-bound work at this QoS is a different matter — it takes the pool's
+/// cores outright — so it goes to ``BatchExecutor`` instead.
 public final class GateExecutor: TaskExecutor, @unchecked Sendable {
     /// One per process. The executor holds no state; the shared instance
     /// exists so `gateHoldingTask` does not mint a queue per call site.
@@ -84,18 +94,82 @@ public final class GateExecutor: TaskExecutor, @unchecked Sendable {
     /// only way to pin SE-0417's inheritance rule rather than remember it.
     public static let threadName = "com.tbd.tests.gate-executor"
 
+    /// The QoS every job thread runs at; see the type's comment for why.
+    public static let qualityOfService: QualityOfService = .userInitiated
+
     private init() {}
 
     public func enqueue(_ job: consuming ExecutorJob) {
-        let job = UnownedJob(job)
-        let executor = asUnownedTaskExecutor()
-        let thread = Thread {
-            job.runSynchronously(on: executor)
-        }
-        thread.name = Self.threadName
-        thread.qualityOfService = .userInitiated
-        thread.start()
+        runOnThreadOfItsOwn(
+            UnownedJob(job), on: asUnownedTaskExecutor(),
+            threadName: Self.threadName, qualityOfService: Self.qualityOfService)
     }
+}
+
+/// Runs CPU-heavy test work on threads the test process owns, below the
+/// cooperative pool's priority, so the rest of the pass keeps its cores and
+/// this work fills the CPU they leave idle.
+///
+/// It is ``GateExecutor``'s mechanism — a task executor preference that
+/// carries into child tasks and default actors, and a new `Thread` for every
+/// job — at `.utility` QoS (17) instead of `.userInitiated` (25). Every task
+/// in a pass runs at medium priority (21) on the pool
+/// (`TaskPriorityParityTests`), and macOS runs a runnable thread of higher QoS
+/// ahead of it. So a test body that computes for seconds without suspending
+/// belongs here, not on the pool, where it holds one of the few threads, and
+/// not on ``GateExecutor``, where it outranks the pool.
+///
+/// The evidence is three runs of fast pass 2b on CI's 3-core runner, with
+/// three libghostty-against-SwiftTerm corpus suites running on
+/// `.userInitiated` threads: about 4,400 tests finished in the first ~15 s,
+/// then only 4–30 per 10 s for 20–55 s, until the longest corpus suite ended,
+/// then about 1,700 in a burst. A completion rate near zero, rather than a
+/// slower one, is strict priority at work, not merely too few cores. On a slow
+/// runner that stall failed tests with timing of their own:
+/// `MacNotificationManagerClickTests`' held-click tests at about 72 s and
+/// `SessionHistoryTailFirstOpenTests`' 45 s wait.
+///
+/// **Nothing that must run promptly comes here.** A thread below the pool can
+/// wait for the pool to go idle, so a gate's holder or hand-off, a measured
+/// duration, or a side that must run alongside another thread stays on
+/// ``GateExecutor``. Work here is still timed by its test's `.timeLimit`, which
+/// keeps running while the pool goes first. A suite that uses this executor
+/// is `.serialized`, because every job gets a thread of its own: in parallel,
+/// every case would get one.
+public final class BatchExecutor: TaskExecutor, @unchecked Sendable {
+    /// One per process. The executor holds no state.
+    public static let shared = BatchExecutor()
+
+    /// The name every job thread carries, so a test can check from inside its
+    /// work that the preference reached it, rather than quietly running on the
+    /// pool.
+    public static let threadName = "com.tbd.tests.batch-executor"
+
+    /// The QoS every job thread runs at: below the pool's medium (21).
+    public static let qualityOfService: QualityOfService = .utility
+
+    private init() {}
+
+    public func enqueue(_ job: consuming ExecutorJob) {
+        runOnThreadOfItsOwn(
+            UnownedJob(job), on: asUnownedTaskExecutor(),
+            threadName: Self.threadName, qualityOfService: Self.qualityOfService)
+    }
+}
+
+/// Runs one task job on a new `Thread`, named and prioritized as given, until
+/// the job completes or suspends; then the thread exits. Both executors above
+/// enqueue this way and differ only in the name and the QoS.
+private func runOnThreadOfItsOwn(
+    _ job: UnownedJob, on executor: UnownedTaskExecutor,
+    threadName: String, qualityOfService: QualityOfService
+) {
+    let thread = Thread {
+        job.runSynchronously(on: executor)
+    }
+    thread.name = threadName
+    thread.qualityOfService = qualityOfService
+    thread.start()
 }
 
 /// Starts a task that is expected to block on a `waitForGate`, on threads that

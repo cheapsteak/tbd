@@ -595,7 +595,37 @@ per-test defaults suites, and about 7 s is sleep inside `RunLoopPump` turns.
 on the cooperative pool. Do no work on the main actor that does not need the
 main actor. Build an expensive fixture once and share it where it is immutable;
 the in-memory database template is the precedent. Run heavy CPU work on threads
-the tests own, through `withTaskExecutorPreference(GateExecutor.shared)`.
+the tests own and below the pool's priority, through
+`withTaskExecutorPreference(BatchExecutor.shared)`.
+
+**Heavy CPU work runs below the pool, on `BatchExecutor`.** Off the pool is
+not enough: a thread that outranks the pool's threads takes their cores. Every
+task in a pass has medium priority (21), and the pool's threads run at it; a
+task executor's threads run at the QoS the executor gives them, and macOS runs
+a runnable thread of higher QoS first. `GateExecutor` and `BatchExecutor`
+(`Tests/TestSupport/BoundedGateSupport.swift`) are the same mechanism, a new
+`Thread` for every job, at `.userInitiated` (25) and `.utility` (17). Work on
+`BatchExecutor` fills the CPU the rest of the pass leaves idle. Measured on
+three runs of fast pass 2b on CI's 3-core runner, with three
+libghostty-against-SwiftTerm corpus suites running on `.userInitiated` threads:
+about 4,400 tests finished in the first ~15 s, then only 4–30 per 10 s for
+20–55 s, until the longest corpus suite ended, then about 1,700 in a burst. A
+completion rate near zero, rather than a slower one, is strict priority at
+work, not merely too few cores. On a slow runner that stall failed
+`MacNotificationManagerClickTests`' held-click tests at about 72 s and
+`SessionHistoryTailFirstOpenTests`' 45 s wait. The corpus suites of passes 1a
+and 2b run on `BatchExecutor` through `EmulatorParity.onOwnThread` and
+`onHandoverThread`, which check the thread's name before the work starts.
+
+`GateExecutor` runs at `.userInitiated` for work that must run promptly
+whatever the pool is doing: a gate's holder and the hand-off that releases it, a
+latch's run, a measured duration, a side that must run alongside another
+thread. A gate holder spends its time blocked, so the priority costs the pool
+almost nothing. None of that goes on `BatchExecutor`, where it can wait until
+the pool goes idle, and work there is still timed by its test's `.timeLimit`
+while it waits. A suite that runs its work on `BatchExecutor` is
+`.serialized`, because every job gets a thread of its own: in parallel, every
+case would get one.
 
 **Find a stall by measuring it, in four steps.** The method is what transfers;
 no tooling for it lives in the repo.

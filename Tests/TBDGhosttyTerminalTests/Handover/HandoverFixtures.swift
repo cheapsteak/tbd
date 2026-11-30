@@ -123,19 +123,20 @@ enum HandoverFixtures {
     }
 }
 
-/// Runs `body` on a thread the tests own, not on the cooperative pool. The handover suites feed
-/// and walk workloads of a megabyte and 5,000 rows of scrollback without suspending, and on CI's
-/// three-thread pool that holds up every suite waiting on it (`Tests/CLAUDE.md`, "A stall is a
-/// spell of 1–20 s"). A preference for `GateExecutor` moves this nonisolated operation onto one
-/// of its threads, and `body` never suspends, so it runs start to finish there. Its assertions
-/// still belong to the test: it is the same task.
+/// Runs `body` on a thread the tests own, below the cooperative pool's priority. The handover
+/// suites feed and walk workloads of a megabyte and 5,000 rows of scrollback without suspending,
+/// and on CI's three-thread pool that holds up every suite waiting on it (`Tests/CLAUDE.md`, "A
+/// stall is a spell of 1–20 s"). A thread that outranks the pool holds them up as well, by
+/// taking its cores. A preference for `BatchExecutor` moves this nonisolated operation onto one
+/// of its `.utility` threads, and `body` never suspends, so it runs start to finish there, on CPU
+/// the rest of the pass leaves idle. Its assertions still belong to the test: it is the same task.
 ///
 /// The thread is checked by name first, so a preference that stopped reaching the body fails
 /// here instead of quietly putting the work back on the pool. The suites are `.serialized`
-/// because `GateExecutor` starts a thread for every job: in parallel, every case would get one.
+/// because `BatchExecutor` starts a thread for every job: in parallel, every case would get one.
 func onHandoverThread(_ body: () throws -> Void) async throws {
-    try await withTaskExecutorPreference(GateExecutor.shared) {
-        #expect(handoverThreadName() == GateExecutor.threadName)
+    try await withTaskExecutorPreference(BatchExecutor.shared) {
+        #expect(handoverThreadName() == BatchExecutor.threadName)
         try body()
     }
 }
