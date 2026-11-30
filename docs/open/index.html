@@ -34,6 +34,51 @@
     }
     a.btn:hover { background: #1d4ed8; }
     .muted { opacity: 0.7; font-size: 0.9em; }
+    /* `hidden` wins over the display rules below. */
+    [hidden] { display: none !important; }
+    button, input { font: inherit; }
+    /* The phone path. */
+    a.btn.wide { display: block; text-align: center; padding: 0.75rem 1rem; }
+    .btn-sub { display: block; font-size: 0.8em; font-weight: 400; opacity: 0.85; overflow-wrap: anywhere; }
+    .btn-secondary {
+      padding: 0.5rem 0.9rem;
+      border-radius: 6px;
+      border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+    }
+    .linklike {
+      border: 0;
+      padding: 0;
+      background: none;
+      color: LinkText;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+    .tight { margin-top: 0.5rem; }
+    .field {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0.4rem 0;
+      padding: 0.5rem 0.6rem;
+      /* 16px keeps iPhone Safari from zooming in on focus. */
+      font-size: 16px;
+      border-radius: 6px;
+      border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+      background: transparent;
+      color: inherit;
+    }
+    label { display: block; margin-top: 0.5rem; }
+    summary { cursor: pointer; }
+    .error { color: #b91c1c; margin: 0.25rem 0 0.5rem; }
+    @media (prefers-color-scheme: dark) {
+      .error { color: #f87171; }
+    }
+    @media (max-width: 30rem) {
+      body { margin-top: 2rem; }
+    }
   </style>
 </head>
 <body>
@@ -42,7 +87,39 @@
   <div class="row" id="manual" hidden>
     <a class="btn" id="link" href="#">Open in TBD</a>
   </div>
-  <p class="row muted">
+  <div id="phone" hidden>
+    <div class="row">
+      <a class="btn wide" id="phone-open" href="https://tbd-phone.github.io/"><span>Open on this phone</span> <span class="btn-sub" id="phone-host" hidden></span></a>
+    </div>
+    <div class="tight" id="default-row" hidden>
+      <button type="button" class="linklike" id="use-default">Use the default</button>
+    </div>
+    <div class="row">
+      <button type="button" class="btn-secondary" id="copy">Copy link</button>
+      <span class="muted" id="copy-note" role="status"></span>
+    </div>
+    <input class="field" id="copy-field" type="text" readonly hidden aria-label="This page's address">
+    <p class="row muted">
+      Paired in the Home Screen app, or in another app's browser? Copy the link, open TBD where
+      you paired, then use Open a link… in the laptop menu.
+    </p>
+    <details class="row" id="site-fold">
+      <summary>Use another phone site</summary>
+      <form id="site-form" novalidate>
+        <p class="muted">
+          For a phone site other than tbd-phone.github.io, such as the loader address set in the
+          Mac app under Settings → Phone → Advanced. This browser keeps it.
+        </p>
+        <label for="site-input">Phone site address</label>
+        <input class="field" id="site-input" type="url" inputmode="url" autocomplete="off"
+          autocapitalize="off" autocorrect="off" spellcheck="false"
+          placeholder="https://tbd-phone.github.io/">
+        <p class="error" id="site-error" role="alert" hidden></p>
+        <button type="submit" class="btn-secondary">Save</button>
+      </form>
+    </details>
+  </div>
+  <p class="row muted" id="mac-hint">
     TBD is a macOS worktree + terminal manager.
     If nothing happens, you may not have it installed —
     grab it from <a href="https://github.com/cheapsteak/tbd">cheapsteak/tbd</a>.
@@ -61,8 +138,21 @@
       var status = document.getElementById('status');
       var manual = document.getElementById('manual');
       var link = document.getElementById('link');
+      // No phone can open tbd://, so a phone gets the phone path below
+      // instead. This is the test deviceNameFromUserAgent in
+      // phone/loader/links.js uses, copied because this page cannot load the
+      // phone site's modules. iPadOS Safari asks for desktop sites with a Mac
+      // user agent; only touch tells it apart.
+      var ua = navigator.userAgent;
+      var isPhone = /\b(iPhone|iPad|Android)\b/.test(ua) ||
+        (/\bMacintosh\b/.test(ua) && navigator.maxTouchPoints > 1);
 
       console.log('[tbd-open] script start; worktree param:', JSON.stringify(raw));
+
+      if (isPhone) {
+        // The install hint is for a Mac.
+        document.getElementById('mac-hint').hidden = true;
+      }
 
       if (!ok) {
         console.log('[tbd-open] worktree param missing or invalid — aborting');
@@ -70,18 +160,24 @@
         return;
       }
 
-      var target = 'tbd://open?worktree=' + encodeURIComponent(raw);
-      if (terminalOk) {
-        target += '&terminal=' + encodeURIComponent(rawTerminal);
-      } else if (rawTerminal) {
+      if (rawTerminal && !terminalOk) {
         console.log('[tbd-open] terminal param invalid — dropping it, keeping worktree');
+      }
+      var terminal = terminalOk ? rawTerminal : null;
+
+      if (isPhone) {
+        offerPhoneSite();
+        return;
+      }
+
+      var target = 'tbd://open?worktree=' + encodeURIComponent(raw);
+      if (terminal) {
+        target += '&terminal=' + encodeURIComponent(terminal);
       }
       console.log('[tbd-open] computed target:', target);
       link.href = target;
       manual.hidden = false;
-      status.innerHTML = 'Opening TBD for worktree <code>' + raw.replace(/[<&]/g, function (c) {
-        return c === '<' ? '&lt;' : '&amp;';
-      }) + '</code>…';
+      showWorktree('Opening TBD for worktree ', '…');
 
       // Success detection: navigating to a custom scheme does NOT unload this
       // page — the tab stays here. We can't observe the handler directly, but
@@ -275,6 +371,171 @@
         console.log('[tbd-open] auto-redirect: calling location.replace(), armed until', armedUntil);
         location.replace(target);
       }, 50);
+
+      // Puts the worktree ID in the status line. It comes from the address,
+      // so it goes in as text, never as HTML.
+      function showWorktree(before, after) {
+        var code = document.createElement('code');
+        code.textContent = raw;
+        status.textContent = '';
+        status.appendChild(document.createTextNode(before));
+        status.appendChild(code);
+        status.appendChild(document.createTextNode(after));
+      }
+
+      // The phone path. Spec: docs/specs/2026-11-24-phone-worktree-links-design.md,
+      // sections 1 and 2.
+      //
+      // The phone app's keys live in the phone site's storage, which this page
+      // cannot see, so the page offers a tap to the phone site with the request
+      // in the fragment: <site>#open=<worktree>[&terminal=<tab>]. The fragment
+      // never reaches the site's host. The page never goes there on its own.
+      //
+      // The site is the default unless a person typed another one in the
+      // fold-out. Nothing in a link can choose it, so this page is not an open
+      // redirect. Every localStorage call sits in try/catch: when storage
+      // throws, the page uses the default and hides the fold-out.
+      function offerPhoneSite() {
+        var DEFAULT_SITE = 'https://tbd-phone.github.io/';
+        var SITE_KEY = 'tbd-open.phoneSite';
+        var phone = document.getElementById('phone');
+        var open = document.getElementById('phone-open');
+        var host = document.getElementById('phone-host');
+        var defaultRow = document.getElementById('default-row');
+        var useDefault = document.getElementById('use-default');
+        var copy = document.getElementById('copy');
+        var copyNote = document.getElementById('copy-note');
+        var copyField = document.getElementById('copy-field');
+        var fold = document.getElementById('site-fold');
+        var form = document.getElementById('site-form');
+        var input = document.getElementById('site-input');
+        var error = document.getElementById('site-error');
+
+        var fragment = 'open=' + encodeURIComponent(raw);
+        if (terminal) {
+          fragment += '&terminal=' + encodeURIComponent(terminal);
+        }
+        var storageWorks = true;
+        // The saved site's href, when one is saved and passes checkSite.
+        var savedSite = null;
+
+        function storageFailed(e) {
+          console.log('[tbd-open] phone: storage unavailable — using the default phone site:', String(e));
+          storageWorks = false;
+          savedSite = null;
+        }
+
+        try {
+          var stored = window.localStorage.getItem(SITE_KEY);
+          if (stored !== null) {
+            var checked = checkSite(stored);
+            if (checked.href) {
+              savedSite = checked.href;
+            } else {
+              console.log('[tbd-open] phone: the saved phone site fails the check — using the default');
+            }
+          }
+        } catch (e) {
+          storageFailed(e);
+        }
+
+        function render() {
+          var href = new URL('#' + fragment, savedSite || DEFAULT_SITE).href;
+          open.href = href;
+          host.textContent = savedSite ? new URL(savedSite).hostname : '';
+          host.hidden = !savedSite;
+          defaultRow.hidden = !savedSite;
+          fold.hidden = !storageWorks;
+          console.log('[tbd-open] phone: offering the phone site', href);
+        }
+
+        form.addEventListener('submit', function (event) {
+          event.preventDefault();
+          var checked = checkSite(input.value);
+          if (!checked.href) {
+            error.textContent = checked.error;
+            error.hidden = false;
+            return;
+          }
+          error.hidden = true;
+          error.textContent = '';
+          try {
+            window.localStorage.setItem(SITE_KEY, checked.href);
+            savedSite = checked.href;
+            input.value = checked.href;
+            fold.open = false;
+          } catch (e) {
+            storageFailed(e);
+          }
+          render();
+        });
+
+        useDefault.addEventListener('click', function () {
+          try {
+            window.localStorage.removeItem(SITE_KEY);
+            savedSite = null;
+            input.value = '';
+          } catch (e) {
+            storageFailed(e);
+          }
+          render();
+        });
+
+        // Copies this page's address. Where the clipboard refuses, the address
+        // shows in a read-only field with its text selected, to copy by hand.
+        copy.addEventListener('click', function () {
+          var address = location.href;
+          function showField() {
+            copyNote.textContent = '';
+            copyField.value = address;
+            copyField.hidden = false;
+            copyField.focus();
+            copyField.select();
+            copyField.setSelectionRange(0, address.length);
+          }
+          try {
+            navigator.clipboard.writeText(address).then(function () {
+              copyField.hidden = true;
+              copyNote.textContent = 'Link copied.';
+            }, showField);
+          } catch (e) {
+            // No clipboard API here at all.
+            showField();
+          }
+        });
+
+        input.value = savedSite || '';
+        showWorktree('Worktree ', '');
+        phone.hidden = false;
+        render();
+      }
+
+      // A phone site must be a plain https: address. A path is allowed, since
+      // a loader may live under one; a user name, password, query or fragment
+      // is not. Returns { href } or { error }, the reason to show.
+      function checkSite(text) {
+        var url;
+        try {
+          url = new URL(String(text).trim());
+        } catch (e) {
+          return { error: "That isn't a web address. Enter the whole address, starting with https://." };
+        }
+        if (url.protocol !== 'https:') {
+          return { error: 'The phone site must be an https:// address.' };
+        }
+        if (url.username || url.password) {
+          return { error: 'The address must not include a user name or password.' };
+        }
+        // The href, not url.hash and url.search: a bare "#" or "?" leaves
+        // those empty but stays in the address.
+        if (url.href.indexOf('#') !== -1) {
+          return { error: 'The address must not include a fragment (a # and what follows).' };
+        }
+        if (url.href.indexOf('?') !== -1) {
+          return { error: 'The address must not include a query (a ? and what follows).' };
+        }
+        return { href: url.href };
+      }
     })();
   </script>
 </body>
