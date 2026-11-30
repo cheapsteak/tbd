@@ -198,6 +198,19 @@ set -uo pipefail
 # library below it is re-emitted, its own cached archive is the one that can
 # still reference a symbol the new module no longer has, and the link of
 # whatever sits above it fails on that symbol.
+#
+# No executable target is a row, and that is a limit of this rule, not something
+# SwiftPM guarantees. SwiftPM compiles an executable's sources with the same
+# incremental driver as a library's, and on macOS links its object files, with
+# `main` renamed, into the test bundle whenever a test target depends on it, as
+# TBDAppTests, TBDCLITests, TBDHolderTests and TBDPeerHelperTests do. So TBDApp,
+# TBDCLI, TBDHolder, TBDPeerHelper and the TBDDaemon executable sit above rows
+# with the exposure a library there has, and so does every test target. They
+# stay out because a row is also removed on every change to its own sources —
+# TBDApp as a row would recompile it and TBDAppTests, about 500 files, on every
+# change to the app — and because the cache-save decision diffs these
+# directories, so every pull request touching one would save an entry of its
+# own. The wipe has never removed them.
 WIPE_MODULES=(
   "TBDKernel                Sources/TBDKernel"
   "TBDShared                Sources/TBDShared                TBDKernel"
