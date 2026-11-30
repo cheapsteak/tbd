@@ -4,19 +4,22 @@
 #
 # WHY THIS EXISTS. The `test` job saves its ~1.5 GB SwiftPM cache entry only
 # when the run is a push to main, or a pull request that touched a first-party
-# library or the package manifest. Half of that decision is a shell step
-# (`Decide whether this run may save the SwiftPM cache`) and half is the save
-# step's `if:` expression. Get either wrong in the "never save" direction and
-# nothing goes red — every later run simply restores nothing and pays a ~12
-# minute cold build, for as long as it takes someone to notice. Get it wrong in
-# the "always save" direction and the 10 GB store churns main's entry out again.
-# Neither failure has a symptom this repo's suites can see, so the branches are
-# exercised here instead. The same holds for WHEN it saves — right after the
-# build and the marker recording, before any test pass, so that a run cancelled
-# during its tests has still saved — and the step order is pinned here too. So
-# is WHAT the key names: the `test` job's build flags, without which an entry
-# compiled with other flags would be restored and, on an exact hit, never
-# replaced.
+# library, the package manifest or `scripts/swift-safe`. Half of that decision
+# is a shell step (`Decide whether this run may save the SwiftPM cache`) and
+# half is the save step's `if:` expression. Get either wrong in the "never save"
+# direction and nothing goes red — every later run simply restores nothing and
+# pays a ~12 minute cold build, for as long as it takes someone to notice. Get it
+# wrong in the "always save" direction and the 10 GB store churns main's entry
+# out again. Neither failure has a symptom this repo's suites can see, so the
+# branches are exercised here instead. The same holds for WHEN it saves — right
+# after the build and the marker recording, before any test pass, so that a run
+# cancelled during its tests has still saved — and the step order is pinned
+# here too. So is WHAT the key names: the `test` job's build flags,
+# `scripts/swift-safe`, which adds flags of its own, every kind of compile input,
+# and every file in each directory the #7715 wipe compares. Without the flags an
+# entry compiled with other ones would be restored and, on an exact hit, never
+# replaced; without a compared directory a change to a file in it would move the
+# wipe's marker under an unchanged key, and every run would wipe again.
 #
 # NOTHING HERE TOUCHES A REAL REPO, REMOTE OR CACHE, with one deliberate
 # exception noted below. Each case builds a throwaway git repo in a temp dir,
@@ -25,20 +28,25 @@
 # EXTRACTED from the workflow rather than copied here, so a divergence between
 # what CI runs and what this proves cannot arise.
 #
+# THE STEP READS ITS PATHS FROM `scripts/ci/first-party-wipe-needed.sh
+# --list-paths`, the script that compares the same paths for the #7715 wipe, so
+# every fixture carries a copy of the real script and the step runs that copy.
+# `test_the_step_diffs_the_paths_the_wipe_script_lists` proves the step
+# follows that listing rather than a list of its own, by handing a fixture a
+# listing that names something else; the fail-closed cases hand it one that
+# fails or names nothing.
+#
 # THE FIXTURE REPOSITORIES MIRROR THIS PACKAGE'S REAL LAYOUT, and that is
 # load-bearing rather than decorative. `Sources/TBDDaemonLib` does not exist:
 # the TBDDaemonLib library target is declared with `path: "Sources/TBDDaemon"`,
 # the `TBDDaemon` executable target beside it being `main.swift` alone. A
-# fixture that invented the directory let the step's path list name it and pass
-# every case here while matching nothing in the real repository — a `git diff`
-# over a path absent from both sides exits 0, so every library-touching PR was
-# scored as not library-touching and never saved the cache the decision exists
-# to grant it. Two cases guard that now, and they are the exception to the
-# paragraph above: `test_the_gated_paths_exist_in_this_repository` resolves each
-# gated path against the checkout the harness is running in, and
-# `test_the_gated_paths_match_the_wipe_scripts_list` pins the list to
-# `WIPE_PATHS` in `scripts/ci/first-party-wipe-needed.sh`, which asks the same
-# question about the same paths. Both read git trees and nothing else.
+# fixture that invented the directory let a path list name it and pass every
+# case here while matching nothing in the real repository — a `git diff` over a
+# path absent from both sides exits 0, so every library-touching PR was scored
+# as not library-touching and never saved the cache the decision exists to
+# grant it. `test_the_listed_paths_exist_in_this_repository` guards that, and it
+# is the exception to the paragraph above: it resolves each listed path against
+# the checkout the harness is running in.
 #
 # shellcheck disable=SC2329 # test_* are dispatched dynamically via `declare -F` below
 # shellcheck disable=SC2016 # the workflow's own text is matched literally, not expanded
@@ -47,8 +55,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 WORKFLOW="$HERE/../.github/workflows/test.yml"
 STEP_NAME='Decide whether this run may save the SwiftPM cache'
 
+WIPE_SCRIPT="$HERE/ci/first-party-wipe-needed.sh"
+
 FAIL=0
 assert_eq()       { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; else echo "FAIL - $1: expected [$2] got [$3]"; FAIL=1; fi; }
+assert_ne()       { if [[ "$2" != "$3" ]]; then echo "ok   - $1"; else echo "FAIL - $1: got [$3]"; FAIL=1; fi; }
 assert_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: [$2] lacks [$3]"; FAIL=1; fi; }
 
 # Identity and signing are pinned per-command: a developer's global
@@ -58,9 +69,9 @@ GIT_FIXTURE=(git -c user.email=cache-policy-test@example.invalid -c user.name="C
 
 # --- extract the step's shell from the workflow ------------------------------
 
-# Everything indented under this step's `run: |`, dedented. Blank lines inside
-# the block are preserved; the first non-blank line that is not part of the
-# block ends it.
+# Everything indented under this step's `run: |`, dedented, read from WORKFLOW
+# or from the workflow file given as $1. Blank lines inside the block are
+# preserved; the first non-blank line that is not part of the block ends it.
 extract_step_script() {
   awk -v name="      - name: $STEP_NAME" '
     $0 == name { found = 1; next }
@@ -70,7 +81,20 @@ extract_step_script() {
       if ($0 !~ /^          /) { exit }
       print substr($0, 11)
     }
-  ' "$WORKFLOW"
+  ' "${1:-$WORKFLOW}"
+}
+
+# The file $1 with the first occurrence of the text $2 on each line replaced by
+# the text $3 — on every line, or only on those starting with $4. Plain text,
+# not a regular expression, so a mutation can name `${paths[@]}` or `**` as
+# they are spelled.
+replace_text() {
+  awk -v old="$2" -v new="$3" -v prefix="${4:-}" '
+    (prefix == "" || index($0, prefix) == 1) && (i = index($0, old)) {
+      $0 = substr($0, 1, i - 1) new substr($0, i + length(old))
+    }
+    { print }
+  ' "$1"
 }
 
 SAVE_STEP_NAME='Save SwiftPM build artifacts and dependencies'
@@ -135,14 +159,17 @@ trap cleanup EXIT
 # mkrepo ROOT -> a repo with one commit on `main`, that commit also planted at
 # refs/remotes/origin/main, and a `topic` branch checked out on top of it. That
 # is the shape `actions/checkout` with `fetch-depth: 0` leaves behind, which is
-# what the step reads.
+# what the step reads. It carries a copy of the real wipe script, which the
+# step runs from the checkout to learn which paths to diff.
 mkrepo() {
   local root="$1"
   git init -q -b main "$root"
   mkdir -p "$root/Sources/TBDKernel" "$root/Sources/TBDShared" "$root/Sources/TBDDaemon/Server" \
            "$root/Sources/TBDTerminalSerialization" "$root/Sources/TBDGhosttyCore" \
            "$root/Sources/TBDGhosttyTerminal" "$root/Sources/TBDGhosttyShaderTypes/include" \
-           "$root/Sources/TBDApp" "$root/docs"
+           "$root/Sources/TBDApp" "$root/Tests/DaemonTestSupport" "$root/Tests/TBDDaemonTests" \
+           "$root/docs" "$root/scripts/ci"
+  cp "$WIPE_SCRIPT" "$root/scripts/ci/first-party-wipe-needed.sh"
   echo base > "$root/Sources/TBDKernel/Base.swift"
   echo base > "$root/Sources/TBDShared/Base.swift"
   # TBDDaemonLib's sources, under the directory Package.swift gives that target.
@@ -153,9 +180,12 @@ mkrepo() {
   echo base > "$root/Sources/TBDGhosttyTerminal/TerminalView.swift"
   echo base > "$root/Sources/TBDGhosttyShaderTypes/include/ShaderTypes.h"
   echo base > "$root/Sources/TBDApp/Base.swift"
+  echo base > "$root/Tests/DaemonTestSupport/Base.swift"
+  echo base > "$root/Tests/TBDDaemonTests/Base.swift"
   echo base > "$root/docs/notes.md"
   echo base > "$root/Package.swift"
   echo base > "$root/Package.resolved"
+  echo base > "$root/scripts/swift-safe"
   "${GIT_FIXTURE[@]}" -C "$root" add -A
   "${GIT_FIXTURE[@]}" -C "$root" commit -q -m base
   git -C "$root" update-ref refs/remotes/origin/main HEAD
@@ -170,14 +200,23 @@ change_file() {
   "${GIT_FIXTURE[@]}" -C "$root" commit -q -m "change $path"
 }
 
-# run_step ROOT EVENT BASE -> the step's stdout, with the resolved
-# `library_touched=` output appended as `output:<value>` so one capture carries
-# both what CI would read and what a human would see in the log.
+# stub_listing ROOT BODY -> the fixture's wipe script replaced, in the working
+# tree only, by a script whose whole body is BODY, so the step's listing says
+# whatever a case needs it to.
+stub_listing() {
+  printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1/scripts/ci/first-party-wipe-needed.sh"
+}
+
+# run_step ROOT EVENT BASE [STEP] -> the stdout of the extracted step (or of the
+# step script STEP, a mutated copy), with the resolved `library_touched=` output
+# appended as `output:<value>` so one capture carries both what CI would read
+# and what a human would see in the log. Run under `bash -e`, as GitHub runs a
+# step that names no shell.
 run_step() {
-  local root="$1" event="$2" base="$3"
+  local root="$1" event="$2" base="$3" step="${4:-$SCRIPT}"
   local out; out="$(mktemp "${TMPDIR:-/tmp}/cache-save-policy-output.XXXXXX")"
   local log
-  log="$(cd "$root" && EVENT_NAME="$event" BASE_REF="$base" GITHUB_OUTPUT="$out" bash "$SCRIPT" 2>&1)"
+  log="$(cd "$root" && EVENT_NAME="$event" BASE_REF="$base" GITHUB_OUTPUT="$out" bash -e "$step" 2>&1)"
   printf '%s\noutput:%s\n' "$log" "$(sed -n 's/^library_touched=//p' "$out")"
   rm -f "$out"
 }
@@ -199,12 +238,19 @@ plant_unrelated_base() {
   git -C "$root" update-ref "refs/remotes/origin/$name" "$sha"
 }
 
+# fresh_repo -> REPO_ROOT names a new fixture repository. A variable rather
+# than stdout, so the root is registered for cleanup in this shell and not in a
+# command substitution's subshell.
+fresh_repo() {
+  REPO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy-repo.XXXXXX")"
+  FIXTURE_ROOTS+=("$REPO_ROOT")
+  mkrepo "$REPO_ROOT"
+}
+
 with_repo() {
   local fn="$1"
-  local root; root="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy-repo.XXXXXX")"
-  FIXTURE_ROOTS+=("$root")
-  mkrepo "$root"
-  "$fn" "$root"
+  fresh_repo
+  "$fn" "$REPO_ROOT"
 }
 
 # --- cases -------------------------------------------------------------------
@@ -216,38 +262,20 @@ with_repo() {
 test_the_extraction_found_the_real_step() {
   local script; script="$(cat "$SCRIPT")"
   assert_contains "extracted the step's shell" "$script" 'library_touched'
-  assert_contains "and the paths it gates on" "$script" 'Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved'
-  assert_contains "and the three-dot diff" "$script" 'origin/$BASE_REF...HEAD'
+  assert_contains "and the listing it gates on" "$script" 'bash scripts/ci/first-party-wipe-needed.sh --list-paths'
+  assert_contains "and the three-dot diff over it" "$script" 'git diff --quiet "origin/$BASE_REF...HEAD" -- "${paths[@]}"'
 }
 
-# The gated paths, one per line, read out of the extracted shell rather than
-# retyped — a list this harness typed for itself would agree with itself while
-# CI gated on something else.
-gated_paths() {
-  awk '
-    /^git diff --quiet/ { grab = 1; next }
-    grab {
-      sub(/\|\| status=\$\?/, "")
-      for (i = 1; i <= NF; i++) print $i
-      exit
-    }
-  ' "$SCRIPT"
-}
-
-# `WIPE_PATHS` from the sibling script, same treatment.
+# The wipe script's compared paths, as it prints them itself.
 wipe_script_paths() {
-  awk '
-    /^WIPE_PATHS=\(/ { grab = 1; next }
-    grab && /^\)/ { exit }
-    grab { gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print }
-  ' "$HERE/ci/first-party-wipe-needed.sh"
+  bash "$WIPE_SCRIPT" --list-paths
 }
 
-# The case the original list failed: `Sources/TBDDaemonLib/` is not a directory
-# in this package, so a `git diff` naming it matched nothing on either side,
-# exited 0, and scored every library-touching PR as not library-touching. A
-# pathspec that cannot be resolved against this checkout is not a gate.
-test_the_gated_paths_exist_in_this_repository() {
+# `Sources/TBDDaemonLib/` is not a directory in this package, so a `git diff`
+# naming it would match nothing on either side, exit 0, and score every
+# library-touching PR as not library-touching. A pathspec that cannot be
+# resolved against this checkout is not a gate.
+test_the_listed_paths_exist_in_this_repository() {
   local path count=0
   while read -r path; do
     [[ -n "$path" ]] || continue
@@ -258,23 +286,110 @@ test_the_gated_paths_exist_in_this_repository() {
       echo "FAIL - the step gates on $path, which does not exist in this repository"
       FAIL=1
     fi
-  done <<<"$(gated_paths)"
-  # Without this the loop above passes vacuously when the extraction breaks.
+  done <<<"$(wipe_script_paths)"
+  # Without this the loop above passes vacuously when the listing breaks.
   if [[ "$count" -gt 0 ]]; then
-    echo "ok   - the gated path list was read out of the step ($count paths)"
+    echo "ok   - the wipe script listed the paths the step gates on ($count paths)"
   else
-    echo "FAIL - no gated paths were read out of the step"
+    echo "FAIL - the wipe script listed no paths"
     FAIL=1
   fi
 }
 
-# Both lists answer "did a first-party library move?" — this one to decide
-# whether the PR has earned a cache entry, the wipe script's to decide whether
-# the cached artifacts can be trusted. Two answers to one question that disagree
-# means one of them is wrong, so they are pinned to each other.
-test_the_gated_paths_match_the_wipe_scripts_list() {
-  assert_eq "the gated paths are the wipe script's WIPE_PATHS" \
-    "$(wipe_script_paths)" "$(gated_paths)"
+# Whether the step script $1 diffs the paths the fixture's wipe script lists,
+# judged on a docs-only change, into LISTING_VERDICT — a variable rather than
+# stdout because it mints fixtures, which must be registered for cleanup in this
+# shell. `follows the listing` when a listing that names only `docs` scores the
+# change true and the real listing scores it false; `ignores the listing` when
+# the stub's `docs` does not count, which a list of the step's own would do;
+# `gates on everything` when the real listing scores it true, which a diff with
+# no pathspec would do.
+listing_verdict() {
+  local step="$1" stubbed real
+  fresh_repo
+  change_file "$REPO_ROOT" docs/notes.md
+  stub_listing "$REPO_ROOT" 'echo docs'
+  stubbed="$(decision "$REPO_ROOT" pull_request main "$step")"
+  fresh_repo
+  change_file "$REPO_ROOT" docs/notes.md
+  real="$(decision "$REPO_ROOT" pull_request main "$step")"
+  if [[ "$real" != false ]]; then
+    LISTING_VERDICT="gates on everything"
+  elif [[ "$stubbed" != true ]]; then
+    LISTING_VERDICT="ignores the listing"
+  else
+    LISTING_VERDICT="follows the listing"
+  fi
+}
+
+# The step and the #7715 wipe both ask "did a first-party library move?" — the
+# step to decide whether the PR has earned a cache entry, the wipe to decide
+# whether the cached artifacts can be trusted. Two answers to one question that
+# disagree mean one of them is wrong, so the step diffs the paths the wipe
+# script lists instead of a list of its own.
+test_the_step_diffs_the_paths_the_wipe_script_lists() {
+  local d hard_coded
+  listing_verdict "$SCRIPT"
+  assert_eq "the step follows the wipe script's listing" "follows the listing" "$LISTING_VERDICT"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  # MUTATION: the paths typed into the step, as the wipe script lists them
+  # today, which would agree with it until the next row.
+  hard_coded="$(wipe_script_paths | tr '\n' ' ' | sed 's/ $//')"
+  replace_text "$WORKFLOW" '-- "${paths[@]}" ||' "-- $hard_coded ||" > "$d/hard-coded.yml"
+  extract_step_script "$d/hard-coded.yml" > "$d/hard-coded.sh"
+  assert_contains "mutation: the mutant really types the list" "$(cat "$d/hard-coded.sh")" "-- $hard_coded ||"
+  listing_verdict "$d/hard-coded.sh"
+  assert_eq "mutation: a hard-coded list is caught" "ignores the listing" "$LISTING_VERDICT"
+  # MUTATION: no pathspec at all, so the diff reads every path in the tree.
+  replace_text "$WORKFLOW" ' -- "${paths[@]}"' '' > "$d/no-paths.yml"
+  extract_step_script "$d/no-paths.yml" > "$d/no-paths.sh"
+  assert_contains "mutation: the mutant really drops the pathspec" "$(cat "$d/no-paths.sh")" 'git diff --quiet "origin/$BASE_REF...HEAD" || status=$?'
+  listing_verdict "$d/no-paths.sh"
+  assert_eq "mutation: a diff without the listed paths is caught" "gates on everything" "$LISTING_VERDICT"
+}
+
+# `fails closed` when the step script $2 (the extracted step by default), run on
+# fixture $1, answers false and says the listing named no paths; otherwise what
+# it answered.
+fail_closed_verdict() {
+  local out answer
+  out="$(run_step "$1" pull_request main "${2:-$SCRIPT}")"
+  answer="$(sed -n 's/^output://p' <<<"$out")"
+  if [[ "$answer" == false && "$out" == *'::warning::scripts/ci/first-party-wipe-needed.sh --list-paths named no paths'* ]]; then
+    echo "fails closed"
+  else
+    echo "answered [$answer]"
+  fi
+}
+
+# A listing that fails is no list, even when it printed part of one before it
+# failed: here it names the very library the PR changed, so a step that used
+# what it printed would answer true.
+test_a_failing_listing_answers_false_and_warns() { with_repo case_failing_listing; }
+case_failing_listing() {
+  change_file "$1" Sources/TBDShared/Base.swift
+  stub_listing "$1" 'echo Sources/TBDShared; exit 1'
+  assert_eq "a listing that fails answers false and warns" "fails closed" "$(fail_closed_verdict "$1")"
+}
+
+# An empty listing cannot be told apart from "this PR changed nothing", so it
+# answers false and warns, as an absent base ref does.
+test_an_empty_listing_answers_false_and_warns() { with_repo case_empty_listing; }
+case_empty_listing() {
+  local d
+  change_file "$1" Sources/TBDShared/Base.swift
+  stub_listing "$1" 'exit 0'
+  assert_eq "an empty listing answers false and warns" "fails closed" "$(fail_closed_verdict "$1")"
+  # MUTATION: without the emptiness check the diff gets no pathspec and reads
+  # the whole tree (bash 4.4 and later), or stops on the unbound array (3.2).
+  # Either way it does not fail closed.
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  replace_text "$WORKFLOW" ' || [ -z "$listed" ]' '' > "$d/unchecked.yml"
+  extract_step_script "$d/unchecked.yml" > "$d/unchecked.sh"
+  assert_eq "mutation: the mutant really drops the emptiness check" "0" "$(grep -c -F '[ -z "$listed" ]' "$d/unchecked.sh")"
+  assert_ne "mutation: an empty listing read as a list is caught" "fails closed" "$(fail_closed_verdict "$1" "$d/unchecked.sh")"
 }
 
 # A push run never consults the diff — the save step decides it on the event
@@ -316,7 +431,7 @@ case_daemonlib() {
   assert_eq "TBDDaemonLib -> true" "true" "$(decision "$1" pull_request main)"
 }
 
-# TBDTerminalSerialization is a library the #7715 wipe removes in its own right,
+# TBDTerminalSerialization is a library the #7715 wipe removes when it changes,
 # and TBDDaemonLib imports it, so a change confined to that target re-emits its
 # module, recompiles TBDDaemonLib, and earns the entry too.
 test_a_pr_touching_tbdterminalserialization_answers_true() { with_repo case_serialization; }
@@ -325,7 +440,7 @@ case_serialization() {
   assert_eq "TBDTerminalSerialization -> true" "true" "$(decision "$1" pull_request main)"
 }
 
-# The libghostty engine's libraries are wiped in their own right, so a change
+# The libghostty engine's libraries are wiped when they change, so a change
 # confined to one of them re-emits it and recompiles TBDApp above it.
 test_a_pr_touching_tbdghosttycore_answers_true() { with_repo case_ghostty_core; }
 case_ghostty_core() {
@@ -345,6 +460,15 @@ case_ghostty_shader_types() {
   assert_eq "TBDGhosttyShaderTypes -> true" "true" "$(decision "$1" pull_request main)"
 }
 
+# DaemonTestSupport is the test-helper library above TBDDaemonLib, so the wipe
+# removes it when its own sources change, and a change confined to it re-emits
+# it and recompiles the daemon's test targets above it.
+test_a_pr_touching_daemontestsupport_answers_true() { with_repo case_daemon_test_support; }
+case_daemon_test_support() {
+  change_file "$1" Tests/DaemonTestSupport/Base.swift
+  assert_eq "DaemonTestSupport -> true" "true" "$(decision "$1" pull_request main)"
+}
+
 test_a_pr_touching_the_manifest_answers_true() { with_repo case_manifest; }
 case_manifest() {
   change_file "$1" Package.resolved
@@ -360,12 +484,28 @@ case_package_swift() {
   assert_eq "Package.swift -> true" "true" "$(decision "$1" pull_request main)"
 }
 
+# `scripts/swift-safe` adds flags to every compile command, so a change to it
+# recompiles every module the way a manifest change does, and earns the entry.
+test_a_pr_touching_swift_safe_answers_true() { with_repo case_swift_safe; }
+case_swift_safe() {
+  change_file "$1" scripts/swift-safe
+  assert_eq "scripts/swift-safe -> true" "true" "$(decision "$1" pull_request main)"
+}
+
 # The discriminating half. A first-party source change that is NOT one of the
 # gated directories must still answer false, or the gate is just "any change".
 test_a_pr_touching_another_first_party_target_answers_false() { with_repo case_app; }
 case_app() {
   change_file "$1" Sources/TBDApp/Base.swift
   assert_eq "TBDApp alone -> false" "false" "$(decision "$1" pull_request main)"
+}
+
+# A test target is no library: no other module depends on it, so a change
+# confined to one recompiles that target alone.
+test_a_pr_touching_a_test_target_answers_false() { with_repo case_test_target; }
+case_test_target() {
+  change_file "$1" Tests/TBDDaemonTests/Base.swift
+  assert_eq "a test target alone -> false" "false" "$(decision "$1" pull_request main)"
 }
 
 test_a_docs_only_pr_answers_false() { with_repo case_docs; }
@@ -486,8 +626,8 @@ restore_keys() {
 }
 
 # `keyed` when the key and its one fallback prefix both carry the build flags,
-# the prefix ending with them and being the key's own prefix; otherwise what is
-# wrong.
+# the prefix ending with them and being the key's own prefix, and the key's
+# `-src-` hash covering `scripts/swift-safe`; otherwise what is wrong.
 key_verdict() {
   local keys key prefix
   keys="$(restore_keys "${1:-$WORKFLOW}")"
@@ -498,18 +638,21 @@ key_verdict() {
   if [[ "$key" != *"$FLAGS_SEGMENT"* ]]; then echo "key lacks the flags"; return; fi
   if [[ "$prefix" != *"$FLAGS_SEGMENT" ]]; then echo "prefix lacks the flags"; return; fi
   if [[ "$key" != "$prefix"* ]]; then echo "prefix is not the key's"; return; fi
+  if [[ "${key#*-src-}" != *"'scripts/swift-safe'"* ]]; then echo "key lacks swift-safe"; return; fi
   echo "keyed"
 }
 
 # WHAT the key names. Every compile command carries the `test` job's
-# CI_SWIFTPM_FLAGS, so an entry built with other flags is compiled again in
-# full, and an exact-key hit on one would also skip the save (`cache-hit`):
-# every later run with the same sources would restore it and compile everything
-# again. Nothing goes red for that either, so the key and its fallback prefix
-# must both carry the flags.
+# CI_SWIFTPM_FLAGS and the flags `scripts/swift-safe` adds, so an entry built
+# with other flags is compiled again in full, and an exact-key hit on one would
+# also skip the save (`cache-hit`): every later run with the same sources would
+# restore it and compile everything again. Nothing goes red for that either, so
+# the key and its fallback prefix must both carry CI_SWIFTPM_FLAGS, and the
+# key's source hash must cover the wrapper. The wrapper stays out of the
+# prefix, which only has to scope the dependency checkouts.
 test_the_cache_key_carries_the_build_flags() {
   local d
-  assert_eq "the key and its fallback prefix both carry the build flags" "keyed" "$(key_verdict)"
+  assert_eq "the key and its fallback prefix both carry the build flags, and the key the wrapper" "keyed" "$(key_verdict)"
   d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
   FIXTURE_ROOTS+=("$d")
   # MUTATION: the fallback prefix without them, which restores an entry
@@ -521,6 +664,78 @@ test_the_cache_key_carries_the_build_flags() {
   sed 's/-flags-\${{ env\.CI_SWIFTPM_FLAGS }}-src-/-src-/' "$WORKFLOW" > "$d/key.yml"
   assert_eq "mutation: a key without the flags is caught" "key lacks the flags" \
     "$(key_verdict "$d/key.yml")"
+  # MUTATION: the key's source hash without the wrapper, so a change to the
+  # flags it adds keeps the old key and its exact hit.
+  sed "s/, 'scripts\/swift-safe') }}\$/) }}/" "$WORKFLOW" > "$d/wrapper.yml"
+  assert_eq "mutation: a key whose source hash leaves out scripts/swift-safe is caught" "key lacks swift-safe" \
+    "$(key_verdict "$d/wrapper.yml")"
+}
+
+# The patterns for the kinds of file a target compiles, which the key's `-src-`
+# hash must keep, one per line.
+COMPILE_INPUT_PATTERNS="Package.swift
+Sources/**/*.swift
+Tests/**/*.swift
+Sources/**/*.c
+Sources/**/*.h
+Sources/**/*.modulemap
+Tests/**/*.c
+Tests/**/*.h
+Tests/**/*.m
+scripts/swift-safe"
+
+# One `lacks '<pattern>'` line for each pattern the key's `-src-` hash is
+# missing, or nothing: every compile-input pattern above, and `'<dir>/**'` for
+# each source directory in the wipe script's table. Reads WORKFLOW, or the
+# workflow file given as $1, and the real wipe script, or the copy given as $2.
+key_coverage_gaps() {
+  local wf="${1:-$WORKFLOW}" script="${2:-$WIPE_SCRIPT}" key src pattern module dir rest
+  key="$(restore_keys "$wf" | sed -n 's/^key //p')"
+  if [[ "$key" != *-src-* ]]; then echo "no -src- hash"; return; fi
+  src="${key#*-src-}"
+  while IFS= read -r pattern; do
+    [[ "$src" == *"'$pattern'"* ]] || echo "lacks '$pattern'"
+  done <<<"$COMPILE_INPUT_PATTERNS"
+  # shellcheck disable=SC2034 # module and rest are read only to skip them
+  while read -r module dir rest; do
+    [[ -n "$dir" ]] || continue
+    [[ "$src" == *"'$dir/**'"* ]] || echo "lacks '$dir/**'"
+  done <<<"$(bash "$script" --list-modules)"
+}
+
+# The wipe's marker compares git tree ids, so every file in a compared
+# directory counts, whatever its kind: a migration, the phone bundle, a
+# `CLAUDE.md`. A file there that the key does not hash changes the marker under
+# an unchanged key — the run restores the old entry by an exact hit, wipes, and
+# skips the save, and so does every run after it. The compile-input patterns
+# matter the same way for every other directory. Neither failure goes red.
+test_the_cache_key_hashes_every_compared_directory_and_compile_input() {
+  local d pattern module dir rest
+  assert_contains "the wipe script lists its table, DaemonTestSupport's directory among it" \
+    "$(bash "$WIPE_SCRIPT" --list-modules)" "Tests/DaemonTestSupport"
+  assert_eq "the key hashes every compile input and every compared directory" "" "$(key_coverage_gaps)"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  # MUTATION: each compile-input pattern dropped from the key in turn.
+  while IFS= read -r pattern; do
+    replace_text "$WORKFLOW" "'$pattern'" "" "          key: " > "$d/pattern.yml"
+    assert_eq "mutation: a key without '$pattern' is caught" "lacks '$pattern'" "$(key_coverage_gaps "$d/pattern.yml")"
+  done <<<"$COMPILE_INPUT_PATTERNS"
+  # MUTATION: each compared directory dropped from the key in turn.
+  # shellcheck disable=SC2034 # module and rest are read only to skip them
+  while read -r module dir rest; do
+    [[ -n "$dir" ]] || continue
+    replace_text "$WORKFLOW" "'$dir/**', " "" "          key: " > "$d/dir.yml"
+    assert_eq "mutation: a key without '$dir/**' is caught" "lacks '$dir/**'" "$(key_coverage_gaps "$d/dir.yml")"
+  done <<<"$(bash "$WIPE_SCRIPT" --list-modules)"
+  # MUTATION: a row added to the wipe script's table and not to the key, which
+  # only a check that reads the table, not a list of its own, can see.
+  awk '{ print } /^WIPE_MODULES=\($/ { print "  \"TBDAppIcon               Sources/TBDAppIcon\"" }' \
+    "$WIPE_SCRIPT" > "$d/script.sh"
+  assert_contains "mutation: the mutated table really has the row" \
+    "$(bash "$d/script.sh" --list-modules)" "TBDAppIcon Sources/TBDAppIcon"
+  assert_eq "mutation: a table row the key does not hash is caught" "lacks 'Sources/TBDAppIcon/**'" \
+    "$(key_coverage_gaps "$WORKFLOW" "$d/script.sh")"
 }
 
 # --- run ---------------------------------------------------------------------
