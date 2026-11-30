@@ -62,6 +62,14 @@ final class HandoverSwiftTerm {
         }
     }
 
+    /// Whether `writerBytes()` leaves the terminal as it found it: on the primary screen and
+    /// between sequences, where the writer reads the cells and asks for each mode with DECRQM,
+    /// which changes nothing. On an alternate screen it switches to the primary and back and
+    /// repaints, and inside a sequence the first ESC it feeds ends that sequence.
+    var writerLeavesTerminalAsItWas: Bool {
+        locked { $0.isAtSequenceBoundary && !$0.isCurrentBufferAlternate }
+    }
+
     /// A DEC private or ANSI mode, read with DECRQM. nil when the emulator gives no answer.
     func mode(_ mode: Int, decPrivate: Bool = true) -> Bool? {
         locked { _ in

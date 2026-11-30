@@ -11,23 +11,26 @@ import Testing
 /// the daemon's SwiftTerm preamble when it attaches, possibly after an earlier life, and on detach
 /// it hands its own screen back for the daemon's SwiftTerm emulator to read.
 ///
-/// The first three tests run every state, the corpus's and the review's, through one crossing and
-/// compare everything `handoverCompare` reads: the screen and its scrollback, the cursor, the
-/// modes, the mouse modes in effect, the region, the pen and the kitty flags. A state may differ
-/// only where the two engines hold different screens for the same bytes, and only in the
-/// categories its entry names. Each list is exact: a new difference fails, a difference outside a
-/// listed state's categories fails, and so does a listed category that stops differing, which
-/// means the list is stale. The lists are the proof of concept's misses on its generated
-/// states; CI confirms them against the pinned SwiftTerm fork.
+/// Three corpus crossings, two at the attach and one at the detach, run every state, the corpus's
+/// and the review's, and compare everything `handoverCompare` reads: the screen and its
+/// scrollback, the cursor, the modes, the mouse modes in effect, the region, the pen and the kitty
+/// flags. A state may differ only where the two engines hold different screens for the same
+/// bytes, and only in the categories its entry names. Each list is exact: a new difference fails,
+/// a difference outside a listed state's categories fails, and so does a listed category that
+/// stops differing, which means the list is stale. The lists are the proof of concept's misses on
+/// its generated states; CI confirms them against the pinned SwiftTerm fork.
 ///
 /// On an alternate screen each of the three also leaves it, the way the state entered it, and
 /// compares again: the primary screen behind it, with its scrollback, and what the leave puts
 /// back. There the two engines may also differ in `oneValueForBothScreens`, so the handback's
 /// receiver is held as well to SwiftTerm fed the program's own bytes, in every category. The tests
-/// after them hold a program that leaves its alternate screen while a viewer is attached, the
-/// handback's reorderings, its scrollback cap and a detach inside a sequence.
+/// after the handback's crossing hold a program that leaves its alternate screen while a viewer is
+/// attached, the handback's reorderings, its scrollback cap and a detach inside a sequence.
 ///
-/// Every body runs on a thread the tests own, one at a time: see `onHandoverThread`.
+/// This suite holds the handback's crossing and those tests. The two attach crossings are
+/// `HandoverAttachCorpusTests`, below, a suite of their own so that the two directions' crossings
+/// run side by side instead of one after the other. Every body runs on a thread the tests own, one
+/// at a time in each suite: see `onHandoverThread`.
 @Suite(.serialized, .fastPassBounded)
 struct HandoverCorpusTests {
     static let clustering = HandoverMiss(
@@ -57,70 +60,7 @@ struct HandoverCorpusTests {
         reason: "libghostty keeps one scrolling region, autowrap, reverse wrap and DECLRMM for both screens and leaves the cursor's visibility alone on a switch; SwiftTerm keeps a region per screen, puts back the modes its `?1049h` saved, and shows the cursor on every switch",
         categories: ["region", "mode.DECAWM", "mode.reverseWrap", "mode.DECLRMM", "cursorVisible", "mode.DECTCEM"])
 
-    // MARK: - Every state through each crossing
-
-    /// The daemon's SwiftTerm preamble, read by a fresh libghostty viewer, against the same
-    /// preamble read by a fresh SwiftTerm one.
-    @Test(arguments: HandoverFixtures.names)
-    func swiftTermWriterIntoFreshGhosttyMatches(_ name: String) async throws {
-        try await onHandoverThread {
-            let state = HandoverFixtures.state(named: name)
-            let preamble = HandoverFixtures.preamble(named: name)
-            let swiftTerm = HandoverSwiftTerm(cols: state.cols, rows: state.rows)
-            swiftTerm.feed(preamble)
-            let ghostty = try Self.freshGhostty(state)
-            ghostty.feed(preamble[...])
-
-            let tally = handoverCompare(swiftTerm.handoverSnap(), ghostty.handoverSnap())
-                .excluding(handoverInertCategories)
-            let crossing = "SwiftTerm preamble into a fresh libghostty"
-            Self.expectOutcome(name, tally: tally, misses: Self.freshMisses, crossing: crossing)
-
-            guard let leave = Self.leave(state, on: ghostty) else { return }
-            swiftTerm.feed(leave)
-            ghostty.feed(leave[...])
-            let left = handoverCompare(swiftTerm.handoverSnap(), ghostty.handoverSnap())
-                .excluding(Self.allowedAfterLeaving(name, misses: Self.freshMisses))
-            #expect(left.isEmpty, "\(name), \(crossing), then \(Self.describe(leave)): \(left.summary)")
-        }
-    }
-
-    /// The same preamble, read by a libghostty viewer that had an earlier life and was reset, must
-    /// leave it exactly as a fresh one: every category, scrollback included. No state may differ.
-    @Test(arguments: HandoverFixtures.names)
-    func swiftTermWriterIntoReusedGhosttyAfterResetMatches(_ name: String) async throws {
-        try await onHandoverThread {
-            let state = HandoverFixtures.state(named: name)
-            let preamble = HandoverFixtures.preamble(named: name)
-            let fresh = try Self.freshGhostty(state)
-            fresh.feed(preamble[...])
-            let expected = fresh.handoverSnap()
-            // On an alternate screen, the same again once the program has left it.
-            let leave = Self.leave(state, on: fresh)
-            var expectedLeft: HandoverSnap?
-            if let leave {
-                fresh.feed(leave[...])
-                expectedLeft = fresh.handoverSnap()
-            }
-            fresh.close()
-
-            for life in HandoverCorpus.priorLives {
-                let reused = try Self.freshGhostty(state)
-                reused.feed(life.bytes[...])
-                reused.reset()
-                reused.feed(preamble[...])
-                let tally = handoverCompare(expected, reused.handoverSnap())
-                #expect(tally.isEmpty, "\(name), after a \(life.name) life and a reset: \(tally.summary)")
-                if let leave, let expectedLeft {
-                    reused.feed(leave[...])
-                    let left = handoverCompare(expectedLeft, reused.handoverSnap())
-                    #expect(
-                        left.isEmpty,
-                        "\(name), after a \(life.name) life and a reset, then \(Self.describe(leave)): \(left.summary)")
-                }
-            }
-        }
-    }
+    // MARK: - Every state through the handback
 
     /// A libghostty viewer's handback, read by a fresh SwiftTerm emulator, against the viewer. The
     /// viewer's scrollback is cut to the newest rows the handback carries.
@@ -131,36 +71,50 @@ struct HandoverCorpusTests {
     /// screens; SwiftTerm fed the program's bytes can. So a handback that sets one of them before
     /// the switch, where the receiver's `?1049h` saves it as the primary's, differs from the
     /// second.
-    @Test(arguments: HandoverFixtures.names)
+    @Test(arguments: HandoverFixtures.stateNames)
     func ghosttyHandbackIntoSwiftTermMatches(_ name: String) async throws {
         try await onHandoverThread {
             let state = HandoverFixtures.state(named: name)
-            let source = try state.ghostty()
-            let receiver = try Self.handedBack(source, state: state)
-
-            let expected = source.handoverSnap().keepingNewestHistory(handoverScrollback)
-            let tally = handoverCompare(expected, receiver.handoverSnap()).excluding(handoverInertCategories)
-            let crossing = "libghostty handback into SwiftTerm"
-            Self.expectOutcome(name, tally: tally, misses: Self.handbackMisses, crossing: crossing)
-
-            guard let leave = Self.leave(state, on: source) else { return }
-            let direct = state.swiftTerm()
-            source.feed(leave[...])
-            receiver.feed(leave)
-            direct.feed(leave)
-            let received = receiver.handoverSnap()
-            let allowed = Self.allowedAfterLeaving(name, misses: Self.handbackMisses)
-            let fromViewer = handoverCompare(source.handoverSnap().keepingNewestHistory(handoverScrollback), received)
-                .excluding(allowed)
-            #expect(
-                fromViewer.isEmpty,
-                "\(name), \(crossing), then \(Self.describe(leave)): the receiver differs from the viewer: \(fromViewer.summary)")
-            let fromDirect = handoverCompare(direct.handoverSnap().keepingNewestHistory(handoverScrollback), received)
-                .excluding(allowed.subtracting(Self.oneValueForBothScreens.categories))
-            #expect(
-                fromDirect.isEmpty,
-                "\(name), \(crossing), then \(Self.describe(leave)): the receiver differs from SwiftTerm fed the program's bytes: \(fromDirect.summary)")
+            try Self.expectHandbackMatches(name, state: state, source: state.ghostty())
         }
+    }
+
+    /// The same crossing at every cut of a workload, from one viewer that reads the workload once,
+    /// a cut at a time, and is handed back at each cut to a fresh SwiftTerm emulator. At each cut
+    /// the viewer holds what one fed the cut's bytes in one feed holds: libghostty's parser carries
+    /// its state from one feed to the next, every cut falls between sequences, and the handback
+    /// only reads the viewer. Leaving an alternate screen feeds the viewer, so a cut on one is
+    /// handed back from a viewer of its own, fed the cut's bytes; no workload enters one.
+    @Test(arguments: HandoverFixtures.workloads)
+    func ghosttyHandbackIntoSwiftTermMatchesAtEveryCut(_ workload: String) async throws {
+        try await onHandoverThread {
+            guard let cuts = HandoverFixtures.cuts(of: workload) else {
+                Issue.record("the corpus has no workload named \(workload)")
+                return
+            }
+            let bytes = HandoverCorpus.workloadBytes(workload)
+            let viewer = try GhosttyTerminal(
+                cols: HandoverCorpus.workloadCols, rows: HandoverCorpus.workloadRows,
+                scrollbackLines: handoverScrollback, callbacks: GhosttyTerminalCallbacks())
+            var fed = 0
+            for cut in cuts {
+                viewer.feed(bytes[fed..<cut.offset])
+                fed = cut.offset
+                let state = HandoverFixtures.state(named: cut.name)
+                let onAlternate: Bool = viewer.withLocked { $0.isAlternateScreen }
+                let source: GhosttyTerminal = try onAlternate ? state.ghostty() : viewer
+                try Self.expectHandbackMatches(cut.name, state: state, source: source)
+            }
+        }
+    }
+
+    /// The handback's two tests run every state the attach crossings run, the workload cuts
+    /// through the second, and no state twice.
+    @Test func theHandbackRunsEveryState() {
+        let cuts: [String] = HandoverFixtures.workloads.flatMap { HandoverFixtures.cuts(of: $0) ?? [] }.map { $0.name }
+        let run: [String] = HandoverFixtures.stateNames + cuts
+        #expect(run.count == HandoverFixtures.names.count, "\(run.count) states run, of \(HandoverFixtures.names.count)")
+        #expect(Set(run) == Set(HandoverFixtures.names))
     }
 
     /// The outcome check itself, on a fake entry: a state that differs in every category its
@@ -656,11 +610,40 @@ struct HandoverCorpusTests {
 
     // MARK: - Helpers
 
+    /// The handback's crossing for one state, from `source`, a libghostty viewer that has read the
+    /// state's bytes. On an alternate screen `source` is then fed the program's leave.
+    private static func expectHandbackMatches(_ name: String, state: HandoverState, source: GhosttyTerminal) throws {
+        let receiver = try Self.handedBack(source, state: state)
+
+        let expected = source.handoverSnap().keepingNewestHistory(handoverScrollback)
+        let tally = handoverCompare(expected, receiver.handoverSnap()).excluding(handoverInertCategories)
+        let crossing = "libghostty handback into SwiftTerm"
+        Self.expectOutcome(name, tally: tally, misses: Self.handbackMisses, crossing: crossing)
+
+        guard let leave = Self.leave(state, on: source) else { return }
+        let direct = state.swiftTerm()
+        source.feed(leave[...])
+        receiver.feed(leave)
+        direct.feed(leave)
+        let received = receiver.handoverSnap()
+        let allowed = Self.allowedAfterLeaving(name, misses: Self.handbackMisses)
+        let fromViewer = handoverCompare(source.handoverSnap().keepingNewestHistory(handoverScrollback), received)
+            .excluding(allowed)
+        #expect(
+            fromViewer.isEmpty,
+            "\(name), \(crossing), then \(Self.describe(leave)): the receiver differs from the viewer: \(fromViewer.summary)")
+        let fromDirect = handoverCompare(direct.handoverSnap().keepingNewestHistory(handoverScrollback), received)
+            .excluding(allowed.subtracting(Self.oneValueForBothScreens.categories))
+        #expect(
+            fromDirect.isEmpty,
+            "\(name), \(crossing), then \(Self.describe(leave)): the receiver differs from SwiftTerm fed the program's bytes: \(fromDirect.summary)")
+    }
+
     /// The reset that leaves the alternate screen the way the state's own bytes last entered it,
     /// as the program would send it. nil when `terminal` is on the primary screen. It is read from
     /// the bytes, not from a terminal's mode table: libghostty keeps a bit for each switch mode, and
     /// a terminal that read the daemon's preamble has `?1049` set whichever mode the program used.
-    private static func leave(_ state: HandoverState, on terminal: GhosttyTerminal) -> [UInt8]? {
+    fileprivate static func leave(_ state: HandoverState, on terminal: GhosttyTerminal) -> [UInt8]? {
         guard terminal.withLocked({ $0.isAlternateScreen }) else { return nil }
         let entries = [47, 1047, 1049].compactMap { mode in
             lastIndex(of: Array("\u{1b}[?\(mode)h".utf8), in: state.bytes).map { (mode: mode, at: $0) }
@@ -677,16 +660,16 @@ struct HandoverCorpusTests {
         }
     }
 
-    private static func describe(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8.self).debugDescription }
+    fileprivate static func describe(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8.self).debugDescription }
 
     /// What a state may differ in once the program has left the alternate screen: its own miss, the
     /// inert margins, and what libghostty keeps once for both screens.
-    private static func allowedAfterLeaving(_ name: String, misses: [String: HandoverMiss]) -> Set<String> {
+    fileprivate static func allowedAfterLeaving(_ name: String, misses: [String: HandoverMiss]) -> Set<String> {
         handoverInertCategories.union(oneValueForBothScreens.categories).union(misses[name]?.categories ?? [])
     }
 
     /// A libghostty viewer of the state's size that has read nothing.
-    private static func freshGhostty(_ state: HandoverState) throws -> GhosttyTerminal {
+    fileprivate static func freshGhostty(_ state: HandoverState) throws -> GhosttyTerminal {
         try GhosttyTerminal(
             cols: state.cols, rows: state.rows, scrollbackLines: handoverScrollback, callbacks: GhosttyTerminalCallbacks())
     }
@@ -718,7 +701,7 @@ struct HandoverCorpusTests {
         #expect(tally.isEmpty, "\(what): the receiver differs from SwiftTerm fed the whole stream: \(tally.summary)")
     }
 
-    private static func expectOutcome(_ name: String, tally: HandoverTally, misses: [String: HandoverMiss], crossing: String) {
+    fileprivate static func expectOutcome(_ name: String, tally: HandoverTally, misses: [String: HandoverMiss], crossing: String) {
         for failure in outcomeFailures(name, tally: tally, misses: misses, crossing: crossing) {
             Issue.record(HandoverOutcomeFailure(description: failure))
         }
@@ -744,6 +727,79 @@ struct HandoverCorpusTests {
             failures.append("\(name): the \(crossing) differs beyond its known miss (\(miss.reason)): \(unexplained.summary)")
         }
         return failures
+    }
+}
+
+/// The two attach crossings of `HandoverCorpusTests`' corpus, held to its lists: the daemon's
+/// SwiftTerm preamble read by a fresh libghostty viewer, and by one that had an earlier life and
+/// was reset. Every case reads its own preamble into viewers of its own. A workload cut's preamble
+/// comes with every other cut's of its workload from one emulator that reads the workload once
+/// (`HandoverFixtures.preamble(named:)`), so the first of its cases to run writes them all.
+///
+/// Every body runs on a thread the tests own, one at a time: see `onHandoverThread`.
+@Suite(.serialized, .fastPassBounded)
+struct HandoverAttachCorpusTests {
+    /// The daemon's SwiftTerm preamble, read by a fresh libghostty viewer, against the same
+    /// preamble read by a fresh SwiftTerm one.
+    @Test(arguments: HandoverFixtures.names)
+    func swiftTermWriterIntoFreshGhosttyMatches(_ name: String) async throws {
+        try await onHandoverThread {
+            let state = HandoverFixtures.state(named: name)
+            let preamble = HandoverFixtures.preamble(named: name)
+            let swiftTerm = HandoverSwiftTerm(cols: state.cols, rows: state.rows)
+            swiftTerm.feed(preamble)
+            let ghostty = try HandoverCorpusTests.freshGhostty(state)
+            ghostty.feed(preamble[...])
+
+            let tally = handoverCompare(swiftTerm.handoverSnap(), ghostty.handoverSnap())
+                .excluding(handoverInertCategories)
+            let crossing = "SwiftTerm preamble into a fresh libghostty"
+            HandoverCorpusTests.expectOutcome(name, tally: tally, misses: HandoverCorpusTests.freshMisses, crossing: crossing)
+
+            guard let leave = HandoverCorpusTests.leave(state, on: ghostty) else { return }
+            swiftTerm.feed(leave)
+            ghostty.feed(leave[...])
+            let left = handoverCompare(swiftTerm.handoverSnap(), ghostty.handoverSnap())
+                .excluding(HandoverCorpusTests.allowedAfterLeaving(name, misses: HandoverCorpusTests.freshMisses))
+            #expect(left.isEmpty, "\(name), \(crossing), then \(HandoverCorpusTests.describe(leave)): \(left.summary)")
+        }
+    }
+
+    /// The same preamble, read by a libghostty viewer that had an earlier life and was reset, must
+    /// leave it exactly as a fresh one: every category, scrollback included. No state may differ.
+    @Test(arguments: HandoverFixtures.names)
+    func swiftTermWriterIntoReusedGhosttyAfterResetMatches(_ name: String) async throws {
+        try await onHandoverThread {
+            let state = HandoverFixtures.state(named: name)
+            let preamble = HandoverFixtures.preamble(named: name)
+            let fresh = try HandoverCorpusTests.freshGhostty(state)
+            fresh.feed(preamble[...])
+            let expected = fresh.handoverSnap()
+            // On an alternate screen, the same again once the program has left it.
+            let leave = HandoverCorpusTests.leave(state, on: fresh)
+            var expectedLeft: HandoverSnap?
+            if let leave {
+                fresh.feed(leave[...])
+                expectedLeft = fresh.handoverSnap()
+            }
+            fresh.close()
+
+            for life in HandoverCorpus.priorLives {
+                let reused = try HandoverCorpusTests.freshGhostty(state)
+                reused.feed(life.bytes[...])
+                reused.reset()
+                reused.feed(preamble[...])
+                let tally = handoverCompare(expected, reused.handoverSnap())
+                #expect(tally.isEmpty, "\(name), after a \(life.name) life and a reset: \(tally.summary)")
+                if let leave, let expectedLeft {
+                    reused.feed(leave[...])
+                    let left = handoverCompare(expectedLeft, reused.handoverSnap())
+                    #expect(
+                        left.isEmpty,
+                        "\(name), after a \(life.name) life and a reset, then \(HandoverCorpusTests.describe(leave)): \(left.summary)")
+                }
+            }
+        }
     }
 }
 

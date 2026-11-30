@@ -50,10 +50,25 @@ enum HandoverFixtures {
     /// Every state the crossings run: the corpus's, then the review's.
     static let names: [String] = HandoverCorpus.names + HandoverReviewStates.states.map(\.name)
 
+    /// Every state but the workload cuts: the corpus's scenarios, then the review's states. A
+    /// crossing that reads one viewer from cut to cut runs these one at a time and each of
+    /// `workloads` at every cut.
+    static let stateNames: [String] = HandoverCorpus.scenarios.map(\.name) + HandoverReviewStates.states.map(\.name)
+
+    /// The corpus's workloads, each cut at its `HandoverCorpus.checkpoints` offsets.
+    static let workloads: [String] = HandoverCorpus.checkpoints.map { $0.workload }
+
     private static let reviewStates: [String: HandoverState] = Dictionary(
         uniqueKeysWithValues: HandoverReviewStates.states.map { ($0.name, $0) })
     private static let states = Mutex<[String: HandoverState]>([:])
     private static let preambles = Mutex<[String: [UInt8]]>([:])
+
+    /// A workload's cuts in order, each with its state's name, `<workload>@<offset>`. nil when the
+    /// corpus has no workload of that name.
+    static func cuts(of workload: String) -> [(offset: Int, name: String)]? {
+        guard let entry = HandoverCorpus.checkpoints.first(where: { $0.workload == workload }) else { return nil }
+        return entry.offsets.map { (offset: $0, name: "\(workload)@\($0)") }
+    }
 
     /// The state's bytes. A workload state's are cut from its workload once.
     static func state(named name: String) -> HandoverState {
@@ -65,12 +80,46 @@ enum HandoverFixtures {
     }
 
     /// What the daemon writes a viewer that attaches to the state: TBD's handover writer, run on a
-    /// SwiftTerm emulator that read the state's bytes.
+    /// SwiftTerm emulator that read the state's bytes. A workload cut's is built with every other
+    /// cut's of its workload, by `workloadPreambles`.
     static func preamble(named name: String) -> [UInt8] {
         if let cached = preambles.withLock({ $0[name] }) { return cached }
+        if let at = name.firstIndex(of: "@") {
+            let built = workloadPreambles(String(name[..<at]))
+            preambles.withLock { cache in cache.merge(built) { cached, _ in cached } }
+            if let preamble = built[name] { return preamble }
+        }
         let preamble = state(named: name).swiftTerm().writerBytes()
         preambles.withLock { $0[name] = preamble }
         return preamble
+    }
+
+    /// Every cut's preamble of a workload, keyed by the cut's name, from one SwiftTerm emulator
+    /// that reads the workload once, a cut at a time, and has the writer run at each cut, as the
+    /// daemon's emulator does at each attach before it reads on. Empty when the corpus has no
+    /// workload of that name.
+    ///
+    /// At each cut that emulator holds what a fresh one fed the cut's bytes in one feed holds.
+    /// SwiftTerm's parser carries its state from one feed to the next, so the bytes parse as one
+    /// feed of them would. The writer leaves the terminal as it found it wherever
+    /// `writerLeavesTerminalAsItWas`, and the mode queries it feeds fall between two cuts' bytes
+    /// only where no grapheme cluster spans them: no cut but a workload's last, after which nothing
+    /// is fed, splits one. Where the writer would change the terminal, the cut's preamble comes
+    /// from an emulator of its own, as any other state's does, and the one that reads on is not
+    /// written from; no workload enters an alternate screen, and every cut falls between sequences.
+    private static func workloadPreambles(_ workload: String) -> [String: [UInt8]] {
+        guard let workloadCuts = Self.cuts(of: workload) else { return [:] }
+        let bytes = HandoverCorpus.workloadBytes(workload)
+        let writer = HandoverSwiftTerm(cols: HandoverCorpus.workloadCols, rows: HandoverCorpus.workloadRows)
+        var built: [String: [UInt8]] = [:]
+        var fed = 0
+        for cut in workloadCuts {
+            writer.feed(Array(bytes[fed..<cut.offset]))
+            fed = cut.offset
+            built[cut.name] = writer.writerLeavesTerminalAsItWas
+                ? writer.writerBytes() : state(named: cut.name).swiftTerm().writerBytes()
+        }
+        return built
     }
 }
 
