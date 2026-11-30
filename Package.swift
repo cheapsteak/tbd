@@ -104,7 +104,15 @@ let package = Package(
         // waiter on a pid the OS may have recycled, which is worse than the
         // leak it fixes. Its doc comment names the exact lines to re-read.
         .package(url: "https://github.com/cheapsteak/SwiftTerm", revision: "b4db5b0ecd62db7a8ebdc4dbff8b82b8ed704e9a"),
-        .package(url: "https://github.com/raspu/Highlightr", from: "2.2.1"),
+        // A fork of 2.3.0 whose only change is how `Highlightr()` finds its
+        // resource bundle: upstream reads SwiftPM's generated `Bundle.module`,
+        // which looks only at the .app's root and the compiling machine's
+        // absolute `.build` path and calls `fatalError` when both miss. An
+        // installed TBD.app stages the bundle in `Contents/Resources`, so with
+        // upstream it aborts at launch once that `.build` is gone. The fork
+        // probes `Contents/Resources` too and lets `init?` return nil instead.
+        // Re-check on a bump that upstream still has no such lookup of its own.
+        .package(url: "https://github.com/cheapsteak/Highlightr", revision: "dd01313740eb9307f0f101d27ea63ec32a82271c"),
         .package(url: "https://github.com/siteline/swiftui-introspect", from: "1.0.0"),
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.0"),
         .package(url: "https://github.com/LebJe/TOMLKit", from: "0.6.0"),

@@ -121,7 +121,7 @@ enum MarkdownStylesheet {
     /// Cached for the process lifetime, which is correct here and only here: a
     /// bundle resource cannot change without a rebuild.
     static let bundledCSS: String = {
-        guard let url = Bundle.module.url(forResource: "markdown-default", withExtension: "css"),
+        guard let url = AppResources.url(forResource: "markdown-default", withExtension: "css"),
               let css = try? String(contentsOf: url, encoding: .utf8) else {
             logger.error("bundled markdown-default.css missing; rendering unstyled")
             return ""
@@ -134,7 +134,7 @@ enum MarkdownStylesheet {
     /// former `bundledURL`: resolving a bundle URL is cheap, and this is only
     /// read when the Markdown settings section appears.
     static var stylesheetDocsURL: URL? {
-        Bundle.module.url(forResource: "markdown-stylesheets", withExtension: "md")
+        AppResources.url(forResource: "markdown-stylesheets", withExtension: "md")
     }
 
     /// The text of that guide, or `nil` when the resource is missing or

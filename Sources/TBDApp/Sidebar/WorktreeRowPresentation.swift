@@ -53,7 +53,7 @@ enum WorktreeRowPresentation {
     /// Cache for sidebar PR status icons, keyed by icon name. The returned
     /// `NSImage` is identity-stable across calls, so a cell that sets the same
     /// icon again hands its image view the instance it already holds, and the
-    /// disk I/O (`Bundle.module.url` + `NSImage(contentsOf:)`) runs once per
+    /// disk I/O (`AppResources.url` + `NSImage(contentsOf:)`) runs once per
     /// icon. Main-actor confinement makes this safe without locks.
     @MainActor
     private static var iconCache: [String: NSImage] = [:]
@@ -61,7 +61,7 @@ enum WorktreeRowPresentation {
     @MainActor
     static func loadIcon(_ name: String) -> NSImage? {
         if let cached = iconCache[name] { return cached }
-        guard let url = Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Icons"),
+        guard let url = AppResources.url(forResource: name, withExtension: "svg", subdirectory: "Icons"),
               let image = NSImage(contentsOf: url) else { return nil }
         image.isTemplate = true
         iconCache[name] = image

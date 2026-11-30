@@ -278,12 +278,13 @@ assemble_app_bundle() {
     # is a symlink to that directory, so reach them through it rather than
     # composing a path with ../arm64-apple-macosx/<config>.
     #
-    # TBD_TBDApp.bundle (localized strings and assets) has always been required
-    # — without it app launch fails outright with "could not load resource
-    # bundle". The dependencies' bundles matter for a subtler reason, and the
-    # failure they produce is silent rather than loud: a SwiftPM library's
-    # `Bundle.module` accessor falls back to the absolute
-    # `.build/.../<Pkg>_<Target>.bundle` path baked in at compile time, which
+    # TBD_TBDApp.bundle carries the sidebar's icons and the Markdown stylesheet
+    # and its guide. The app reads it through AppResources, which searches
+    # Contents/Resources and answers nil for a missing file, so without it the
+    # app launches with those features missing and nothing on screen saying
+    # why. The dependencies' bundles fail just as quietly, for a subtler
+    # reason: a SwiftPM library's `Bundle.module` accessor falls back to the
+    # absolute `.build/.../<Pkg>_<Target>.bundle` path baked in at compile time, which
     # happens to resolve on the machine that built the binary — so a missing
     # bundle looks fine here and breaks anywhere else. Code that probes for its
     # bundle by name instead (SwiftTerm's Metal renderer does, deliberately,
@@ -316,7 +317,8 @@ assemble_app_bundle() {
         rm -rf "$bundle_resource_bundle"
         cp -R "$source_resource_bundle" "$bundle_resource_bundle" || return 1
     done
-    # The app's own bundle is the one whose absence is fatal, so it keeps a check.
+    # The app's own bundle keeps a check: its absence costs features without
+    # failing anything, so this warning is the one place that names it.
     if [ ! -d "$bundle_resources/TBD_TBDApp.bundle" ]; then
         echo "warning: TBD_TBDApp.bundle not found at $build_dir/TBD_TBDApp.bundle" >&2
     fi
