@@ -126,8 +126,14 @@ export interface AppState {
    * and stays true across drops, so the list stays on screen while the loader reconnects.
    * `error` is a refused subscribe's message, shown with "Try again" while `subscribed` is false.
    * It clears when the next subscribe goes out, from a channel up or from "Try again".
+   *
+   * `current` says the list is the laptop's as of this connection: since the latest channel up,
+   * a subscribe has answered with a snapshot, or with a replay whose missed events have all
+   * arrived. It turns false at each channel up and down. A list kept from before a drop may lack
+   * what the laptop made while the phone was away, so a link open is answered `missing` only
+   * while `current` holds (`followLink` in `events.ts`).
    */
-  conn: { up: boolean; subscribed: boolean; error: string | null };
+  conn: { up: boolean; subscribed: boolean; error: string | null; current: boolean };
   /** The loader's view of the screen, null until its first `env` message. */
   env: HostEnv | null;
   sessions: SessionsData;
@@ -159,7 +165,7 @@ export function emptyRecord<V>(): Record<string, V> {
 
 export function initialState(): AppState {
   return {
-    conn: { up: false, subscribed: false, error: null },
+    conn: { up: false, subscribed: false, error: null, current: false },
     env: null,
     sessions: { layout: [], rows: emptyRecord() },
     ui: {

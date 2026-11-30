@@ -1171,6 +1171,72 @@ test('a link open the complete list does not show answers missing and leaves the
   assert.deepEqual(h.openResults, [[5, 'missing']]);
 });
 
+test("a list kept across a drop never answers missing: a link open waits for the new connection's subscribe", async () => {
+  // The phone slept, and the laptop made WT meanwhile. The list kept from before is complete without it.
+  const h = await subscribed([row('W1', [OTHER])]);
+  h.actions.onChannelDown();
+  h.actions.onOpen(1, WT, null);
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen(WT, null, 1));
+  assert.deepEqual(h.openResults, []);
+  h.actions.onChannelUp();
+  h.actions.onOpen(2, WT, 'T-R');
+  assert.deepEqual(h.openResults, [[1, 'cancelled']], 'the newer link replaces the first; neither is missing');
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen(WT, 'T-R', 2));
+  // The new connection's snapshot holds WT.
+  h.sent[1]!.resolve(snapshot([row('W1', [OTHER]), row(WT, [R2, R])], 's2', 1));
+  await flush();
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.openResults, [[1, 'cancelled'], [2, 'opened']]);
+  // A snapshot without it answers missing, as the laptop's own list says.
+  const gone = await subscribed([row('W1', [OTHER])]);
+  gone.actions.onChannelDown();
+  gone.actions.onChannelUp();
+  gone.actions.onOpen(3, WT, null);
+  assert.deepEqual(gone.openResults, []);
+  gone.sent[1]!.resolve(snapshot([row('W1', [OTHER])], 's2', 1));
+  await flush();
+  assert.deepEqual(gone.openResults, [[3, 'missing']]);
+});
+
+test('after a replay, a link open waits for the missed events, and the last of them settles it', async () => {
+  const transcriptEvent = (seq: number): AppEvent => ({ event: 'transcript.append', seq, data: { session: OTHER, items: [] } });
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: WT, depth: 0 }] }];
+  const replay = (seq: number): SessionsSubscribeResult => ({ stream: 's1', seq, replayed: true, omittedRows: 0, more: false });
+  /** A harness subscribed at seq 10 on stream s1, whose channel dropped and came back, with link open 1 for WT waiting. */
+  async function reconnected() {
+    const h = await subscribed([row('W1', [OTHER])]);
+    h.client.stream = 's1';
+    h.client.lastSeq = 10;
+    h.actions.onChannelDown();
+    h.actions.onChannelUp();
+    h.actions.onOpen(1, WT, null);
+    assert.deepEqual(h.requests()[1], ['sessions.subscribe', { stream: 's1', sinceSeq: 10 }]);
+    return h;
+  }
+  // The laptop made WT while the phone was away: its row comes in the last missed event.
+  const h = await reconnected();
+  h.sent[1]!.resolve(replay(12));
+  await flush();
+  assert.deepEqual(h.openResults, [], 'the list is the old one until the replay ends');
+  h.actions.onEvent(transcriptEvent(11));
+  assert.deepEqual(h.openResults, []);
+  h.actions.onEvent({ event: 'sessions.changed', seq: 12, data: { rows: [row(WT, [R])], removedRowIDs: [], layout } });
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+  // A replay whose last event leaves the list as it was settles it all the same.
+  const h2 = await reconnected();
+  h2.sent[1]!.resolve(replay(11));
+  await flush();
+  assert.deepEqual(h2.openResults, []);
+  h2.actions.onEvent(transcriptEvent(11));
+  assert.deepEqual(h2.openResults, [[1, 'missing']]);
+  // A replay that missed nothing: the list is current at once.
+  const h3 = await reconnected();
+  h3.sent[1]!.resolve(replay(10));
+  await flush();
+  assert.deepEqual(h3.openResults, [[1, 'missing']]);
+});
+
 test('a link open waits through a paged snapshot, and opens when its row arrives on a later page', async () => {
   const h = harness();
   h.actions.onRoute(null);

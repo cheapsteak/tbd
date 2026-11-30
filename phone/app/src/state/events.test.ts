@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AppEvent, PhoneRow, PhoneSession, PhoneSessionRef, PromptChangedData, SessionsChangedData } from '../protocol/types.ts';
-import { applyEvent, applyEventWith, applySessions, noSessionsText, withPendingOpen } from './events.ts';
+import { applyEvent, applyEventWith, applySessions, noSessionsText, withCurrentList, withPendingOpen } from './events.ts';
 import type { EventSlices } from './events.ts';
 import { applyPromptChanged, cardKey, refuseAnswer } from './prompts.ts';
 import { applySnapshot } from './sessionsData.ts';
@@ -230,7 +230,7 @@ test('a restore opens as a { ref } open does, and a complete list without its se
 /** `stateWith`, after the first subscribe has answered, so the list is the laptop's. */
 function subscribedWith(rows: PhoneRow[], ui: Partial<UIState> = {}): AppState {
   const s = stateWith(rows, ui);
-  return { ...s, conn: { up: true, subscribed: true, error: null } };
+  return { ...s, conn: { up: true, subscribed: true, error: null, current: true } };
 }
 
 function link(worktreeID: string, terminalID: string | null = null, requestID = 1): LinkOpen {
@@ -278,7 +278,7 @@ test('a link open waits for the first subscribe: the empty list the app starts w
     layout: [{ id: 'repo:R1', kind: 'repo', name: 'acme', rows: rows.map((r) => ({ id: r.id, depth: 0 })) }],
   });
   // As `subscribed` in actions/shell.ts does: the subscribe has answered when its list arrives.
-  const answered = { ...s0, conn: { up: true, subscribed: true, error: null } };
+  const answered = { ...s0, conn: { up: true, subscribed: true, error: null, current: true } };
   const s1 = applySessions(answered, snapshot([row(WT, [R])]));
   assert.deepEqual(s1.ui.route, { screen: 'session', ref: R });
   assert.deepEqual(s1.ui.linkAnswer, { requestID: 5, result: 'opened' });
@@ -323,6 +323,28 @@ test('a link open the complete list does not show answers missing and leaves the
   const s2 = withPendingOpen(s1, link(WT, null, 8));
   assert.deepEqual(s2.ui.linkAnswer, { requestID: 8, result: 'missing' });
   assert.notEqual(s2.ui.linkAnswer, s1.ui.linkAnswer);
+});
+
+test('a list kept from before a drop settles no missing until it is marked current', () => {
+  // Subscribed, then the channel dropped: the list stays, and is no longer current.
+  const kept = subscribedWith([row('W1', [OTHER])]);
+  const stale = { ...kept, conn: { ...kept.conn, up: false, current: false } };
+  const s1 = withPendingOpen(stale, link(WT, null, 10));
+  assert.deepEqual(s1.ui.pendingOpen, link(WT, null, 10));
+  assert.equal(s1.ui.linkAnswer, null);
+  // An event that leaves the list complete without the row settles nothing while it is stale.
+  const s2 = applyEvent(s1, changed([row('W1', [OTHER], 'renamed')]));
+  assert.deepEqual(s2.ui.pendingOpen, link(WT, null, 10));
+  // Once current, the same list answers missing.
+  const s3 = withCurrentList(s2);
+  assert.equal(s3.conn.current, true);
+  assert.equal(s3.ui.pendingOpen, null);
+  assert.deepEqual(s3.ui.linkAnswer, { requestID: 10, result: 'missing' });
+  // A list already current is left as it is, and so is the UI with no link open.
+  assert.equal(withCurrentList(s3), s3);
+  const s4 = withCurrentList(stale);
+  assert.equal(s4.ui, stale.ui);
+  assert.equal(s4.conn.current, true);
 });
 
 test('a link open for the session that shows keeps the route and answers opened', () => {

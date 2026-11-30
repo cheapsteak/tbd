@@ -22,7 +22,7 @@
 
 import { AppError } from '../client/client.ts';
 import type { AppEvent, PhoneSessionRef, SessionsSubscribeParams, SessionsSubscribeResult } from '../protocol/types.ts';
-import { applyEvent, applySessions, withPendingOpen } from '../state/events.ts';
+import { applyEvent, applySessions, withCurrentList, withPendingOpen } from '../state/events.ts';
 import { shownFilterOn, TAKEN_WAIT_MS, tapExpired, tapFailed, tapTaken, withTap } from '../state/remoteFilter.ts';
 import { findSession, linkOpen, restoreRef, sameRoute } from '../state/route.ts';
 import { decodeRoute } from '../state/routeState.ts';
@@ -131,6 +131,12 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
   let subscribesInFlight = 0;
 
   /**
+   * The `seq` a replay's missed events run up to, while some have still to arrive, or null. The
+   * list is the laptop's current one (`conn.current`) once the event with it has been folded in.
+   */
+  let catchUpSeq: number | null = null;
+
+  /**
    * Sends `sessions.subscribe`: with the stream and the last `seq` the client saw, so the
    * laptop can replay what the phone missed, or with `{}` when the client has not both.
    */
@@ -152,12 +158,20 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
 
   /**
    * A subscribe reply. A snapshot replaces the list, and the route follows it; a replay leaves
-   * the list as it is, because the events it replays follow and update it.
+   * the list as it is, because the events it replays follow and update it. The list is the
+   * laptop's current one (`conn.current`) with a snapshot, and with a replay once the events it
+   * replays have arrived: at once when it missed none, or with the event whose `seq` is the
+   * reply's (`onEvent`). No event of this connection can come before its reply, so the client's
+   * last `seq` is still the one the subscribe sent.
    */
   function subscribed(result: SessionsSubscribeResult): void {
+    const lastSeq = ctx.client.lastSeq;
+    const missed = result.replayed && (lastSeq === null || lastSeq < result.seq);
+    catchUpSeq = missed ? result.seq : null;
     updateAndFollowRoute((s) => {
       const next = { ...s, conn: { ...s.conn, subscribed: true, error: null } };
-      return result.replayed ? next : applySessions(next, applySnapshot(result));
+      if (!result.replayed) return applySessions({ ...next, conn: { ...next.conn, current: true } }, applySnapshot(result));
+      return missed ? next : withCurrentList(next);
     });
   }
 
@@ -173,9 +187,17 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
   }
 
   return {
-    /** One event from the client, folded into the state; a change of route it makes opens or closes the transcript. */
+    /**
+     * One event from the client, folded into the state; a change of route it makes opens or
+     * closes the transcript. The last event a replay owes makes the list current (`subscribed`).
+     */
     onEvent(event: AppEvent): void {
-      updateAndFollowRoute((s) => applyEvent(s, event));
+      const caughtUp = catchUpSeq !== null && event.seq >= catchUpSeq;
+      if (caughtUp) catchUpSeq = null;
+      updateAndFollowRoute((s) => {
+        const next = applyEvent(s, event);
+        return caughtUp ? withCurrentList(next) : next;
+      });
     },
 
     /**
@@ -183,15 +205,19 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
      * go out first: `sessions.subscribe`, then the transcript's resume, which does not wait
      * for the subscribe reply. It clears a refused subscribe's error, so the loading screen
      * shows while the new subscribe is in flight, in place of the old message and "Try again".
+     * The list it keeps is no longer current (`conn.current`) until the new subscribe answers.
      */
     onChannelUp(): void {
-      setConn({ up: true, error: null });
+      catchUpSeq = null;
+      setConn({ up: true, error: null, current: false });
       subscribe();
       self().resumeTranscriptOnUp();
     },
 
+    /** The channel went down. The list stays on screen, and is no longer current (`conn.current`). */
     onChannelDown(): void {
-      setConn({ up: false });
+      catchUpSeq = null;
+      setConn({ up: false, current: false });
     },
 
     /**
