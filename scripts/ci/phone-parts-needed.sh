@@ -168,6 +168,10 @@ judge() {
       PARTS=phone_app; REASON='a TBDShared enum the app'"'"'s tests check against'; return ;;
     docs/design/phone-control/*)
       PARTS=phone_app; REASON='the mocks, which the app'"'"'s tests check against'; return ;;
+    # The link page's phone path is tested by the loader's end-to-end suite
+    # (open-page.spec.js), which serves the page from here.
+    docs/open/*)
+      PARTS=loader; REASON='the deep-link page, which the loader'"'"'s end-to-end tests serve'; return ;;
     # `phone/package.json`, its lockfile, `.nvmrc`, `tsconfig.json`: the
     # loader and the app build and test with them. The relay has its own.
     phone/*)

@@ -1019,7 +1019,9 @@ Research: `ci-layout.md`.
   rest of `phone/` outside `loader/` and `app/` is the workspace's shared tooling, such as
   `phone/package.json`, its lockfile, `.nvmrc` and `tsconfig.json`, and runs the loader and the app.
   `phone/loader/**` runs the phone app as well as the loader, because the app's end-to-end tests
-  run the real runner and frame; only `phone/loader/test/**` runs the loader alone. The app's
+  run the real runner and frame; only `phone/loader/test/**` runs the loader alone. The deep-link
+  page, `docs/open/**`, also runs the loader alone, because the loader's end-to-end suite serves
+  it. The app's
   tests also read files outside `phone/`, to catch drift: the daemon's app protocol
   (`Sources/TBDDaemon/PhoneBridge/App/**`, `Sources/TBDShared/PromptAnswer.swift` and
   `Sources/TBDShared/PendingPrompt.swift`) and the mocks (`docs/design/phone-control/**`). A change
