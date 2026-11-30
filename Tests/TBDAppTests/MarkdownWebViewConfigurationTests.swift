@@ -125,6 +125,26 @@ struct MarkdownWebViewConfigurationTests {
         }
     }
 
+    @Test("a link to a local HTML file navigates the pane")
+    func htmlFileOpensInPane() {
+        // The pane renders HTML too, so a markdown link to a page in the
+        // worktree opens it there rather than showing it in Finder.
+        for raw in ["file:///repo/docs/report.html", "file:///repo/INDEX.HTM"] {
+            let url = URL(string: raw)!
+            #expect(MarkdownWebViewConfiguration.policy(
+                for: url, isOwnLoad: false, isLinkActivation: true) == .openInPane(url))
+        }
+    }
+
+    @Test("other local files are still revealed in Finder")
+    func otherLocalFilesStillRevealed() {
+        for raw in ["file:///repo/data.csv", "file:///repo/logo.png", "file:///repo/run.command"] {
+            let url = URL(string: raw)!
+            #expect(MarkdownWebViewConfiguration.policy(
+                for: url, isOwnLoad: false, isLinkActivation: true) == .revealInFinder(url))
+        }
+    }
+
     @Test("a markdown file link still needs a real click")
     func markdownFileNeedsLinkActivation() {
         // The gesture gate covers the in-pane route too: a <meta refresh> must
@@ -161,7 +181,7 @@ struct MarkdownWebViewConfigurationTests {
         // handed something it will not render as a full-pane webview. Asserting
         // the set against itself — every entry equals its own lowercasing —
         // could not fail; comparing the two consumers can.
-        for ext in ["md", "markdown", "MD", "MarkDown", "txt", "png", "swift", ""] {
+        for ext in ["md", "markdown", "MD", "MarkDown", "html", "htm", "HTML", "txt", "png", "swift", ""] {
             let url = URL(fileURLWithPath: "/repo/file.\(ext)")
             let routesToPane = MarkdownWebViewConfiguration.policy(
                 for: url, isOwnLoad: false, isLinkActivation: true) == .openInPane(url)

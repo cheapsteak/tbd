@@ -5,8 +5,9 @@ import Testing
 /// Tier 1. Pure layout decision — no `UserDefaults`, no filesystem.
 ///
 /// The decision exists because a view that scrolls itself — the rendered
-/// markdown `WKWebView` or the CSV/TSV table's `NSScrollView` — nested in the
-/// code viewer's `ScrollView` collapses to zero height and paints nothing.
+/// markdown or HTML `WKWebView`, or the CSV/TSV table's `NSScrollView` —
+/// nested in the code viewer's `ScrollView` collapses to zero height and
+/// paints nothing.
 @Suite("RichViewPaneLayout")
 struct RichViewPaneLayoutTests {
 
@@ -91,6 +92,32 @@ struct RichViewPaneLayoutTests {
         #expect(RichViewPaneLayout.usesFullPane(
             showSourceCode: false,
             selectedFiles: ["/repo/data.csv", "/repo/other.tsv"]
+        ) == false)
+    }
+
+    @Test("a single html file gets the whole pane")
+    func singleHtmlTakesFullPane() {
+        for path in ["/repo/report.html", "/repo/INDEX.HTM"] {
+            #expect(RichViewPaneLayout.usesFullPane(
+                showSourceCode: false,
+                selectedFiles: [path]
+            ), "\(path)")
+        }
+    }
+
+    @Test("an html file in source-code mode stays in the scrolling stack")
+    func htmlInSourceModeStaysInScrollView() {
+        #expect(RichViewPaneLayout.usesFullPane(
+            showSourceCode: true,
+            selectedFiles: ["/repo/report.html"]
+        ) == false)
+    }
+
+    @Test("an html file in a multi-file selection falls back to the scrolling stack")
+    func htmlInMultiFileSelectionFallsBack() {
+        #expect(RichViewPaneLayout.usesFullPane(
+            showSourceCode: false,
+            selectedFiles: ["/repo/report.html", "/repo/index.htm"]
         ) == false)
     }
 }

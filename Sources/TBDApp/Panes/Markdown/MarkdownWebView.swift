@@ -11,8 +11,9 @@ enum MarkdownNavigationPolicy: Equatable {
     case allowInPlace
     /// Hand to `NSWorkspace.open` and cancel in place.
     case openExternally(URL)
-    /// Render this local markdown file in the code-viewer pane itself, the way
-    /// selecting it in the sidebar would. Never leaves the app.
+    /// Render this local document, markdown or HTML (`InPaneDocuments`), in
+    /// the code-viewer pane itself, the way selecting it in the sidebar would.
+    /// Never leaves the app.
     case openInPane(URL)
     /// Reveal in Finder WITHOUT launching. `file:` URLs never get `open`.
     case revealInFinder(URL)
@@ -34,17 +35,12 @@ enum MarkdownWebViewConfiguration {
         return config
     }
 
-    /// Extensions the code-viewer pane can render in place.
+    /// Extensions the code-viewer pane renders as a markdown document.
     ///
-    /// Single source of truth: `isRenderableFile` in `CodeViewerPaneView`
-    /// reads the same set, so the pane can always render whatever a link
-    /// routed to it.
+    /// Part of `InPaneDocuments`, the one set both `isRenderableFile` in
+    /// `CodeViewerPaneView` and the navigation policies read, so the pane can
+    /// always render whatever a link routed to it.
     static let renderableExtensions: Set<String> = ["md", "markdown"]
-
-    /// Is this a local file the pane itself renders?
-    static func isRenderableMarkdown(_ url: URL) -> Bool {
-        renderableExtensions.contains(url.pathExtension.lowercased())
-    }
 
     /// Does this URL have the shape of a document we loaded ourselves?
     ///
@@ -102,8 +98,9 @@ enum MarkdownWebViewConfiguration {
             // way a file: URL reaches here. An explicit `file:` destination in
             // the markdown source cannot: comrak's safe mode empties the href
             // for `file:`, `data:`, `javascript:` and `vbscript:`, so the
-            // anchor arrives with nothing to navigate to. Markdown navigates
-            // the pane — in-app, so no launch decision is involved at all.
+            // anchor arrives with nothing to navigate to. A document the pane
+            // renders, markdown or HTML (`InPaneDocuments`), navigates the
+            // pane — in-app, so no launch decision is involved at all.
             //
             // This function is pure and knows no worktree, so it cannot judge
             // WHICH file. Containment is re-judged on the consuming side, by
@@ -121,7 +118,7 @@ enum MarkdownWebViewConfiguration {
             // document could drive this route — and `.openExternally` —
             // without the user touching anything. Whoever lands mermaid needs
             // a gesture signal that a script cannot forge.
-            if isRenderableMarkdown(url) { return .openInPane(url) }
+            if InPaneDocuments.contains(url) { return .openInPane(url) }
             // NEVER `NSWorkspace.open` a file: URL. `git clone` sets only
             // com.apple.provenance, not com.apple.quarantine (verified), so a
             // .app/.command/.terminal inside a freshly cloned repo would
@@ -141,13 +138,13 @@ enum MarkdownWebViewConfiguration {
 /// JavaScript is disabled, no script message handlers are installed, the data
 /// store is non-persistent, and there is no URL scheme handler. Navigation is
 /// four-way: our own load and same-document anchors render in place, a link to
-/// a repo-local markdown file navigates the enclosing pane, allowed schemes
-/// leave via `NSWorkspace` on a real click, everything else is dropped. See
-/// `MarkdownNavigationPolicy`.
+/// a repo-local markdown or HTML file navigates the enclosing pane, allowed
+/// schemes leave via `NSWorkspace` on a real click, everything else is
+/// dropped. See `MarkdownNavigationPolicy`.
 struct MarkdownWebView: NSViewRepresentable {
     let html: String
-    /// Invoked when a link resolves to a repo-local markdown file. The pane
-    /// owns the selection, so it decides what "navigate" means.
+    /// Invoked when a link resolves to a repo-local markdown or HTML file.
+    /// The pane owns the selection, so it decides what "navigate" means.
     let onOpenFile: (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
