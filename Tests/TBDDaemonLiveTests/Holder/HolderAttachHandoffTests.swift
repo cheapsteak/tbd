@@ -568,7 +568,7 @@ struct HolderAttachHandoffTests {
     /// default-on modes would coincidentally emit the right escape for the
     /// wrong reason.
     @Test(arguments: HolderEmulatorKind.allCases)
-    func theSnapshotCarriesModeStateItHadToAskTheTerminalFor(emulator: HolderEmulatorKind) async throws {
+    func thePreambleSetsTheMouseTrackingModeTheChildTurnedOn(emulator: HolderEmulatorKind) async throws {
         let fixture = try await AttachFixture.start(
             command: "printf '\\033[?1000hMOUSE-ON\\n'; " + Self.echoJob, emulator: emulator)
         defer { fixture.tearDown() }
