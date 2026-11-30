@@ -923,6 +923,7 @@ function wired(): { client: AppClient; posted: Array<Record<string, unknown>>; s
   const client = new AppClient({
     post: (body) => { posted.push(body); },
     onEvent: (event) => actions!.onEvent(event),
+    onSkipped: (seq) => actions!.onSkipped(seq),
     onUp: () => actions!.onChannelUp(),
     onDown: () => actions!.onChannelDown(),
     now: () => 0,
