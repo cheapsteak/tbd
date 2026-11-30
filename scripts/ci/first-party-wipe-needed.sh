@@ -76,11 +76,14 @@
 # re-emitted, and either way its cached archive is the one that can go stale
 # underneath a fresh `.swiftmodule`.
 #
-# The rule is only as good as the table's dependencies, so
+# The rule is only as good as the table's rows and dependencies, so
 # `scripts/ci/first-party-wipe-needed.test.sh` reads them out of `Package.swift`
-# and fails on any difference, and also fails when a library's sources import a
+# and fails on any difference. It also fails when a library's sources import a
 # first-party module outside the dependencies the manifest declares for it — an
-# edge the manifest leaves out would otherwise be one the rule cannot follow.
+# edge the manifest leaves out would otherwise be one the rule cannot follow —
+# and when a library target that depends on a row, directly or transitively, is
+# no row itself: the rule only ever names rows, so that library would keep its
+# archive while a module it imports is re-emitted underneath it.
 #
 # ---------------------------------------------------------------------------
 # THE INVARIANT
@@ -158,12 +161,14 @@ set -uo pipefail
 # together: the workflow lists exactly these libraries; each one is a library
 # target the manifest declares at this directory, and no other library target
 # claims the directory; its dependencies here are exactly its first-party
-# dependencies there, and each of those is in this table; and none of its
-# source files imports a first-party module its declared dependencies do not
-# reach. A dependency that is no row here must be pinned by a shared path
-# instead: GhosttyVt, the binary target TBDGhosttyCore and TBDGhosttyTerminal
-# link, is pinned by URL and checksum in `Package.swift`, and every external
-# product is pinned in `Package.resolved`. The harness fails on any other kind.
+# dependencies there, and each of those is in this table; none of its source
+# files imports a first-party module its declared dependencies do not reach;
+# and every library target the manifest declares that depends on a row,
+# directly or transitively, is a row too. A dependency that is no row here must
+# be pinned by a shared path instead: GhosttyVt, the binary target
+# TBDGhosttyCore and TBDGhosttyTerminal link, is pinned by URL and checksum in
+# `Package.swift`, and every external product is pinned in `Package.resolved`.
+# The harness fails on any other kind.
 #
 # `Sources/TBDDaemon` does not name the `TBDDaemon` target: it is where the
 # TBDDaemonLib *library* lives (`path: "Sources/TBDDaemon"` in `Package.swift`),
@@ -178,7 +183,13 @@ set -uo pipefail
 # is imported by TBDDaemonLib and TBDApp. TBDGhosttyCore and TBDGhosttyTerminal
 # are the libghostty engine's two Swift libraries, which TBDApp imports, and
 # TBDGhosttyShaderTypes is the C target TBDGhosttyTerminal depends on, so a
-# change to its header recompiles TBDGhosttyTerminal.
+# change to its header recompiles TBDGhosttyTerminal. DaemonTestSupport is the
+# test-helper library TBDDaemonTests and TBDDaemonLiveTests link, built from
+# `Tests/DaemonTestSupport` on top of TBDDaemonLib, TBDShared and TBDKernel. A
+# library target above a row is a row itself, wherever its sources live: when a
+# library below it is re-emitted, its own cached archive is the one that can
+# still reference a symbol the new module no longer has, and the link of
+# whatever sits above it fails on that symbol.
 WIPE_MODULES=(
   "TBDKernel                Sources/TBDKernel"
   "TBDShared                Sources/TBDShared                TBDKernel"
@@ -187,6 +198,7 @@ WIPE_MODULES=(
   "TBDGhosttyCore           Sources/TBDGhosttyCore           TBDShared"
   "TBDGhosttyTerminal       Sources/TBDGhosttyTerminal       TBDGhosttyCore TBDGhosttyShaderTypes"
   "TBDGhosttyShaderTypes    Sources/TBDGhosttyShaderTypes"
+  "DaemonTestSupport        Tests/DaemonTestSupport          TBDDaemonLib TBDShared TBDKernel"
 )
 
 # What every library above is built from, so a change to any of them answers

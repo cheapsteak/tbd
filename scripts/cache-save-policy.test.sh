@@ -144,7 +144,8 @@ mkrepo() {
   mkdir -p "$root/Sources/TBDKernel" "$root/Sources/TBDShared" "$root/Sources/TBDDaemon/Server" \
            "$root/Sources/TBDTerminalSerialization" "$root/Sources/TBDGhosttyCore" \
            "$root/Sources/TBDGhosttyTerminal" "$root/Sources/TBDGhosttyShaderTypes/include" \
-           "$root/Sources/TBDApp" "$root/docs" "$root/scripts"
+           "$root/Sources/TBDApp" "$root/Tests/DaemonTestSupport" "$root/Tests/TBDDaemonTests" \
+           "$root/docs" "$root/scripts"
   echo base > "$root/Sources/TBDKernel/Base.swift"
   echo base > "$root/Sources/TBDShared/Base.swift"
   # TBDDaemonLib's sources, under the directory Package.swift gives that target.
@@ -155,6 +156,8 @@ mkrepo() {
   echo base > "$root/Sources/TBDGhosttyTerminal/TerminalView.swift"
   echo base > "$root/Sources/TBDGhosttyShaderTypes/include/ShaderTypes.h"
   echo base > "$root/Sources/TBDApp/Base.swift"
+  echo base > "$root/Tests/DaemonTestSupport/Base.swift"
+  echo base > "$root/Tests/TBDDaemonTests/Base.swift"
   echo base > "$root/docs/notes.md"
   echo base > "$root/Package.swift"
   echo base > "$root/Package.resolved"
@@ -219,7 +222,7 @@ with_repo() {
 test_the_extraction_found_the_real_step() {
   local script; script="$(cat "$SCRIPT")"
   assert_contains "extracted the step's shell" "$script" 'library_touched'
-  assert_contains "and the paths it gates on" "$script" 'Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved scripts/swift-safe'
+  assert_contains "and the paths it gates on" "$script" 'Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Tests/DaemonTestSupport Package.swift Package.resolved scripts/swift-safe'
   assert_contains "and the three-dot diff" "$script" 'origin/$BASE_REF...HEAD'
 }
 
@@ -345,6 +348,15 @@ case_ghostty_shader_types() {
   assert_eq "TBDGhosttyShaderTypes -> true" "true" "$(decision "$1" pull_request main)"
 }
 
+# DaemonTestSupport is the test-helper library above TBDDaemonLib, so the wipe
+# removes it when its own sources change, and a change confined to it re-emits
+# it and recompiles the daemon's test targets above it.
+test_a_pr_touching_daemontestsupport_answers_true() { with_repo case_daemon_test_support; }
+case_daemon_test_support() {
+  change_file "$1" Tests/DaemonTestSupport/Base.swift
+  assert_eq "DaemonTestSupport -> true" "true" "$(decision "$1" pull_request main)"
+}
+
 test_a_pr_touching_the_manifest_answers_true() { with_repo case_manifest; }
 case_manifest() {
   change_file "$1" Package.resolved
@@ -374,6 +386,14 @@ test_a_pr_touching_another_first_party_target_answers_false() { with_repo case_a
 case_app() {
   change_file "$1" Sources/TBDApp/Base.swift
   assert_eq "TBDApp alone -> false" "false" "$(decision "$1" pull_request main)"
+}
+
+# A test target is no library: no other module depends on it, so a change
+# confined to one recompiles that target alone.
+test_a_pr_touching_a_test_target_answers_false() { with_repo case_test_target; }
+case_test_target() {
+  change_file "$1" Tests/TBDDaemonTests/Base.swift
+  assert_eq "a test target alone -> false" "false" "$(decision "$1" pull_request main)"
 }
 
 test_a_docs_only_pr_answers_false() { with_repo case_docs; }

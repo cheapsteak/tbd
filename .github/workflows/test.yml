@@ -729,15 +729,15 @@ jobs:
           # it and never save the cache this decision exists to grant it.
           # Every source directory here is a library the #7715 wipe removes when
           # it changes, along with every library on that list that depends on
-          # it, and each of them sits under TBDDaemonLib, TBDApp or both. So a
-          # change confined to any of them re-emits that library and recompiles
-          # everything above it.
+          # it, and each of them sits under TBDDaemonLib, TBDApp or the daemon's
+          # test targets. So a change confined to any of them re-emits that
+          # library and recompiles everything above it.
           #
           # Three-dot: what this PR changed since it forked, not everything that
           # has landed on the base since.
           status=0
           git diff --quiet "origin/$BASE_REF...HEAD" -- \
-            Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved scripts/swift-safe || status=$?
+            Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Tests/DaemonTestSupport Package.swift Package.resolved scripts/swift-safe || status=$?
           case "$status" in
             0) decide false "no first-party library, package-manifest or swift-safe change" ;;
             1) decide true "touched a first-party library, the package manifest or swift-safe" ;;
@@ -878,11 +878,14 @@ jobs:
       # build artifacts forces SPM to re-emit it while keeping the rest of
       # `.build/` warm.
       #
-      # The libraries this step can remove are TBDKernel, TBDShared,
-      # TBDDaemonLib, TBDTerminalSerialization, TBDGhosttyCore,
-      # TBDGhosttyTerminal and TBDGhosttyShaderTypes: the rows of the table in
-      # `scripts/ci/first-party-wipe-needed.sh`, every first-party library that
-      # downstream modules link and whose sources the decision compares.
+      # The libraries this step can remove are the rows of the table in
+      # `scripts/ci/first-party-wipe-needed.sh`, whose sources the decision
+      # compares: TBDKernel, TBDShared, TBDDaemonLib, TBDTerminalSerialization,
+      # TBDGhosttyCore, TBDGhosttyTerminal and TBDGhosttyShaderTypes, which
+      # downstream modules link, and DaemonTestSupport, the test-helper library
+      # above TBDDaemonLib. Every library target above a row is a row itself,
+      # because its own cached archive is the one that can go stale when a
+      # library below it is re-emitted.
       #
       # It removes only the libraries whose inputs moved, because removing one
       # is not free. Measured over 531 `test` job logs in November 2026: 52% of
@@ -936,7 +939,7 @@ jobs:
           # fails on either, and runs this step's shell against stub answers.
           # TBDGhosttyShaderTypes is a C target, so it has no `.swiftmodule`
           # and its second listing reads "(absent)" on every run.
-          all_modules="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes"
+          all_modules="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport"
           decision="$(bash scripts/ci/first-party-wipe-needed.sh .build/tbd-first-party-fingerprint || echo wipe)"
           rm -f .build/tbd-first-party-fingerprint
           if [ "$decision" = "skip" ]; then

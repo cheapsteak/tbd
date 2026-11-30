@@ -45,7 +45,7 @@ PACKAGE="$REPO/Package.swift"
 
 # Every library the script can name, in its table's order — the answer to
 # every case that cannot place a change on one library.
-ALL="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes"
+ALL="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport"
 
 FAIL=0
 assert_eq()       { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1: expected [$2] got [$3]"; FAIL=1; fi; }
@@ -82,7 +82,8 @@ mkrepo() {
            "$d/Sources/TBDDaemon/Server" \
            "$d/Sources/TBDTerminalSerialization" "$d/Sources/TBDGhosttyCore" \
            "$d/Sources/TBDGhosttyTerminal" "$d/Sources/TBDGhosttyShaderTypes/include" \
-           "$d/Sources/TBDApp" "$d/Tests/TBDDaemonTests" "$d/scripts"
+           "$d/Sources/TBDApp" "$d/Tests/DaemonTestSupport" "$d/Tests/TBDDaemonTests" \
+           "$d/scripts"
   echo "public enum Kernel {}"        > "$d/Sources/TBDKernel/Kernel.swift"
   echo "public struct Shared {}"      > "$d/Sources/TBDShared/Shared.swift"
   echo "struct Router {}"             > "$d/Sources/TBDDaemon/Server/Router.swift"
@@ -92,6 +93,7 @@ mkrepo() {
   echo "struct Uniforms { int x; };"  > "$d/Sources/TBDGhosttyShaderTypes/include/ShaderTypes.h"
   echo "// entry point"               > "$d/Sources/TBDDaemon/main.swift"
   echo "struct App {}"                > "$d/Sources/TBDApp/App.swift"
+  echo "enum Fixtures {}"             > "$d/Tests/DaemonTestSupport/Fixtures.swift"
   echo "import Testing"               > "$d/Tests/TBDDaemonTests/DaemonTests.swift"
   echo "// swift-tools-version:6.0"   > "$d/Package.swift"
   echo '{"pins":[]}'                  > "$d/Package.resolved"
@@ -237,32 +239,44 @@ test_removed_compared_path_wipes_every_library() {
 # against `Package.swift`: TBDKernel under TBDShared; TBDShared under
 # TBDDaemonLib, TBDTerminalSerialization and TBDGhosttyCore;
 # TBDTerminalSerialization and TBDGhosttyCore under TBDDaemonLib;
-# TBDGhosttyCore and TBDGhosttyShaderTypes under TBDGhosttyTerminal.
+# TBDGhosttyCore and TBDGhosttyShaderTypes under TBDGhosttyTerminal;
+# TBDDaemonLib under DaemonTestSupport.
 
 # The case the per-library rule exists for: a change confined to the daemon's
-# library leaves the libghostty libraries, which sit under TBDApp, alone.
+# library answers it and DaemonTestSupport, the test-helper library above it,
+# and leaves the libghostty libraries, which sit under TBDApp, alone.
 # TBDDaemonLib's sources live under `Sources/TBDDaemon`, so this is also the
 # case that goes red if the table ever names a directory the package has not
 # got.
-test_tbddaemonlib_change_wipes_only_tbddaemonlib() {
+test_tbddaemonlib_change_wipes_it_and_daemontestsupport() {
   decide_after_changes "Sources/TBDDaemon/Server/Router.swift"
   assert_eq "a TBDDaemonLib change exits 0" "0" "$RUN_RC"
-  assert_eq "a TBDDaemonLib change wipes TBDDaemonLib alone" "wipe TBDDaemonLib" "$RUN_OUT"
+  assert_eq "a TBDDaemonLib change wipes TBDDaemonLib and DaemonTestSupport" \
+    "wipe TBDDaemonLib DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDDaemon"
 }
 
 # `main.swift` belongs to the `TBDDaemon` executable, but it sits in
-# TBDDaemonLib's directory, so its change answers TBDDaemonLib: a rebuild the
-# library did not need, never a stale archive kept.
+# TBDDaemonLib's directory, so its change answers TBDDaemonLib and what sits
+# above it: a rebuild the library did not need, never a stale archive kept.
 test_daemon_main_change_wipes_tbddaemonlib() {
   decide_after_changes "Sources/TBDDaemon/main.swift"
-  assert_eq "a change to the executable's main.swift wipes TBDDaemonLib" "wipe TBDDaemonLib" "$RUN_OUT"
+  assert_eq "a change to the executable's main.swift wipes TBDDaemonLib and DaemonTestSupport" \
+    "wipe TBDDaemonLib DaemonTestSupport" "$RUN_OUT"
+}
+
+# DaemonTestSupport's sources live under `Tests/`, and nothing in the table
+# sits above it.
+test_daemontestsupport_change_wipes_only_daemontestsupport() {
+  decide_after_changes "Tests/DaemonTestSupport/Fixtures.swift"
+  assert_eq "a DaemonTestSupport change wipes it alone" "wipe DaemonTestSupport" "$RUN_OUT"
+  assert_contains "the reason names the changed path" "$RUN_ERR" "Tests/DaemonTestSupport"
 }
 
 test_tbdshared_change_wipes_it_and_its_dependents() {
   decide_after_changes "Sources/TBDShared/Shared.swift"
   assert_eq "a TBDShared change wipes TBDShared and every library above it, not TBDKernel or TBDGhosttyShaderTypes" \
-    "wipe TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal" "$RUN_OUT"
+    "wipe TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDShared"
 }
 
@@ -271,21 +285,21 @@ test_tbdshared_change_wipes_it_and_its_dependents() {
 test_tbdkernel_change_wipes_it_and_its_dependents() {
   decide_after_changes "Sources/TBDKernel/Kernel.swift"
   assert_eq "a TBDKernel change wipes every library but TBDGhosttyShaderTypes" \
-    "wipe TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal" "$RUN_OUT"
+    "wipe TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDKernel"
 }
 
-test_tbdterminalserialization_change_wipes_it_and_tbddaemonlib() {
+test_tbdterminalserialization_change_wipes_it_and_its_dependents() {
   decide_after_changes "Sources/TBDTerminalSerialization/Frame.swift"
-  assert_eq "a TBDTerminalSerialization change wipes it and TBDDaemonLib" \
-    "wipe TBDDaemonLib TBDTerminalSerialization" "$RUN_OUT"
+  assert_eq "a TBDTerminalSerialization change wipes it, TBDDaemonLib and DaemonTestSupport" \
+    "wipe TBDDaemonLib TBDTerminalSerialization DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDTerminalSerialization"
 }
 
 test_tbdghosttycore_change_wipes_it_and_its_dependents() {
   decide_after_changes "Sources/TBDGhosttyCore/Terminal.swift"
-  assert_eq "a TBDGhosttyCore change wipes it, TBDDaemonLib and TBDGhosttyTerminal" \
-    "wipe TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal" "$RUN_OUT"
+  assert_eq "a TBDGhosttyCore change wipes it, TBDDaemonLib, TBDGhosttyTerminal and DaemonTestSupport" \
+    "wipe TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDGhosttyCore"
 }
 
@@ -306,7 +320,7 @@ test_tbdghosttyshadertypes_change_wipes_it_and_tbdghosttyterminal() {
 test_two_library_changes_wipe_the_union() {
   decide_after_changes "Sources/TBDDaemon/Server/Router.swift" "Sources/TBDGhosttyShaderTypes/include/ShaderTypes.h"
   assert_eq "TBDDaemonLib and TBDGhosttyShaderTypes changes wipe both answers" \
-    "wipe TBDDaemonLib TBDGhosttyTerminal TBDGhosttyShaderTypes" "$RUN_OUT"
+    "wipe TBDDaemonLib TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport" "$RUN_OUT"
 }
 
 # One corrupted id inside an otherwise intact fingerprint reads as that one
@@ -320,7 +334,7 @@ test_one_corrupted_id_wipes_that_library_and_its_dependents() {
   mv "$repo/marker.tmp" "$repo/marker"
   run_decider "$repo"
   assert_eq "a single differing id wipes that library and its dependents" \
-    "wipe TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal" "$RUN_OUT"
+    "wipe TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the one path that differs" "$RUN_ERR" "Sources/TBDGhosttyCore"
 }
 
@@ -473,6 +487,7 @@ test_compared_paths_resolve_in_this_repository() {
   assert_contains "TBDGhosttyCore resolves here" "$out" "Sources/TBDGhosttyCore "
   assert_contains "TBDGhosttyTerminal resolves here" "$out" "Sources/TBDGhosttyTerminal "
   assert_contains "TBDGhosttyShaderTypes resolves here" "$out" "Sources/TBDGhosttyShaderTypes "
+  assert_contains "DaemonTestSupport resolves here" "$out" "Tests/DaemonTestSupport "
   assert_contains "scripts/swift-safe resolves here" "$out" "scripts/swift-safe "
 }
 
@@ -502,17 +517,21 @@ test_unknown_option_is_refused() {
 # compared paths, which are the table's directories in table order followed by
 # the paths every library is built from.
 test_the_listings_describe_the_table() {
-  local modules paths
+  local modules paths rows
   modules="$(/bin/bash "$SCRIPT" --list-modules)"
   paths="$(/bin/bash "$SCRIPT" --list-paths)"
+  rows="$(printf '%s\n' "$modules" | awk 'END { print NR }')"
   assert_eq "--list-modules names every library, in table order" \
     "$ALL" "$(printf '%s\n' "$modules" | awk '{ printf "%s%s", sep, $1; sep = " " }')"
   assert_contains "--list-modules gives TBDDaemonLib its real directory" "$modules" \
     "TBDDaemonLib Sources/TBDDaemon "
+  assert_contains "--list-modules gives DaemonTestSupport its directory under Tests/" "$modules" \
+    "DaemonTestSupport Tests/DaemonTestSupport "
   assert_eq "--list-paths begins with the table's directories" \
-    "$(printf '%s\n' "$modules" | awk '{ print $2 }')" "$(printf '%s\n' "$paths" | head -n 7)"
+    "$(printf '%s\n' "$modules" | awk '{ print $2 }')" "$(printf '%s\n' "$paths" | head -n "$rows")"
   assert_eq "--list-paths ends with what every library is built from" \
-    "Package.swift Package.resolved scripts/swift-safe" "$(printf '%s\n' "$paths" | tail -n +8 | tr '\n' ' ' | sed 's/ $//')"
+    "Package.swift Package.resolved scripts/swift-safe" \
+    "$(printf '%s\n' "$paths" | tail -n +"$((rows + 1))" | tr '\n' ' ' | sed 's/ $//')"
 }
 
 # ---------------------------------------------------------------------------
@@ -526,8 +545,11 @@ test_the_listings_describe_the_table() {
 # naming it on exactly the run that changes it and keeps its stale objects
 # anyway, which is the #7715 condition left in place. A dependency the table
 # leaves out is a library that keeps its archive while a module it imports is
-# re-emitted underneath it — the same condition, reached one level up. So the
-# table is read through `--list-modules` and checked against all three.
+# re-emitted underneath it — the same condition, reached one level up — and so
+# is a library target above a row that is no row itself, since the answer only
+# ever names rows. So the table is read through `--list-modules` and checked
+# against all three, and every library target the manifest declares is checked
+# against the table.
 #
 # The manifest is read by a line parser, not by SwiftPM, so that this harness
 # can run where there is no Swift toolchain; a declaration or a dependency it
@@ -678,10 +700,27 @@ imports_under() {
     | LC_ALL=C sort -u
 }
 
+# One `undeclared <library> imports <module>` line for each module the Swift
+# files under directory $2 import that is a target the manifest declares (one
+# per line in $4) but neither library $1 nor a target its declared dependencies
+# reach (one per line in $3).
+undeclared_imports() {
+  local allowed imp
+  allowed=" $1 $(printf '%s\n' "$3" | tr '\n' ' ')"
+  for imp in $(imports_under "$2"); do
+    is_listed "$imp" "$4" || continue
+    case "$allowed" in
+      *" $imp "*) ;;
+      *) echo "undeclared $1 imports $imp" ;;
+    esac
+  done
+}
+
 # Where the script's table, the wipe step's module list, the manifest and the
 # libraries' own imports disagree, one line per disagreement, or nothing. Reads
-# WORKFLOW, PACKAGE and this checkout's sources, or the workflow file given as
-# $1, the manifest given as $2 and the source root given as $3.
+# WORKFLOW, PACKAGE, this checkout's sources and SCRIPT's table, or the
+# workflow file given as $1, the manifest given as $2, the source root given as
+# $3 and the table of the script given as $4.
 #   `unwiped <module>` – a row the wipe step does not list;
 #   `uncompared <module>` – a library the wipe step lists that is no row;
 #   `unmatched <module>` – a row the manifest declares no library target for,
@@ -695,11 +734,18 @@ imports_under() {
 #     first-party ones (a binary target is pinned by `Package.swift` and
 #     leaves the comparison);
 #   `undeclared <module> imports <module>` – a source file importing a
-#     first-party module its declared dependencies do not reach.
+#     first-party module its declared dependencies do not reach;
+#   `unlisted <library>` – a library target that is no row but depends on one,
+#     directly or transitively, so the answer never names it when a row below
+#     it is re-emitted.
+# `unparsed` and `undeclared` are reported for every library target the
+# manifest declares, rows and the rest alike: for a library that is no row, a
+# dependency the parser cannot read or an import the manifest leaves out may
+# be the edge that puts it above a row.
 table_drift() {
-  local workflow="${1:-$WORKFLOW}" manifest="${2:-$PACKAGE}" root="${3:-$REPO}"
-  local table modules rows targets names name path deps mdeps claims dep kind fp allowed imp
-  table="$(/bin/bash "$SCRIPT" --list-modules)"
+  local workflow="${1:-$WORKFLOW}" manifest="${2:-$PACKAGE}" root="${3:-$REPO}" script="${4:-$SCRIPT}"
+  local table modules rows targets names name path deps mdeps claims dep kind fp closure
+  table="$(/bin/bash "$script" --list-modules)"
   modules="$(wiped_modules "$workflow")"
   rows="$(manifest_targets "$manifest")"
   targets="$(printf '%s\n' "$rows" | awk '{ print $2 }')"
@@ -733,16 +779,26 @@ table_drift() {
     if [ "$(sorted_words "$fp")" != "$(sorted_words "$deps")" ]; then
       echo "deps $name: Package.swift [$(sorted_words "$fp")], table [$(sorted_words "$deps")]"
     fi
-    allowed=" $name $(manifest_closure "$rows" "$name" | tr '\n' ' ')"
-    for imp in $(imports_under "$root/$path"); do
-      is_listed "$imp" "$targets" || continue
-      case "$allowed" in
-        *" $imp "*) ;;
-        *) echo "undeclared $name imports $imp" ;;
-      esac
-    done
+    undeclared_imports "$name" "$root/$path" "$(manifest_closure "$rows" "$name")" "$targets"
   done <<EOF
 $table
+EOF
+  while read -r kind name path mdeps; do
+    [ "$kind" = target ] || continue
+    is_listed "$name" "$names" && continue
+    case " $mdeps " in
+      *" ? "*) echo "unparsed $name"; continue ;;
+    esac
+    closure="$(manifest_closure "$rows" "$name")"
+    for dep in $closure; do
+      if is_listed "$dep" "$names"; then
+        echo "unlisted $name"
+        break
+      fi
+    done
+    undeclared_imports "$name" "$root/$path" "$closure" "$targets"
+  done <<EOF
+$rows
 EOF
 }
 
@@ -762,6 +818,10 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   # could pass on empty lists agreeing with each other.
   assert_contains "Package.swift reads as TBDDaemonLib at its real directory, with its dependencies" \
     "$(manifest_targets)" "target TBDDaemonLib Sources/TBDDaemon TBDShared TBDKernel TBDTerminalSerialization TBDGhosttyCore"
+  assert_contains "Package.swift reads DaemonTestSupport as a library under Tests/, with its dependencies" \
+    "$(manifest_targets)" "target DaemonTestSupport Tests/DaemonTestSupport TBDDaemonLib TBDShared TBDKernel"
+  assert_contains "Package.swift reads TestSupport as a library that is no row" \
+    "$(manifest_targets)" "target TestSupport Tests/TestSupport"
   assert_contains "Package.swift reads GhosttyVt as a binary target" "$(manifest_targets)" "binaryTarget GhosttyVt"
   assert_eq "the wipe step's module list was read" "$ALL" "$(wiped_modules | tr '\n' ' ' | sed 's/ $//')"
   assert_contains "TBDDaemonLib's imports were read" "$(imports_under "$REPO/Sources/TBDDaemon")" "TBDShared"
@@ -812,6 +872,23 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   printf 'import Foundation\n@preconcurrency import TBDTerminalSerialization\n' > "$d/root/Sources/TBDGhosttyCore/Bad.swift"
   assert_eq "mutation: an import the manifest does not declare is caught" \
     "undeclared TBDGhosttyCore imports TBDTerminalSerialization" "$(table_drift "$WORKFLOW" "$PACKAGE" "$d/root")"
+  # MUTATION: DaemonTestSupport dropped from the table and the wipe step alike,
+  # which no comparison of the rows against each other can see: it is the
+  # library above TBDDaemonLib that would keep its archive.
+  grep -v '^  "DaemonTestSupport ' "$SCRIPT" > "$d/script.sh"
+  sed '/^ *all_modules="/s/ DaemonTestSupport"/"/' "$WORKFLOW" > "$d/unlisted.yml"
+  assert_eq "mutation: the mutated table and wipe step leave DaemonTestSupport out" \
+    "$(printf '%s\n' "$ALL" | tr ' ' '\n' | grep -v '^DaemonTestSupport$')" \
+    "$(/bin/bash "$d/script.sh" --list-modules | awk '{ print $1 }')"
+  assert_eq "mutation: a library above a row that is no row is caught" \
+    "unlisted DaemonTestSupport" "$(table_drift "$d/unlisted.yml" "$PACKAGE" "$REPO" "$d/script.sh")"
+  # MUTATION: libraries above a row in the manifest — TestSupport directly on
+  # TBDShared, and TerminalCorpus through TestSupport.
+  add_dependency "$PACKAGE" TestSupport '                "TBDShared",' \
+    | awk '{ print } /^[ \t]*name: "TerminalCorpus",[ \t]*$/ { print "            dependencies: [\"TestSupport\"]," }' \
+    > "$d/above.swift"
+  assert_eq "mutation: libraries above a row, directly and transitively, are caught" \
+    "$(printf 'unlisted TestSupport\nunlisted TerminalCorpus')" "$(table_drift "$WORKFLOW" "$d/above.swift")"
 }
 
 # ---------------------------------------------------------------------------
