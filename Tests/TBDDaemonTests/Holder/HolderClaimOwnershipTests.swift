@@ -55,8 +55,8 @@ import TBDKernel
 
     /// The reader a pending attach holds suspended, standing in: one that
     /// never started and has no descriptor, since nothing here reads a pty.
-    static func idleReader(for session: UUID) -> HolderReader {
-        HolderReader(
+    static func idleReader(for session: UUID) throws -> HolderReader {
+        try HolderReader(
             sessionID: session, ptyFD: -1, columns: 80, rows: 24, observedChildFromStart: true)
     }
 
@@ -184,7 +184,7 @@ import TBDKernel
         let registry = Self.registry()
         let late = UUID()
         let newSession = UUID()
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: late, generation: 7, reader: Self.idleReader(for: late), recipient: nil)
         await registry.recordViewerClaimForTesting(
             terminalID: newSession, generation: 8, owner: Self.newApp)
@@ -233,7 +233,7 @@ import TBDKernel
     @Test func recordingALateDeliveryReturnsBeforeItsTakeBackRuns() async throws {
         let registry = Self.registry()
         let late = UUID()
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: late, generation: 7, reader: Self.idleReader(for: late), recipient: nil)
         await registry.reclaimSessions(heldBy: Self.oldApp)
 
@@ -340,10 +340,10 @@ import TBDKernel
     /// An attach whose recipient is not recorded yet counts as held by every
     /// app: its descriptor has left, and nothing here knows whose table it is
     /// in. Once recorded, it counts for its recipient alone.
-    @Test func anAttachNotYetAttributedCountsForEveryAppUntilItIs() async {
+    @Test func anAttachNotYetAttributedCountsForEveryAppUntilItIs() async throws {
         let registry = Self.registry()
         let session = UUID()
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: session, generation: 4, reader: Self.idleReader(for: session),
             recipient: nil)
 
@@ -373,7 +373,7 @@ import TBDKernel
     @Test func anAttachNotYetAttributedKeepsItsDepartedAppWatchedUntilItIsTakenBack() async throws {
         let registry = Self.registry()
         let session = UUID()
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: session, generation: 4, reader: Self.idleReader(for: session),
             recipient: nil)
         let signaller = Self.oldAppAlive()

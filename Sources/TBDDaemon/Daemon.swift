@@ -1082,20 +1082,13 @@ public final class Daemon: Sendable {
         // through the process environment, so a mock daemon's land under the
         // isolated `TBD_HOME` that `scripts/mock.sh` exports, and the script's
         // `down` reclaims any holder still listening there.
-        //
-        // The registry reads the daemon's libghostty emulator flag each time it
-        // builds a reader.
-        let holderEmulatorKind: @Sendable () async -> HolderEmulatorKind = { [config = database.config] in
-            await HolderEmulatorKind.configured(by: config)
-        }
         let holderRegistry: HolderRegistry? = HolderRegistry(
             owner: await HolderRegistry.installationOwner(config: database.config),
             listTerminals: { [database] in try await database.terminals.list() },
             spawner: HolderSpawner.locateSiblingExecutable().map {
                 HolderSpawner(executableURL: $0)
             },
-            programStatus: programStatusStore,
-            emulatorKind: holderEmulatorKind)
+            programStatus: programStatusStore)
         self.holderRegistry = holderRegistry
 
         // Input for a holder-backed session, routed by who is reading its pty.

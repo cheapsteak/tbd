@@ -182,15 +182,13 @@ final class FakeHolderLaunch: HolderSpawnFabricator, @unchecked Sendable {
 /// production registry: let-go marks, releases, attach bookkeeping and the rest
 /// behave as they do in the daemon, over sessions that have no reader.
 ///
-/// `signaller` and `emulatorKind` are the registry's own seams, defaulted as
-/// the registry defaults them. `HolderTouchRecorder.registryDouble(launch:)`
-/// passes recording ones.
+/// `signaller` is the registry's own seam, defaulted as the registry defaults
+/// it. `HolderTouchRecorder.registryDouble(launch:)` passes a recording one.
 func makeHolderRegistryDouble(
     launch: FakeHolderLaunch,
     environment: [String: String] = FakeHolderLaunch.scratchEnvironment(),
     listTerminals: @escaping @Sendable () async throws -> [TBDShared.Terminal] = { [] },
-    signaller: any ProcessSignaller = ProductionProcessSignaller(),
-    emulatorKind: @escaping @Sendable () async -> HolderEmulatorKind = { .swiftTerm }
+    signaller: any ProcessSignaller = ProductionProcessSignaller()
 ) -> HolderRegistry {
     HolderRegistry(
         owner: HolderOwnerToken(rawValue: "acme-installation"),
@@ -198,8 +196,7 @@ func makeHolderRegistryDouble(
         listTerminals: listTerminals,
         spawner: nil,
         signaller: signaller,
-        spawnFabricator: launch,
-        emulatorKind: emulatorKind)
+        spawnFabricator: launch)
 }
 
 /// Records every call through the seams listed here — the router's ways to
@@ -225,12 +222,13 @@ func makeHolderRegistryDouble(
 ///     (`commandLine`, `stat`, `startTime`) are `ps` subprocesses in
 ///     production.
 ///   - **The registry** – `registryDouble(launch:)`, a holder registry double
-///     whose own `signaller` and `emulatorKind` record here. Such a registry
+///     whose own `signaller` and publish barrier record here. Such a registry
 ///     holds a reader only once an adoption has built one, and every adoption
-///     asks `emulatorKind` before it connects to the session's rendezvous, so
-///     each attempt to obtain a reader is recorded although it then fails at
-///     the empty rendezvous. Spawns and teardowns are the spawn double's to
-///     record (`FakeHolderLaunch.launches` and `.abandonments`).
+///     passes the barrier once its attempt to connect to the session's
+///     rendezvous has settled, so each attempt to obtain a reader is recorded
+///     even though it fails at the empty rendezvous. Spawns and teardowns are
+///     the spawn double's to record (`FakeHolderLaunch.launches` and
+///     `.abandonments`).
 ///
 /// `unwiredSeams(of:)` reaches each covered seam once and names those that
 /// recorded nothing, so a test can show its fixture wired every seam before
@@ -262,21 +260,21 @@ final class HolderTouchRecorder: @unchecked Sendable {
 
     var signaller: any ProcessSignaller { RecordingSignaller(recorder: self) }
 
-    /// The registry's reader-build seam. A registry asks it at every adoption,
-    /// before connecting, and at a spawn through a real `HolderSpawner`, which
-    /// a registry double never has.
-    var emulatorKind: @Sendable () async -> HolderEmulatorKind {
-        { [self] in
-            note("registry: reader build")
-            return .swiftTerm
-        }
+    /// The registry's adoption seam: its publish barrier, which every adoption
+    /// passes once its attempt to obtain a reader has settled, whether or not
+    /// it built one. A spawn takes its reader without adopting, through a real
+    /// `HolderSpawner`, which a registry double never has.
+    var adoption: @Sendable () async -> Void {
+        { [self] in note("registry: adoption") }
     }
 
     /// A holder registry double over `launch` whose own process probes and
-    /// reader builds record here. Wire it wherever the fixture wires a
-    /// registry: `router.holderRegistry`, `lifecycle.holderRegistry`.
-    func registryDouble(launch: FakeHolderLaunch) -> HolderRegistry {
-        makeHolderRegistryDouble(launch: launch, signaller: signaller, emulatorKind: emulatorKind)
+    /// adoptions record here. Wire it wherever the fixture wires a registry:
+    /// `router.holderRegistry`, `lifecycle.holderRegistry`.
+    func registryDouble(launch: FakeHolderLaunch) async -> HolderRegistry {
+        let registry = makeHolderRegistryDouble(launch: launch, signaller: signaller)
+        await registry.setPublishBarrier(adoption)
+        return registry
     }
 
     func install(on router: RPCRouter) {
@@ -367,11 +365,11 @@ final class HolderTouchRecorder: @unchecked Sendable {
             return unwired + ["router holderRegistry"]
         }
         // An adoption. Nothing is bound at the double's rendezvous, so it
-        // fails at the connect, after asking `emulatorKind`.
+        // fails at the connect and passes the publish barrier on its way out.
         let adoptee = TBDShared.Terminal(
             worktreeID: UUID(), tmuxWindowID: "", tmuxPaneID: "", transport: .holder)
         _ = try? await registry.adopt(terminal: adoptee)
-        settle("registry emulatorKind", since: &mark, into: &unwired)
+        settle("registry adoption", since: &mark, into: &unwired)
         // An attach to a session whose ended status came from an absent
         // rendezvous asks the registry's signaller when the holder started. A
         // nil answer declines the adoption, so nothing connects.
