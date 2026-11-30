@@ -221,6 +221,10 @@ struct HTMLPreviewWebView: NSViewRepresentable {
                 let target = HTMLPreviewConfiguration.loadTarget(
                     forFile: URL(fileURLWithPath: filePath, isDirectory: false),
                     worktreeRoot: worktreePath)
+                // SwiftUI keeps this web view when the path changes, so an
+                // input event aimed at the old file must not let the new
+                // file's scripts leave the pane.
+                userActivation.consume()
                 shownPath = filePath
                 loadTarget = target
                 pendingScroll = nil

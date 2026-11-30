@@ -141,9 +141,8 @@ closed; the user can click the link instead.
 ### Markdown links to HTML files
 
 A link in a rendered markdown document to an HTML file inside the worktree
-opens that file in the pane, as a link to another markdown file does. Before
-this change it showed the file in Finder. The set of files a link may open in
-the pane stays the same as the set the pane can render.
+opens that file in the pane, as a link to another markdown file does. The set of
+files a link may open in the pane is the set the pane can render.
 
 ## Design
 
