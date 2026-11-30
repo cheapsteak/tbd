@@ -151,13 +151,15 @@ the pane stays the same as the set the pane can render.
 
 - **`HTMLPreviewConfiguration`**
   - **What it holds:** the renderable extensions (`html`, `htm`), the
-    hardened `WKWebViewConfiguration`, the read-access root for a file, and
-    the navigation policy.
+    hardened `WKWebViewConfiguration`, the load target for a file, and the
+    navigation policy.
   - **Configuration:** scripts on; non-persistent data store; no script
     message handlers; no URL scheme handlers; scripts may not open windows by
     themselves; all media needs a user action to play.
-  - **Read-access root:** the worktree root when the file is inside it,
-    otherwise the real folder that holds the file, symlinks resolved.
+  - **Load target:** a pure function giving the URL to load and the
+    read-access root. A file inside the worktree loads by the path as given,
+    with the worktree root. Any other file loads by its real path, symlinks
+    resolved, with the real folder that holds it.
   - **Policy:** a pure function from the navigation's URL, the shown file's
     URL, whether the main frame is navigating, and whether user activation is
     present, to one of `allowInPlace`, `openInPane`, `openExternally`,
@@ -165,10 +167,14 @@ the pane stays the same as the set the pane can render.
 - **User activation tracker**
   - **What it does:** records the time of the last mouse down, mouse up or key
     down that AppKit delivers to the web view, and says whether one happened
-    within the last second.
+    within the last second. An exit uses the activation up. A mouse up renews
+    the activation unless an exit used up the one its own mouse down granted,
+    so a press gives one exit whether the page leaves on mouse down or on the
+    click; a press held longer than a second still works, because the release
+    renews it.
   - **How:** a `WKWebView` subclass overrides `mouseDown`, `mouseUp`,
-    `otherMouseDown`, `otherMouseUp` and `keyDown`, stamps the time, and calls
-    `super`. AppKit delivers those events to the web view itself, and only
+    `otherMouseDown`, `otherMouseUp` and `keyDown`, records the event, and
+    calls `super`. AppKit delivers those events to the web view itself, and only
     after a real input event, so a script cannot cause one. If a WebKit change
     ever routed them to an inner view instead, gated navigations would all be
     blocked: the failure is closed, and the live check catches it.
@@ -178,13 +184,15 @@ the pane stays the same as the set the pane can render.
   - **What it is:** an `NSViewRepresentable` around a `WKWebView` built from
     the configuration. Its coordinator is the navigation delegate and the UI
     delegate.
-  - **Loading:** `loadFileURL(_:allowingReadAccessTo:)` with the read-access
-    root. It loads again only when the path changes; a new revision reloads in
-    place and keeps the scroll position.
+  - **Loading:** `loadFileURL(_:allowingReadAccessTo:)` with the load target.
+    It loads again only when the path changes; a new revision reloads in place
+    and keeps the scroll position. Rule 1 compares against the loaded URL.
   - **Sizing:** fills what the container offers, as `MarkdownWebView` does,
     because a `WKWebView` reports no intrinsic size.
   - **Failure:** a load that fails shows "Unable to render this file." in the
-    pane.
+    pane. Only a failure of the load the view started for the revision on
+    screen counts; a cancellation never does, and neither does a late failure
+    of an earlier revision's load.
 
 ### Changes to existing code
 
@@ -229,15 +237,20 @@ Unit tests use Swift Testing and run through `scripts/test.sh`.
   - `about:`, `data:`, `javascript:`, `blob:` and an unknown scheme are
     blocked in the main frame, with activation
   - a subframe navigation is allowed in place
-- **Read-access root:** a file inside the worktree gets the worktree root; a
-  file outside it and a pane with no worktree each get the file's own folder;
-  a file reached through a symlink that leads outside gets the real folder the
-  link points into.
+- **Load target:** a file inside the worktree loads by its given path with the
+  worktree root; a file outside it and a pane with no worktree each load with
+  the file's own folder. With real files in a scratch directory: a symlink in
+  the worktree that leads outside loads the real file with the real folder,
+  and one that leads inside loads by the link's path with the worktree root.
 - **Configuration:** scripts on, non-persistent store, no automatic windows,
   all media needs a user action.
 - **User activation tracker:** active right after an input event, inactive
   before any event, once the injected clock passes one second, and after an
-  exit has used the activation up.
+  exit has used the activation up; a mouse up after a used-up press stays
+  inactive, a plain press is active on release even when held past a second,
+  and a new press is active again.
+- **Failure reporting:** a late failure of an earlier revision's load is not
+  reported once a new revision is on screen.
 - **`FilePreviewClassifier`:** `html`, `HTM` are `.renderedHTML` when the
   rich view is asked for and `.text` when it is not; markdown is still
   `.renderedMarkdown`.
