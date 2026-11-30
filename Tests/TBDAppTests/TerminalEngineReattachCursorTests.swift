@@ -87,9 +87,9 @@ struct TerminalEngineReattachCursorTests {
         let shortRows = viewer.rows / 2
         try #require(shortRows >= 5, "\(kind): a \(viewer.rows)-row viewer is too short to halve")
 
-        // The session as the daemon holds it after a short viewer: a headless
-        // SwiftTerm, the daemon's emulator, at the viewer's width and half its
-        // height.
+        // The session as the daemon holds it after a short viewer, with the
+        // SwiftTerm emulator (the daemon's opt-out), at the viewer's width and
+        // half its height.
         let session = HeadlessSession(cols: viewer.cols, rows: shortRows)
         session.feed(Self.numberedLines)
 
@@ -207,8 +207,8 @@ struct TerminalEngineReattachCursorTests {
     }
 }
 
-/// A session's screen as the daemon keeps it: a headless SwiftTerm, written
-/// out by the same `TerminalSnapshotWriter` the attach uses.
+/// A session's screen as the daemon keeps it with its SwiftTerm emulator (the
+/// opt-out behind `ghostty_daemon_emulator_enabled`), written out by the same `TerminalSnapshotWriter` the attach uses.
 ///
 /// The collector is retained here because `Terminal.tdel` is weak, and it
 /// answers the writer's mode queries synchronously, as the daemon's does.

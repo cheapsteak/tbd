@@ -143,12 +143,11 @@ struct DaemonFlagSettingsTests {
         #expect(Config.sessionRestoreDefault == false, "the flag ships off while it soaks")
     }
 
-    @Test("a daemon that does not report the libghostty emulator reads it as the shipped default")
-    func unreportedGhosttyDaemonEmulatorReadsTheDefault() throws {
+    @Test("a daemon that does not report the libghostty emulator reads it as off")
+    func unreportedGhosttyDaemonEmulatorReadsAsOff() throws {
         let decoded = try JSONDecoder().decode(
             DaemonCapabilitiesResult.self, from: Data(#"{"controlModeEnabled":false}"#.utf8))
-        #expect(decoded.ghosttyDaemonEmulatorEnabled == Config.ghosttyDaemonEmulatorDefault)
-        #expect(Config.ghosttyDaemonEmulatorDefault == true, "the flag ships on")
+        #expect(decoded.ghosttyDaemonEmulatorEnabled == false)
     }
 
     /// The toggle reads the daemon's capabilities, never `UserDefaults`: before

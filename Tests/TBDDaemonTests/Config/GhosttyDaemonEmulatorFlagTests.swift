@@ -92,23 +92,24 @@ struct GhosttyDaemonEmulatorFlagTests {
         #expect(config.ghosttyDaemonEmulatorEnabled == Config.ghosttyDaemonEmulatorDefault)
     }
 
-    @Test func capabilitiesDecodeWithoutTheKey() throws {
+    @Test func capabilitiesWithoutTheKeyReadAsOff() throws {
         let json = #"{"controlModeEnabled":false,"controlModeSupported":false}"#
         let caps = try JSONDecoder().decode(DaemonCapabilitiesResult.self, from: Data(json.utf8))
-        #expect(caps.ghosttyDaemonEmulatorEnabled == Config.ghosttyDaemonEmulatorDefault)
+        #expect(caps.ghosttyDaemonEmulatorEnabled == false)
     }
 
-    @Test func modelAndCapabilitiesRoundTripTheValue() throws {
+    @Test(arguments: [false, true])
+    func modelAndCapabilitiesRoundTripTheValue(value: Bool) throws {
         var config = Config()
-        config.ghosttyDaemonEmulatorEnabled = true
+        config.ghosttyDaemonEmulatorEnabled = value
         let decodedConfig = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(config))
-        #expect(decodedConfig.ghosttyDaemonEmulatorEnabled == true)
+        #expect(decodedConfig.ghosttyDaemonEmulatorEnabled == value)
 
         var caps = DaemonCapabilitiesResult()
-        caps.ghosttyDaemonEmulatorEnabled = true
+        caps.ghosttyDaemonEmulatorEnabled = value
         let decodedCaps = try JSONDecoder().decode(
             DaemonCapabilitiesResult.self, from: JSONEncoder().encode(caps))
-        #expect(decodedCaps.ghosttyDaemonEmulatorEnabled == true)
+        #expect(decodedCaps.ghosttyDaemonEmulatorEnabled == value)
     }
 
     @Test func methodName() {
