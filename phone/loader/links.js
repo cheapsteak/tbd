@@ -194,6 +194,18 @@ export function linkErrorMessage(error) {
 }
 
 /**
+ * The message for text that Open a link… cannot read. Text that is a pairing link but fails
+ * (expired, damaged, from a newer laptop) gets that link's own message; anything else is not a
+ * TBD link.
+ * @param {unknown} error what `readPairingLink` threw for the text
+ * @returns {string}
+ */
+export function openLinkErrorMessage(error) {
+  if (error instanceof PairingLinkError && error.code !== 'missingFragment') return linkErrorMessage(error);
+  return MESSAGES.notTBDLink;
+}
+
+/**
  * Whether `value` is a room ID: 43 base64url characters that plan 1's strict decoder turns
  * into 32 bytes.
  * @param {unknown} value
