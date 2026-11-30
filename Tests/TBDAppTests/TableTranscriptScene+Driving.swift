@@ -106,22 +106,55 @@ extension TableTranscriptScene {
             coordinator.update(
                 nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: linkRoot)
             settle()
-            if tableView.bounds.width == widthAtUpdate {
-                do { try requireDelegateRowHeights() } catch { Issue.record(error) }
-                return widthAtUpdate
-            }
+            if let primed = primedWidth(ifUnchangedSince: widthAtUpdate) { return primed }
         }
         Issue.record("the table's column width never settled: \(tableView.bounds.width)")
         return tableView.bounds.width
     }
 
+    /// `prime(nodes:linkRoot:)` for an async test: each round settles with
+    /// `settleYielding()`, so the main actor is handed back between turns.
+    @discardableResult
+    func primeYielding(nodes: [TranscriptRenderNode], linkRoot: String = "") async -> CGFloat {
+        for _ in 0..<4 {
+            let widthAtUpdate = tableView.bounds.width
+            coordinator.update(
+                nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: linkRoot)
+            await settleYielding()
+            if let primed = primedWidth(ifUnchangedSince: widthAtUpdate) { return primed }
+        }
+        Issue.record("the table's column width never settled: \(tableView.bounds.width)")
+        return tableView.bounds.width
+    }
+
+    /// After a priming round has settled: the column width, when the round
+    /// left it where its update found it, checked for AppKit's own row-height
+    /// estimation; nil when the width moved and another round is needed.
+    private func primedWidth(ifUnchangedSince widthAtUpdate: CGFloat) -> CGFloat? {
+        guard tableView.bounds.width == widthAtUpdate else { return nil }
+        do { try requireDelegateRowHeights() } catch { Issue.record(error) }
+        return widthAtUpdate
+    }
+
     /// Scrolls so `row`'s top sits `below` points under the viewport top.
     func park(row: Int, below: CGFloat) {
+        moveClip(toPark: row, below: below)
+        settle()
+    }
+
+    /// `park(row:below:)` for an async test: it settles with
+    /// `settleYielding()`.
+    func parkYielding(row: Int, below: CGFloat) async {
+        moveClip(toPark: row, below: below)
+        await settleYielding()
+    }
+
+    /// Moves the clip so `row`'s top sits `below` points under the viewport top.
+    private func moveClip(toPark row: Int, below: CGFloat) {
         let clip = scrollView.contentView
         let target = max(0, tableView.rect(ofRow: row).minY - below)
         clip.scroll(to: NSPoint(x: 0, y: target))
         scrollView.reflectScrolledClipView(clip)
-        settle()
     }
 
     /// Moves the clip to `y`, clamped to the document.

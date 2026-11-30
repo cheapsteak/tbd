@@ -268,6 +268,17 @@ struct TableTranscriptPaneTests {
         scene.settle()
     }
 
+    /// `realizeAllRows(_:count:)` for an async test: it hands the main actor
+    /// back after each row and settles with `settleYielding()`, so realizing a
+    /// long fixture never holds the main actor for more than one row.
+    private func realizeAllRowsYielding(_ scene: TableTranscriptScene, count: Int) async {
+        for row in 0..<count {
+            _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: row)
+            await Task.yield()
+        }
+        await scene.settleYielding()
+    }
+
     /// REGRESSION GUARD: expanding a collapsed work group must leave the clicked
     /// summary row exactly where it was on screen — only the content BELOW it may
     /// move. The reported bug scrolled the whole view up by the height of the
@@ -303,7 +314,7 @@ struct TableTranscriptPaneTests {
         // `prime(nodes:)`) — a width that moves mid-test sends the toggle down the
         // width-change branch, which wipes the caches for a reason that has nothing
         // to do with what this test guards.
-        let primedWidth = scene.prime(nodes: collapsed)
+        let primedWidth = await scene.primeYielding(nodes: collapsed)
 
         let summaryRow = try #require(collapsed.firstIndex { $0.id == Self.fixtureGroupID })
         let clip = scene.scrollView.contentView
@@ -314,7 +325,7 @@ struct TableTranscriptPaneTests {
         // width change, a different host font) could masquerade as anchor drift. The
         // guard below then reads exactly as written: heights that were exact before
         // the click must still be exact, and identical, after it.
-        realizeAllRows(scene, count: collapsed.count)
+        await realizeAllRowsYielding(scene, count: collapsed.count)
         // One wrapped body line, from the theme's own font — the granularity the
         // arithmetic estimate can resolve at all.
         let oneRenderedLine = ceil(
@@ -353,7 +364,7 @@ struct TableTranscriptPaneTests {
 
         if atBottom {
             scene.coordinator.scrollToEnd(animated: false)
-            scene.settle()
+            await scene.settleYielding()
             #expect(scene.gapToBottom <= 120,
                     Comment(rawValue: "arm precondition: viewport must be within the tail-follow "
                         + "threshold (gap=\(scene.gapToBottom))"))
@@ -363,7 +374,7 @@ struct TableTranscriptPaneTests {
             let target = max(0, scene.tableView.rect(ofRow: summaryRow).minY - 200)
             clip.scroll(to: NSPoint(x: 0, y: target))
             scene.scrollView.reflectScrolledClipView(clip)
-            scene.settle()
+            await scene.settleYielding()
             #expect(scene.gapToBottom > 120,
                     Comment(rawValue: "arm precondition: viewport must be clear of the tail-follow "
                         + "threshold (gap=\(scene.gapToBottom))"))
@@ -401,7 +412,7 @@ struct TableTranscriptPaneTests {
         // Give any deferred tail-follow its chance to run — without this the
         // assertion would pass against a scroll that simply never fired.
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
 
         let offsetAfter = scene.screenOffset(ofRow: summaryRow)
         #expect(abs(offsetAfter - offsetBefore) <= 1.0,
@@ -613,9 +624,9 @@ struct TableTranscriptPaneTests {
 
         let scene = TableTranscriptScene(items: items, appState: appState, nodes: collapsed)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: collapsed)
+        await scene.primeYielding(nodes: collapsed)
         scene.coordinator.scrollToEnd(animated: false)
-        scene.settle()
+        await scene.settleYielding()
         #expect(scene.gapToBottom <= 120, "precondition: the viewport starts at the bottom")
 
         // A new assistant message lands, as it does mid-stream. The toggle token
@@ -637,7 +648,7 @@ struct TableTranscriptPaneTests {
         // queued `scrollToEnd` sees the grown document rather than the old bottom.
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
 
         #expect(scene.gapToBottom <= 2.0,
                 Comment(rawValue: "a streaming append at the bottom must scroll to the new tail "
@@ -678,9 +689,9 @@ struct TableTranscriptPaneTests {
         let (before, after) = Self.prependArrays()
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: before)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        let primedWidth = scene.prime(nodes: before)
+        let primedWidth = await scene.primeYielding(nodes: before)
 
-        scene.park(row: 20, below: 150)
+        await scene.parkYielding(row: 20, below: 150)
         #expect(scene.gapToBottom > 120,
                 Comment(rawValue: "precondition: the viewport must be clear of the tail-follow "
                     + "threshold (gap=\(scene.gapToBottom))"))
@@ -705,7 +716,7 @@ struct TableTranscriptPaneTests {
         // estimated row above the anchor realize and correct its height.
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
 
         let offsetAfter = scene.screenOffset(ofRow: index)
         #expect(abs(offsetAfter - offsetBefore) <= 1.0,
@@ -723,9 +734,9 @@ struct TableTranscriptPaneTests {
         let (before, after) = Self.prependArrays()
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: before)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: before)
+        await scene.primeYielding(nodes: before)
         scene.coordinator.scrollToEnd(animated: false)
-        scene.settle()
+        await scene.settleYielding()
         #expect(scene.gapToBottom <= 120, "precondition: the viewport starts at the bottom")
 
         scene.coordinator.update(
@@ -733,7 +744,7 @@ struct TableTranscriptPaneTests {
             prependToken: 1)
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
 
         #expect(scene.gapToBottom <= 120,
                 Comment(rawValue: "a prepend at the bottom must leave the viewport at the bottom "
@@ -761,8 +772,8 @@ struct TableTranscriptPaneTests {
 
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: before)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: before)
-        scene.park(row: 20, below: 150)
+        await scene.primeYielding(nodes: before)
+        await scene.parkYielding(row: 20, below: 150)
         let gapBefore = scene.gapToBottom
         #expect(gapBefore > 120, "precondition: the viewport must be clear of the tail-follow threshold")
         let offsetBefore = scene.screenOffset(ofRow: 20)
@@ -772,7 +783,7 @@ struct TableTranscriptPaneTests {
             prependToken: 1)
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
 
         let gapAfter = scene.gapToBottom
         #expect(abs(gapAfter - gapBefore) <= 1.0,
@@ -797,8 +808,8 @@ struct TableTranscriptPaneTests {
         let (before, after) = Self.prependArrays()
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: before)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: before)
-        scene.park(row: 20, below: 150)
+        await scene.primeYielding(nodes: before)
+        await scene.parkYielding(row: 20, below: 150)
         let offsetBefore = scene.screenOffset(ofRow: 20)
         let originBefore = scene.scrollView.contentView.bounds.origin.y
 
@@ -810,7 +821,7 @@ struct TableTranscriptPaneTests {
                 "without the token the clip must keep its document offset")
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
 
         let inserted = scene.tableView.rect(ofRow: 12).minY
         #expect(inserted > 300, Comment(rawValue: "precondition: 12 rows inserted (\(inserted) pt)"))
@@ -834,9 +845,9 @@ struct TableTranscriptPaneTests {
         let (before, after) = Self.prependArrays()
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: before)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: before)
+        await scene.primeYielding(nodes: before)
         scene.coordinator.startObservingScroll()
-        scene.park(row: 20, below: 150)
+        await scene.parkYielding(row: 20, below: 150)
         try #require(scene.gapToBottom > 120,
                      Comment(rawValue: "precondition: the viewport must be clear of the tail-follow "
                          + "threshold (gap=\(scene.gapToBottom))"))
@@ -854,7 +865,7 @@ struct TableTranscriptPaneTests {
             prependToken: 1)
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        scene.settle()
+        await scene.settleYielding()
         let anchor = try #require(scene.coordinator.pendingPrependAnchor,
                                   Comment(rawValue: "precondition: the prepend still holds its anchor once its rows "
                                       + "settled; \(scene.heldReaderMoveNote)"))
@@ -865,7 +876,7 @@ struct TableTranscriptPaneTests {
         let origin = clip.bounds.minY
         scene.scrollView.frame = NSRect(
             x: 0, y: 0, width: TableTranscriptScene.width, height: TableTranscriptScene.viewportHeight - 100)
-        scene.settle()
+        await scene.settleYielding()
         try #require(clip.bounds.height < TableTranscriptScene.viewportHeight - 50,
                      Comment(rawValue: "precondition: the viewport got shorter (\(clip.bounds.height) pt)"))
         try #require(abs(clip.bounds.minY - origin) <= 0.5,
@@ -895,10 +906,10 @@ struct TableTranscriptPaneTests {
         let (before, _) = Self.prependArrays()
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: before)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: before)
+        await scene.primeYielding(nodes: before)
         scene.coordinator.startObservingScroll()
         scene.coordinator.scrollToEnd(animated: false)
-        scene.settle()
+        await scene.settleYielding()
 
         final class Recorder { var values: [Bool] = [] }
         let recorder = Recorder()
@@ -1542,22 +1553,58 @@ struct TableTranscriptScene {
     /// `scrollToEnd`, the prepend re-pin — stays queued until a test hands the
     /// main actor back (`drainMainQueue()`); a nested run loop cannot run it
     /// (see `Tests/CLAUDE.md`, "`@MainActor` tests: suspend to drain, never
-    /// pump").
+    /// pump"). Synchronous callers settle with this one, and so does a suite
+    /// whose subject is when such a block runs: the held anchors' deferred
+    /// re-pins in `TranscriptRealizeAboveViewportTests` and
+    /// `PromptRailJumpTests`.
     func settle() {
         var previous = geometry
         var unchangedTurns = 0
         for _ in 0..<OffscreenHostDefaults.maxPumps {
-            RunLoopPump.turn()
-            tableView.layoutSubtreeIfNeeded()
-            let current = geometry
-            if current == previous {
-                unchangedTurns += 1
-                if unchangedTurns >= Self.settledTurns { return }
-            } else {
-                unchangedTurns = 0
-                previous = current
-            }
+            if settleTurn(previous: &previous, unchangedTurns: &unchangedTurns) { return }
         }
+    }
+
+    /// `settle()` for an async test, handing the main actor back before every
+    /// turn.
+    ///
+    /// Each turn lays the table out on the main actor, so a settle that runs
+    /// all its turns in one go holds the main actor for all of them, and every
+    /// other `@MainActor` test's work waits behind it (see `Tests/CLAUDE.md`,
+    /// "The main thread, held by main-actor work"). This one yields before each
+    /// turn, which bounds the hold to one turn.
+    ///
+    /// The yield also runs the main queue, so a block the coordinator deferred
+    /// with `DispatchQueue.main.async` runs between turns, as it does between a
+    /// live app's run-loop turns, and the turns that follow lay out what it
+    /// did. Use it only where no assertion depends on such a block still being
+    /// queued. The async tests in `TableTranscriptPaneTests` read the frame an
+    /// update leaves before they settle, so they use this one; a suite whose
+    /// subject is when a deferred block runs keeps `settle()`.
+    func settleYielding() async {
+        var previous = geometry
+        var unchangedTurns = 0
+        for _ in 0..<OffscreenHostDefaults.maxPumps {
+            await Task.yield()
+            if settleTurn(previous: &previous, unchangedTurns: &unchangedTurns) { return }
+        }
+    }
+
+    /// One turn of the settling loop: a bounded run-loop turn, a layout pass,
+    /// and the comparison against the geometry the last turn saw. Returns
+    /// whether the geometry has now held across `settledTurns` consecutive
+    /// turns.
+    private func settleTurn(previous: inout Geometry, unchangedTurns: inout Int) -> Bool {
+        RunLoopPump.turn()
+        tableView.layoutSubtreeIfNeeded()
+        let current = geometry
+        if current == previous {
+            unchangedTurns += 1
+            return unchangedTurns >= Self.settledTurns
+        }
+        unchangedTurns = 0
+        previous = current
+        return false
     }
 
     /// What `settle()` waits on.
