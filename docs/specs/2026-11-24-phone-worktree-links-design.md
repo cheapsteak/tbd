@@ -60,9 +60,14 @@ it in the list by hand.
 `docs/open/index.html` gains a phone path. On every other device it behaves as it does today.
 
 - **The phone check.** The page treats a device as a phone when its user agent names `iPhone`,
-  `iPad` or `Android`, or names `Macintosh` while `navigator.maxTouchPoints > 1` (an iPad asking
-  for desktop sites). This is the test `deviceNameFromUserAgent` in `phone/loader/links.js` uses.
-  The page copies it, because it cannot load the phone site's modules.
+  `iPad` or `Android`, or names `Macintosh` or `Linux` while `navigator.maxTouchPoints > 1`.
+  - `Macintosh` with touch is an iPad asking for desktop sites.
+  - `Linux` with touch is an Android tablet asking for desktop sites, whose user agent names
+    `X11; Linux` and not `Android`. TBD runs only on macOS, so no Linux device opens `tbd://`,
+    and a Linux touchscreen laptop loses nothing by getting the phone path.
+  - Apart from the `Linux` case, this is the test `deviceNameFromUserAgent` in
+    `phone/loader/links.js` uses. The page copies it, because it cannot load the phone site's
+    modules.
 - **No `tbd://`.** On a phone the page does not call `location.replace` with the `tbd://` address,
   and it hides the **Open in TBD** button and the Mac install hint.
 - **What a phone sees:**
@@ -70,7 +75,9 @@ it in the list by hand.
   - **Open on this phone**, the main button: a plain link, in the same tab, to the hand-off
     address (section 2);
   - **Copy link**, which copies this page's address. When `navigator.clipboard.writeText` fails,
-    the page shows the address in a read-only field with its text selected;
+    the page shows the address in a read-only field with its text selected. The page shows and
+    selects the field during the tap, because iOS Safari ignores a `focus()` that a tap did not
+    start, and hides it again once the clipboard takes the address;
   - one help line: "Paired in the Home Screen app, or in another app's browser? Copy the link,
     open TBD where you paired, then use Open a link… in the laptop menu."
 - **Use another phone site.** A fold-out holds one field.
@@ -82,10 +89,12 @@ it in the list by hand.
     removes the key.
   - With no saved site, or a saved value that no longer passes the check, the button goes to
     `https://tbd-phone.github.io/`.
-  - Every read and write of `localStorage` sits in `try`/`catch`. When storage throws, the page
-    uses the default site and hides the fold-out.
-  - Only a person typing in the field sets the key. A link cannot choose the phone site, so the
-    page is not an open redirect.
+  - Every read and write of `localStorage` sits in `try`/`catch`. When reading or removing the key
+    throws, the page uses the default site and hides the fold-out. When reading works and saving
+    throws, the fold-out stays open with the line "This browser won't keep a phone site.", and the
+    button keeps the site it had.
+  - Only a person typing in the field sets the key, given the condition in section 7. A link cannot
+    choose the phone site, so the page is not an open redirect.
 - **The worktree and tab rule.** The page keeps today's rule. `worktree` must match
   `^[A-Za-z0-9_-]{1,128}$`, or the page shows its error and offers nothing. A `terminal` that fails
   the same pattern is dropped, and the worktree is kept.
@@ -115,6 +124,11 @@ All of this lives in `phone/loader/`.
   path that takes pairing links today (`takeLinkFromAddress` in `main.js`).
 - It removes the fragment from the address with `history.replaceState` at once, before it acts on
   it, as it does for a pairing link.
+- A link followed while the app runs adds a history entry, and the browser fires `popstate` for
+  it before `hashchange`. The phone site gives that entry the screen of the entry before it, as
+  a push of that screen would, and the `route` message for it names that screen. So the app
+  stays where the user was while the link is passed on (section 4 of
+  [`2026-11-11-phone-loader-history-design.md`](2026-11-11-phone-loader-history-design.md)).
 - It keeps the request in memory: the worktree, the tab or null, a request ID (a counter that the
   page load increases for each request), and the laptops already tried. It never writes the
   request to IndexedDB or to a history entry.
@@ -144,6 +158,13 @@ for the laptop the user picks.
   A tie goes to the first in `sortLaptops` order. When no laptop has connected yet, it shows the
   Laptops screen with the line "Pick the laptop that has this worktree", and the pick keeps the
   request.
+- **A request by `hashchange` while no laptop shows**, on the Laptops screen, the pair screen or
+  the not-paired screen, say: the phone site chooses as on a fresh start, by the rules above and
+  section 3.2. So an unpaired browser on the pair screen shows the not-paired screen, and the
+  Laptops screen gains the line asking to pick.
+- **A request while a pairing is underway**, from the name screen until the paired laptop's
+  connection starts: the phone site holds it and leaves the user in the pairing. No laptop has
+  been chosen for it, so the laptop paired gets it.
 
 ### 3.4 Passing the request to the app
 
@@ -153,6 +174,9 @@ for the laptop the user picks.
   - the app answers `opened` or `cancelled`;
   - a new request arrives;
   - the user switches laptops through the strip's menu or the Laptops screen;
+  - the user pairs another laptop than the one the request is for, through Pair a laptop or a
+    pairing link in Open a link…. A request no laptop has been chosen for yet, such as one that
+    came during the pairing or on the Laptops screen's pick, goes to the laptop paired;
   - the user closes the sheet in section 3.5.
 - Only an answer ends a request on the app's side. The app's `history` messages do not, because
   the app sends `replace` on its own when an event changes the screen.
@@ -172,6 +196,10 @@ the frame:
 
 The phone site draws the sheet because it owns the list of laptops, so app code cannot fake which
 laptops exist. With no other paired laptop, the sheet shows only the line and **Close**.
+
+The sheet closes the strip's laptop menu when it opens. While the sheet that asks about a URL the
+user tapped in the app ("Open link") shows, the missing sheet waits, and shows once that sheet
+closes, if the request is still held then.
 
 ### 3.6 Open a link…
 
@@ -199,18 +227,27 @@ All of this lives in `phone/app/src/`.
     that session.
   - The row is placed, and there is no `terminalID`, or it names no session in the row: open the
     row's first session, as after New.
-  - The row is placed and lists no session (a worktree with only shell tabs): stay on the list and
-    show the toast "<name> has no sessions to open".
+  - The row is placed and lists no session, in the current list (defined below). The phone's
+    row data cannot tell a worktree with only shell tabs from one just made whose first session
+    has not arrived yet, because the laptop sends no creation state for a row. So the link keeps
+    waiting, for 3 seconds at most, and a session that arrives opens as above. When a list that
+    arrives later, in a snapshot or a sessions event, still shows the row with no session, or
+    the 3 seconds pass with none, as on an idle laptop: stay where the user is and show the toast
+    "<name> has no sessions to open". The wait counts from the moment the current list first
+    shows the row empty. A channel drop, a newer link, or a tap that cancels the link ends it,
+    and the wait starts again when the list is current again.
   - No row once the list is complete and current: stay where the user is. Complete means
     `isComplete`, as for a restore. Current means the list came from the latest connection: a
     sessions subscribe has answered since the last channel up, and every event its replay
-    carries has arrived. A list kept from before a channel drop never settles a link as
-    missing, because the laptop may have made the worktree while the phone was away.
+    carries has arrived, an event this build cannot read included. A list kept from before a
+    channel drop never settles a link as missing, because the laptop may have made the worktree
+    while the phone was away.
 - **The answer.** The app sends `{t: 'openResult', id, result}` once for each link open: `opened`
   for the first three cases, `missing` for the last, and `cancelled` as described below. `id`
   echoes the request's.
 - **History.** An open from the list is a `push` by the existing rules, so Back returns to the
-  list. No history rule changes.
+  list. The app's history rules do not change. The one new rule is the phone site's: the entry a
+  link followed under a running app adds takes the screen of the entry before it (section 3.1).
 - **A tap wins.** A navigation the user makes clears `pendingOpen`, as today. When that clears a
   link open, the app answers `cancelled`, so a later frame restart does not send the request again.
   A new link open that replaces a pending one also answers `cancelled` for the one it replaces.
@@ -255,8 +292,13 @@ dropped whole.
 - **Strict checks at every hop.** The link page, the phone site and the app each check the IDs
   against the pattern, and the app also checks them against its own list.
 - **Nothing reaches a server, nothing is stored.** The request travels in the fragment and lives
-  in memory. The one stored value is the link page's `tbd-open.phoneSite`, which only a person
-  typing can set.
+  in memory. The one stored value is the link page's `tbd-open.phoneSite`.
+- **Only a person typing sets the phone site, while no untrusted script shares the origin.** The
+  link page writes `tbd-open.phoneSite` only from its own field. Any script running on
+  `https://cheapsteak.github.io` can write it too: every GitHub Pages site of that account shares
+  that one origin, and so its `localStorage`. So the claim holds only while no untrusted script
+  runs on any of those sites. One that did could point the phone button at any `https://`
+  address.
 - **No HTML from input.** The new screens and the sheet build their text with text nodes, as the
   phone site's `h()` helper does.
 - **Review.** Changes to `phone/loader/` already need code-owner review.
@@ -288,8 +330,17 @@ laptop or on the relay, so no reconciler is needed.
   - a desktop still logs it and shows **Open in TBD**;
   - the hand-off address, with and without `terminal`, and a bad `terminal` dropped;
   - a saved site used, a bad one refused, **Use the default** clearing it;
-  - storage that throws leaves a working page on the default site.
-- **The phone site.** Unit tests for the hand-off and paste parsers. Playwright cases:
+  - storage that throws leaves a working page on the default site, and storage that reads but
+    will not save keeps the fold-out open with its reason;
+  - Copy link shows its field selected during the tap, and hides it once the clipboard takes the
+    address;
+  - on the desktop profile, a Mac or Linux user agent with touch gets the phone path, and without
+    touch keeps the desktop path.
+- **The phone site.** Unit tests for the hand-off and paste parsers, and for the entry a link
+  followed under a running app adds: it takes the screen of the entry before it. Unit tests for a
+  request by `hashchange` on the pair screen (the not-paired screen follows), on the Laptops
+  screen (the line asking to pick follows) and on the name screen (it waits), and for the
+  missing sheet closing the strip's menu and waiting for the "Open link" sheet. Playwright cases:
   - a fresh start with a hand-off fragment, one laptop: the app receives `open`;
   - a fragment that arrives by `hashchange` while a laptop shows;
   - the fragment leaves the address before the request is acted on;
@@ -297,11 +348,15 @@ laptop or on the relay, so no reconciler is needed.
   - several laptops: the latest connected is chosen; with none connected, the Laptops screen
     shows the line and the pick keeps the request;
   - `missing`, then the sheet, then a switch, then `open` sent again to the new laptop;
-  - each end condition in section 3.4, and an app `replace` that leaves the request held;
+  - each end condition in section 3.4, pairing another laptop among them, and an app `replace`
+    that leaves the request held;
   - Open a link… with a worktree link, a pairing link and junk.
-- **The app.** Unit tests for each matching case in section 4, a user tap that clears the link
-  open and answers `cancelled`, a second link open that cancels the first, and `host.ts` dropping
-  a malformed `open`.
+- **The app.** Unit tests for each matching case in section 4, a row with no session that waits
+  and then opens the session that comes, settles on a later list, or settles once its wait runs
+  out with no event; that wait ending with a cancel, a newer link or a channel drop; a replay
+  that ends on an event this build cannot read; a user tap that clears the link open and answers
+  `cancelled`; a second link open that cancels the first; and `host.ts` dropping a malformed
+  `open`.
 
 ## 11. Docs
 

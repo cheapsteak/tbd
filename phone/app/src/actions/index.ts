@@ -1,7 +1,7 @@
 /**
  * The app's actions: everything that sends a request, changes the state, or leaves the frame.
  * Components call them through `useActions` (`state/context.tsx`), and `main.tsx` wires the
- * client's callbacks to the shell's (`onEvent`, `onChannelUp`, `onChannelDown`), and the
+ * client's callbacks to the shell's (`onEvent`, `onSkipped`, `onChannelUp`, `onChannelDown`), and the
  * loader's route and open messages to `onRoute` and `onOpen`.
  *
  * Four modules make them, each owned by one part of plan 6: `shell.ts` (6a), `transcript.ts`

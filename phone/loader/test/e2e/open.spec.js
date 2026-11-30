@@ -5,8 +5,8 @@
 // `debug.openResult`. WebKit as an iPhone and Chromium as an Android phone.
 
 import {
-  appRoundTrip, deviceRoom, expect, openLaptop, openPasteScreen, openStripMenu, pairLaptops, pairViaFragment,
-  pasteLink, stripButton, submitName, test, waitForAppFrame, waitForAppText,
+  appRoundTrip, deviceRoom, expect, openLaptop, openPairScreen, openPasteScreen, openStripMenu, pairLaptops,
+  pairViaFragment, pasteLink, stripButton, submitName, test, waitForAppFrame, waitForAppText,
 } from './fixtures.js';
 
 /** @typedef {import('@playwright/test').Page} Page */
@@ -327,6 +327,23 @@ test('missing shows the other laptops; a switch sends the link again, a laptop t
   expect(opensOf(mbp)).toHaveLength(1);
 });
 
+test('pairing a new laptop through Pair a laptop ends a link held for another: the new laptop is sent none', async ({ page, server }) => {
+  const { laptop: mbp } = await pairViaFragment(page, server);
+  await waitForAppText(page);
+  await followFragment(page, server, 'open=W1');
+  await expect.poll(() => opensOf(mbp)).toHaveLength(1);
+  const mini = await server.addLaptop({ laptopName: 'acme-mini' });
+  await openPairScreen(page);
+  await openPasteScreen(page);
+  await pasteLink(page, server.pairingLink(mini, { decision: 'allow' }));
+  await submitName(page);
+  await waitForAppFrame(page);
+  await waitForAppText(page);
+  await expect(stripButton(page).locator('b')).toHaveText('acme-mini');
+  await appRoundTrip(page, mini);
+  expect(opensOf(mini)).toEqual([]);
+});
+
 test('a manual switch ends the link', async ({ page, server }) => {
   const { mbp, mini } = await pairTwo(page, server);
   await followFragment(page, server, 'open=W1');
@@ -404,4 +421,12 @@ test('Open a link… takes a worktree link, a pairing link, or says it is not a 
   await screen.locator('#paste-link').fill(server.pairingLink(mini, { decision: 'allow' }));
   await screen.getByRole('button', { name: 'Continue' }).click();
   await expect(page.locator('[data-state="name"]')).toContainText('Found acme-mini.');
+
+  // The link held for acme-mbp ends with the pairing: acme-mini is sent none.
+  await submitName(page);
+  await waitForAppFrame(page);
+  await waitForAppText(page);
+  await expect(stripButton(page).locator('b')).toHaveText('acme-mini');
+  await appRoundTrip(page, mini);
+  expect(opensOf(mini)).toEqual([]);
 });

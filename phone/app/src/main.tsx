@@ -45,6 +45,7 @@ const entries = new HistoryLink((request) => link.postHistory(request));
 const client = new AppClient({
   post: (body) => link.postApp(body),
   onEvent: (event) => actions.onEvent(event),
+  onSkipped: (seq) => actions.onSkipped(seq),
   onUp: () => actions.onChannelUp(),
   onDown: () => actions.onChannelDown(),
 });

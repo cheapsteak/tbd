@@ -31,14 +31,26 @@ import TestSupport
 ///     scripts/test.sh --filter TranscriptEstimatorAccuracyTests
 ///
 /// ## Why no run loop
-/// Everything here is synchronous. The exact heights come from
-/// `precomputeBottomWindow()`, which calls the SAME private `measuredHeight` that
-/// `viewFor` calls when a row realizes, and caches it under the same
-/// `(id, contentVersion, width)` key — so `cachedExactHeight(for:)` after a
-/// precompute IS the realized height. `realizeAllRows` is run afterwards purely
-/// to prove that: it must not change a single cached height. That avoids
-/// `RunLoop.current.run(until:)`, which inside a `@MainActor` test resumes every
-/// other suspended `@MainActor` test in the process inside this test's body.
+/// The exact heights come from `precomputeBottomWindow()`, which calls the SAME
+/// private `measuredHeight` that `viewFor` calls when a row realizes, and caches
+/// it under the same `(id, contentVersion, width)` key — so
+/// `cachedExactHeight(for:)` after a precompute IS the realized height.
+/// `realizeAllRows` is run afterwards purely to prove that: it must not change a
+/// single cached height. So nothing here turns the run loop.
+///
+/// ## Why the loops yield
+/// Every measuring loop here runs on the main actor, and a `@MainActor` test
+/// that measures hundreds of rows in one go holds up every other main-actor
+/// test's completion (see `Tests/CLAUDE.md`, "The main thread, held by
+/// main-actor work"). So each loop hands the main actor back with
+/// `await Task.yield()` after every row or message, and the two fixture tests
+/// share one `measureEveryKind()` per process (`sharedMeasurements()`).
+///
+/// A yield turns no run loop of its own, though a test that runs in the
+/// meantime may turn one. A layout pass from there can move nothing this file
+/// reads but the table's column width: every height is cached under the width
+/// it was measured at, and `measureEveryKind()` asserts the width after
+/// realizing.
 ///
 /// ## Why the width is pinned by hand
 /// The scroll view's settled column width depends on the host's scroller style
@@ -201,8 +213,8 @@ struct TranscriptEstimatorAccuracyTests {
 
     @Test("every row kind's estimate stays inside its point budget at both column widths",
           .enabled(if: hostIsAtCalibratedTextSize, Comment(rawValue: textSizePreconditionMessage)))
-    func perKindErrorStaysWithinBudget() throws {
-        let measurements = try Self.measureEveryKind()
+    func perKindErrorStaysWithinBudget() async throws {
+        let measurements = try await Self.sharedMeasurements()
         var failures: [String] = []
         let budgetByID = Dictionary(uniqueKeysWithValues: Self.budgets.map { ($0.id, $0) })
 
@@ -237,8 +249,8 @@ struct TranscriptEstimatorAccuracyTests {
 
     @Test("no row kind reserves more space than it measures, at either column width",
           .enabled(if: hostIsAtCalibratedTextSize, Comment(rawValue: textSizePreconditionMessage)))
-    func residualBiasKeepsCorrectionsGrowing() throws {
-        let measurements = try Self.measureEveryKind()
+    func residualBiasKeepsCorrectionsGrowing() async throws {
+        let measurements = try await Self.sharedMeasurements()
         // 0.5 pt of slack because `correctRowHeightIfNeeded` itself ignores
         // differences that small — below it there is no correction to have a
         // direction. Collected as strings, not as the measurement values, so the
@@ -268,7 +280,7 @@ struct TranscriptEstimatorAccuracyTests {
     /// that has drifted off the plateau as well as a font-derivation that has
     /// broken outright.
     @Test("wrapped-line arithmetic matches the laid-out line count for ~94% of paragraphs, and errs low")
-    func wrapArithmeticStaysCalibrated() throws {
+    func wrapArithmeticStaysCalibrated() async throws {
         var exact = 0
         var over = 0
         var under = 0
@@ -286,8 +298,15 @@ struct TranscriptEstimatorAccuracyTests {
         // `recognizePastes: true`. The corpus holds no paste tags, so for these
         // paragraphs the two renders should match, but a change to paste
         // unwrapping would not show here.
-        let renderedCorpus: [[MessageBlock]] = Self.paragraphCorpus.map { text in
-            MarkdownAttributedRenderer.renderBlocks(text, theme: .chatBubble, linkResolver: nil)
+        //
+        // Both loops hand the main actor back after every paragraph (see "Why
+        // the loops yield" above).
+        var renderedCorpus: [[MessageBlock]] = []
+        renderedCorpus.reserveCapacity(Self.paragraphCorpus.count)
+        for text in Self.paragraphCorpus {
+            renderedCorpus.append(
+                MarkdownAttributedRenderer.renderBlocks(text, theme: .chatBubble, linkResolver: nil))
+            await Task.yield()
         }
         let measurer = MessageBlockMeasurer()
 
@@ -315,6 +334,7 @@ struct TranscriptEstimatorAccuracyTests {
                     if abs(delta) > abs(worst?.delta ?? 0) {
                         worst = (text, width, delta)
                     }
+                    await Task.yield()
                 }
             }
         }
@@ -435,7 +455,7 @@ struct TranscriptEstimatorAccuracyTests {
     /// one of the two things still guarding the estimator when the fixture suites
     /// stand down.
     @Test("a generated corpus of structured messages never materially over-reserves")
-    func structuredCorpusNeverMateriallyOverReserves() throws {
+    func structuredCorpusNeverMateriallyOverReserves() async throws {
         var overReserving: [(label: String, exact: CGFloat, estimate: CGFloat, delta: CGFloat)] = []
         var signedTotal: CGFloat = 0
         var total = 0
@@ -485,6 +505,9 @@ struct TranscriptEstimatorAccuracyTests {
                     }
                 }
             }
+            // One message renders three arms and measures six; hand the main
+            // actor back before the next (see "Why the loops yield" above).
+            await Task.yield()
         }
 
         // Two of the three thresholds below are absolute point counts swept at
@@ -690,7 +713,7 @@ struct TranscriptEstimatorAccuracyTests {
 
     // MARK: - Measurement
 
-    private struct Measurement {
+    private struct Measurement: Sendable {
         let id: String
         let kind: String
         let width: CGFloat
@@ -700,10 +723,39 @@ struct TranscriptEstimatorAccuracyTests {
         var percent: CGFloat { exact > 0 ? delta / exact * 100 : 0 }
     }
 
+    /// The one `measureEveryKind()` this process runs, started by whichever of
+    /// the two fixture tests asks first.
+    private static var everyKindMeasurement: Task<[Measurement], any Error>?
+
+    /// `measureEveryKind()`'s result, measured once per process and shared by
+    /// `perKindErrorStaysWithinBudget` and `residualBiasKeepsCorrectionsGrowing`,
+    /// which assert different things about the same numbers.
+    ///
+    /// The measurement is held as a task rather than a value because it yields
+    /// while it runs: a second test that asks before the first has finished
+    /// awaits the same run instead of starting another. The task inherits the
+    /// first caller's task-locals, so an expectation inside the measurement,
+    /// `#require` included, is recorded once, against that test. Any other error
+    /// it throws fails both.
+    private static func sharedMeasurements() async throws -> [Measurement] {
+        if let running = everyKindMeasurement {
+            return try await running.value
+        }
+        let measurement = Task { @MainActor in try await Self.measureEveryKind() }
+        everyKindMeasurement = measurement
+        return try await measurement.value
+    }
+
     /// Measures every fixture row at both column widths: the EXACT height a
     /// realized row would get, and the estimate `heightOfRow` would have served
-    /// before it realized.
-    private static func measureEveryKind() throws -> [Measurement] {
+    /// before it realized. Read it through `sharedMeasurements()`.
+    ///
+    /// Hands the main actor back between the widths and after every row it
+    /// realizes or estimates (see "Why the loops yield" above). The `AppState`
+    /// init and the bottom-window precompute stay one synchronous step each: the
+    /// precompute is the production loop under test, and splitting it would
+    /// change what is measured.
+    private static func measureEveryKind() async throws -> [Measurement] {
         let scratch = try makeScratchDir()
         defer { try? FileManager.default.removeItem(at: scratch) }
         let imagePath = scratch.appendingPathComponent("shot.png").path
@@ -711,6 +763,7 @@ struct TranscriptEstimatorAccuracyTests {
 
         var measurements: [Measurement] = []
         for width in widths {
+            await Task.yield()
             let suite = TestDefaultsSuite("estimator-accuracy")
             let defaults = suite.defaults
             defer { suite.tearDown() }
@@ -739,7 +792,7 @@ struct TranscriptEstimatorAccuracyTests {
 
             // Realizing every row must not move a single cached height — that is
             // what makes the precompute a legitimate stand-in for realization.
-            realizeAllRows(scene, count: nodes.count)
+            await realizeAllRows(scene, count: nodes.count)
             #expect(scene.tableView.bounds.width == width,
                     Comment(rawValue: "realizing rows moved the column width "
                         + "(\(scene.tableView.bounds.width))"))
@@ -758,6 +811,7 @@ struct TranscriptEstimatorAccuracyTests {
                     width: width,
                     exact: exactByID[node.id] ?? 0,
                     estimate: TableTranscriptView.Coordinator.estimate(for: node, width: width)))
+                await Task.yield()
             }
         }
         return measurements
@@ -1406,10 +1460,12 @@ struct TranscriptEstimatorAccuracyTests {
         return (natural, scene.tableView.bounds.width, true)
     }
 
-    /// Realizes every row once, as a user who scrolled the whole transcript would.
-    private static func realizeAllRows(_ scene: Scene, count: Int) {
+    /// Realizes every row once, as a user who scrolled the whole transcript
+    /// would, handing the main actor back after each.
+    private static func realizeAllRows(_ scene: Scene, count: Int) async {
         for row in 0..<count {
             _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: row)
+            await Task.yield()
         }
     }
 
