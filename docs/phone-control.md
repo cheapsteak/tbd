@@ -74,6 +74,27 @@ That covers Safari's back button and edge swipe, and Android's back. Back from t
 leaves the page. If the worktree you were in was archived, the first back from the list can
 leave the screen as it is.
 
+## Open a worktree link on your phone
+
+A worktree link, from `tbd link` or the Mac app's Copy Link, can open that worktree in the phone
+app, and the linked tab when the link names one.
+
+- **Open on this phone.** On a phone, the link page shows this button instead of trying to open
+  TBD. A tap opens the phone site in the same tab, and the app opens the worktree.
+- **Use another phone site.** The button goes to `https://tbd-phone.github.io/` by default. If
+  you set another loader URL in Settings → Phone → Advanced, open the fold-out on the link page
+  and enter that address once. The page remembers it in that browser.
+- **Each iPhone browser keeps its own pairing.** Safari, a Home Screen app and the browser inside
+  another app (GitHub, Slack, Mail) store their keys apart. A link never opens a Home Screen app,
+  and a link tapped inside another app opens a browser that was never paired. On Android, Chrome
+  tabs and an installed Home Screen app share one pairing.
+- **When the link opens in the wrong place,** use Copy link on the link page. Then open TBD where
+  you paired, tap the laptop's name at the top, choose Open a link…, and paste. A browser that
+  was never paired also shows Copy link, beside Pair this browser.
+- **With several laptops,** the phone tries the laptop it last connected to. If that laptop has
+  no such worktree, a sheet says so and lists your other laptops. Tap one to try it. A laptop
+  already tried reads "Not here". The worktree may also be archived; Close drops the link.
+
 ## Remove a phone
 
 - Open Settings → Phone and click Revoke next to the phone.
