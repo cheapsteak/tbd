@@ -18,6 +18,15 @@ enum HTMLNavigationPolicy: Equatable {
     case cancel
 }
 
+/// What the HTML preview hands `loadFileURL(_:allowingReadAccessTo:)` for one
+/// file (`HTMLPreviewConfiguration.loadTarget`).
+struct HTMLPreviewLoadTarget: Equatable {
+    /// The file URL to load.
+    let url: URL
+    /// The folder the page may load styles, scripts, images and frames from.
+    let readAccessRoot: URL
+}
+
 /// The trust rules for an HTML file rendered in the code-viewer pane. See
 /// `docs/specs/2026-11-30-html-file-preview-design.md`.
 ///
@@ -53,24 +62,33 @@ enum HTMLPreviewConfiguration {
         return config
     }
 
-    /// The folder the page may load styles, scripts, images and frames from.
+    /// What the view loads for `file`, and the folder the page may load
+    /// styles, scripts, images and frames from.
     ///
-    /// The worktree root when the file is inside it, judged by the rule
-    /// markdown uses (`MarkdownWorktreeContainment`: symlinks resolved on
-    /// both sides). Otherwise, and when the pane has no worktree, the folder
-    /// that really holds the file: its symlink-resolved parent. WebKit grants
-    /// read access to the real path of this folder, so a file reached through
-    /// a symlink that leads outside the worktree could not load at all under
-    /// its link's folder — and that folder may be the worktree itself.
-    static func readAccessRoot(forFile file: URL, worktreeRoot: String) -> URL {
+    /// Inside the worktree, judged by the rule markdown uses
+    /// (`MarkdownWorktreeContainment`: symlinks resolved on both sides), the
+    /// file loads by the path it was given and may read the whole worktree.
+    ///
+    /// Otherwise, and when the pane has no worktree, it may read only the
+    /// folder that really holds it: its symlink-resolved parent. That folder,
+    /// not the link's, because a symlink in the worktree that leads outside
+    /// must not grant the outside page the worktree. And the file loads by
+    /// its real path too: WebKit resolves `./style.css` against the URL it
+    /// loaded, so a page loaded by the link's path would look for its files
+    /// next to the link and be refused them.
+    static func loadTarget(forFile file: URL, worktreeRoot: String) -> HTMLPreviewLoadTarget {
         if !worktreeRoot.isEmpty {
             let root = URL(fileURLWithPath: worktreeRoot, isDirectory: true)
-            if MarkdownWorktreeContainment.contains(file, in: root) { return root }
+            if MarkdownWorktreeContainment.contains(file, in: root) {
+                return HTMLPreviewLoadTarget(url: file, readAccessRoot: root)
+            }
         }
-        return file.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent()
+        let real = file.standardizedFileURL.resolvingSymlinksInPath()
+        return HTMLPreviewLoadTarget(url: real, readAccessRoot: real.deletingLastPathComponent())
     }
 
     /// Is `url` the shown file, ignoring the query and the fragment?
+    /// `shownFile` is the URL the view loaded (`HTMLPreviewLoadTarget.url`).
     static func isShownFile(_ url: URL, shownFile: URL) -> Bool {
         url.scheme?.lowercased() == "file"
             && url.standardizedFileURL.path == shownFile.standardizedFileURL.path
@@ -80,7 +98,9 @@ enum HTMLPreviewConfiguration {
     ///
     /// - Parameters:
     ///   - url: Where the navigation goes.
-    ///   - shownFile: The HTML file the pane shows.
+    ///   - shownFile: The URL the view loaded for the file the pane shows
+    ///     (`HTMLPreviewLoadTarget.url`), which is its real path when the
+    ///     file is a symlink that leads outside the worktree.
     ///   - isMainFrame: False for a frame inside the page. A request for a new
     ///     window (`window.open`, `target="_blank"`) counts as the main frame.
     ///   - hasUserActivation: Whether a real click or key press reached the

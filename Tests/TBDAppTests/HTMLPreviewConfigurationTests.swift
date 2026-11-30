@@ -1,10 +1,13 @@
 import Foundation
 import Testing
+import TestSupport
 import WebKit
 @testable import TBDApp
 
-/// Tier 1. The HTML preview's trust rules, which are pure so every rule is a
-/// unit test: WebKit's navigation callbacks never fire under `swift test`.
+/// Tier 1: pure functions, no files. The HTML preview's trust rules are pure
+/// so every rule is a unit test: WebKit's navigation callbacks never fire
+/// under `swift test`. Paths here name nothing on disk; the cases that need
+/// real files are in `HTMLPreviewLoadTargetFileTests`.
 /// See `docs/specs/2026-11-30-html-file-preview-design.md`.
 @Suite("HTMLPreviewConfiguration")
 struct HTMLPreviewConfigurationTests {
@@ -213,59 +216,40 @@ struct HTMLPreviewConfigurationTests {
         }
     }
 
-    // MARK: - Read-access root
+    // MARK: - Load target
 
-    @Test("a file inside the worktree may read the whole worktree")
+    @Test("a file inside the worktree loads by its own path and may read the whole worktree")
     func insideWorktreeGetsWorktreeRoot() {
-        let root = HTMLPreviewConfiguration.readAccessRoot(
-            forFile: URL(fileURLWithPath: "/repo/docs/report.html", isDirectory: false),
-            worktreeRoot: "/repo")
-        #expect(root.path == "/repo")
+        let file = URL(fileURLWithPath: "/repo/docs/report.html", isDirectory: false)
+        let target = HTMLPreviewConfiguration.loadTarget(forFile: file, worktreeRoot: "/repo")
+        #expect(target.url.path == "/repo/docs/report.html")
+        #expect(target.readAccessRoot.path == "/repo")
     }
 
     @Test("a file outside the worktree may read only its own folder")
     func outsideWorktreeGetsOwnFolder() {
-        let root = HTMLPreviewConfiguration.readAccessRoot(
+        let target = HTMLPreviewConfiguration.loadTarget(
             forFile: URL(fileURLWithPath: "/elsewhere/pages/page.html", isDirectory: false),
             worktreeRoot: "/repo")
-        #expect(root.path == "/elsewhere/pages")
+        #expect(target.url.path == "/elsewhere/pages/page.html")
+        #expect(target.readAccessRoot.path == "/elsewhere/pages")
     }
 
     @Test("a sibling folder sharing the worktree's name prefix is outside it")
     func namePrefixSiblingIsOutside() {
-        let root = HTMLPreviewConfiguration.readAccessRoot(
+        let target = HTMLPreviewConfiguration.loadTarget(
             forFile: URL(fileURLWithPath: "/repo-secrets/page.html", isDirectory: false),
             worktreeRoot: "/repo")
-        #expect(root.path == "/repo-secrets")
+        #expect(target.readAccessRoot.path == "/repo-secrets")
     }
 
     @Test("a pane with no worktree reads the file's own folder")
     func noWorktreeGetsOwnFolder() {
-        let root = HTMLPreviewConfiguration.readAccessRoot(
+        let target = HTMLPreviewConfiguration.loadTarget(
             forFile: URL(fileURLWithPath: "/repo/docs/report.html", isDirectory: false),
             worktreeRoot: "")
-        #expect(root.path == "/repo/docs")
-    }
-
-    @Test("a file reached through a symlink that leads outside reads only the folder that holds it")
-    func symlinkOutsideGetsOwnFolder() throws {
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let worktree = base.appendingPathComponent("worktree", isDirectory: true)
-        let outside = base.appendingPathComponent("outside", isDirectory: true)
-        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: base) }
-        let page = outside.appendingPathComponent("page.html")
-        try Data("<p>hi</p>".utf8).write(to: page)
-        let link = worktree.appendingPathComponent("link.html")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: page)
-
-        let root = HTMLPreviewConfiguration.readAccessRoot(forFile: link, worktreeRoot: worktree.path)
-
-        // Never the worktree, which holds the link: the page is outside it.
-        #expect(root.resolvingSymlinksInPath().path != worktree.resolvingSymlinksInPath().path)
-        #expect(root.resolvingSymlinksInPath().path == outside.resolvingSymlinksInPath().path)
+        #expect(target.url.path == "/repo/docs/report.html")
+        #expect(target.readAccessRoot.path == "/repo/docs")
     }
 
     // MARK: - Load failures
@@ -292,6 +276,44 @@ struct HTMLPreviewConfigurationTests {
         }
     }
 
+    // MARK: - Which navigation is the view's own
+
+    /// Stands in for `WKNavigation`, which only WebKit makes.
+    private final class FakeNavigation {}
+
+    @Test("a new revision disowns the previous revision's load before its own reload starts")
+    func newRevisionDisownsOldLoad() {
+        var own = HTMLPreviewOwnNavigation<FakeNavigation>()
+        let first = FakeNavigation()
+        own.show(revision: 1)
+        own.started(first)
+        #expect(own.owns(first))
+
+        // Revision 2 is on screen, and its reload waits on the script that
+        // reads the scroll offset. A late failure of revision 1's load must
+        // not be reported against it.
+        own.show(revision: 2)
+        #expect(own.revision == 2)
+        #expect(!own.owns(first))
+
+        let second = FakeNavigation()
+        own.started(second)
+        #expect(own.owns(second))
+        #expect(!own.owns(first))
+    }
+
+    @Test("no navigation is the view's own before the view starts one")
+    func nothingOwnedBeforeStart() {
+        var own = HTMLPreviewOwnNavigation<FakeNavigation>()
+        let none: FakeNavigation? = nil
+        #expect(!own.owns(FakeNavigation()))
+        #expect(!own.owns(none))
+        own.show(revision: 1)
+        // `loadFileURL` and `reload` may return no navigation.
+        own.started(none)
+        #expect(!own.owns(none))
+    }
+
     // MARK: - Scroll position
 
     @Test("two numbers are a scroll position")
@@ -310,5 +332,56 @@ struct HTMLPreviewConfigurationTests {
         for result in results {
             #expect(HTMLPreviewConfiguration.scrollPosition(from: result) == nil)
         }
+    }
+}
+
+/// Tier 2: real files in a scratch directory. The load target follows
+/// symlinks, so these cases need real links on disk.
+@Suite("HTMLPreviewConfiguration load target on real files")
+struct HTMLPreviewLoadTargetFileTests {
+
+    /// A worktree and a folder beside it, under the run's scratch root
+    /// (`fencedScratchRoot`); the caller removes `base`.
+    private static func makeScratch() throws -> (base: URL, worktree: URL, outside: URL) {
+        let base = URL(fileURLWithPath: fencedScratchRoot(prefix: "html-preview"), isDirectory: true)
+        let worktree = base.appendingPathComponent("worktree", isDirectory: true)
+        let outside = base.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        return (base, worktree, outside)
+    }
+
+    @Test("a symlink in the worktree to a page outside it loads the real page and reads only its folder")
+    func symlinkOutsideLoadsRealPage() throws {
+        let dirs = try Self.makeScratch()
+        defer { try? FileManager.default.removeItem(at: dirs.base) }
+        let page = dirs.outside.appendingPathComponent("page.html")
+        try Data("<p>hi</p>".utf8).write(to: page)
+        let link = dirs.worktree.appendingPathComponent("link.html")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: page)
+
+        let target = HTMLPreviewConfiguration.loadTarget(forFile: link, worktreeRoot: dirs.worktree.path)
+
+        // The real page, so its `./style.css` resolves inside the folder it
+        // may read rather than next to the link.
+        #expect(target.url.path == page.resolvingSymlinksInPath().path)
+        #expect(target.readAccessRoot.path == dirs.outside.resolvingSymlinksInPath().path)
+        // Never the worktree, which holds the link: the page is outside it.
+        #expect(target.readAccessRoot.path != dirs.worktree.resolvingSymlinksInPath().path)
+    }
+
+    @Test("a symlink to a page inside the worktree loads by the link's path and reads the worktree")
+    func symlinkInsideLoadsAsGiven() throws {
+        let dirs = try Self.makeScratch()
+        defer { try? FileManager.default.removeItem(at: dirs.base) }
+        let page = dirs.worktree.appendingPathComponent("page.html")
+        try Data("<p>hi</p>".utf8).write(to: page)
+        let link = dirs.worktree.appendingPathComponent("link.html")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: page)
+
+        let target = HTMLPreviewConfiguration.loadTarget(forFile: link, worktreeRoot: dirs.worktree.path)
+
+        #expect(target.url.path == link.path)
+        #expect(target.readAccessRoot.path == dirs.worktree.path)
     }
 }

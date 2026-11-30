@@ -91,6 +91,45 @@ final class ActivationTrackingWebView: WKWebView {
     }
 }
 
+// MARK: - HTMLPreviewOwnNavigation
+
+/// The revision of the file on screen, and the navigation the view started
+/// to show it: the only navigation whose failure the view reports and whose
+/// finish restores the scroll position. The page's own navigations are its
+/// business.
+///
+/// A new revision disowns the previous one's navigation as soon as it
+/// arrives. Its reload starts later, once a script has read the scroll
+/// offset, and the pane has already installed the new revision's failure
+/// handler; a late failure of the old load would otherwise land on the new
+/// revision and keep "Unable to render this file." over a good file.
+///
+/// Generic so a test can stand in for `WKNavigation`, which only WebKit makes.
+struct HTMLPreviewOwnNavigation<Navigation: AnyObject> {
+    /// The revision on screen, or nil before the first.
+    private(set) var revision: Int?
+    private var navigation: Navigation?
+
+    /// `revision` is on screen; no navigation is the view's own until
+    /// `started` names one.
+    mutating func show(revision: Int) {
+        self.revision = revision
+        navigation = nil
+    }
+
+    /// The view started `navigation` to load the revision on screen.
+    mutating func started(_ navigation: Navigation?) {
+        self.navigation = navigation
+    }
+
+    /// Whether `navigation` is the one the view started for the revision on
+    /// screen.
+    func owns(_ navigation: Navigation?) -> Bool {
+        guard let navigation, let own = self.navigation else { return false }
+        return navigation === own
+    }
+}
+
 // MARK: - HTMLPreviewWebView
 
 /// The web view for a rendered HTML file. Its trust rules live in
@@ -167,30 +206,33 @@ struct HTMLPreviewWebView: NSViewRepresentable {
         /// The web view this coordinator loads, for the script callbacks to
         /// reach without capturing it.
         private weak var webView: WKWebView?
+        /// The pane's own path for the file, as the header shows it.
         private var shownPath: String?
-        private var shownFile: URL?
-        private var readAccessRoot: URL?
-        private var shownRevision: Int?
-        /// The navigation the coordinator started last. Only its failure is
-        /// reported: the page's own navigations are its business.
-        private var ownNavigation: WKNavigation?
+        /// What the view loaded for `shownPath`.
+        private var loadTarget: HTMLPreviewLoadTarget?
+        /// The revision on screen, and the navigation started for it.
+        private var own = HTMLPreviewOwnNavigation<WKNavigation>()
         /// Where to scroll once the reload in place finishes.
         private var pendingScroll: CGPoint?
 
         func show(filePath: String, worktreePath: String, revision: Int, in webView: WKWebView) {
             self.webView = webView
             if filePath != shownPath {
-                let file = URL(fileURLWithPath: filePath, isDirectory: false)
-                let root = HTMLPreviewConfiguration.readAccessRoot(
-                    forFile: file, worktreeRoot: worktreePath)
+                let target = HTMLPreviewConfiguration.loadTarget(
+                    forFile: URL(fileURLWithPath: filePath, isDirectory: false),
+                    worktreeRoot: worktreePath)
                 shownPath = filePath
-                shownFile = file
-                readAccessRoot = root
-                shownRevision = revision
+                loadTarget = target
                 pendingScroll = nil
-                ownNavigation = webView.loadFileURL(file, allowingReadAccessTo: root)
-            } else if revision != shownRevision {
-                shownRevision = revision
+                own.show(revision: revision)
+                let navigation = webView.loadFileURL(
+                    target.url, allowingReadAccessTo: target.readAccessRoot)
+                own.started(navigation)
+            } else if revision != own.revision {
+                // Disowns the previous revision's load now, not when the
+                // reload below starts: `update` has already installed this
+                // revision's `onLoadFailed`.
+                own.show(revision: revision)
                 reloadKeepingScrollPosition(webView)
             }
         }
@@ -199,31 +241,34 @@ struct HTMLPreviewWebView: NSViewRepresentable {
         /// whose script fails, or that reports no offset, reloads at the top.
         private func reloadKeepingScrollPosition(_ webView: WKWebView) {
             let path = shownPath
-            let revision = shownRevision
+            let revision = own.revision
             // Captures only the coordinator: a web view is not `Sendable`.
             webView.evaluateJavaScript("[window.scrollX, window.scrollY]") { [weak self] result, _ in
                 // A newer path or revision has taken over since the read.
                 guard let self, let loadedWebView = self.webView,
-                      self.shownPath == path, self.shownRevision == revision else { return }
+                      self.shownPath == path, self.own.revision == revision else { return }
                 self.pendingScroll = HTMLPreviewConfiguration.scrollPosition(from: result)
                 self.reloadInPlace(loadedWebView)
             }
         }
 
         private func reloadInPlace(_ webView: WKWebView) {
-            guard let shownFile, let readAccessRoot else { return }
+            guard let loadTarget else { return }
+            let navigation: WKNavigation?
             if let current = webView.url,
-               HTMLPreviewConfiguration.isShownFile(current, shownFile: shownFile) {
+               HTMLPreviewConfiguration.isShownFile(current, shownFile: loadTarget.url) {
                 // WebKit's own `reload()`, which also refreshes the page's
                 // styles and scripts. `WebviewPaneView.swift` adds a `Void`
                 // `reload()` to every `WKWebView`, so name the right one.
                 let webKitReload: (WKWebView) -> () -> WKNavigation? = WKWebView.reload
-                ownNavigation = webKitReload(webView)()
+                navigation = webKitReload(webView)()
             } else {
                 // The page moved off its file (`history.pushState`): load the
                 // file itself again.
-                ownNavigation = webView.loadFileURL(shownFile, allowingReadAccessTo: readAccessRoot)
+                navigation = webView.loadFileURL(
+                    loadTarget.url, allowingReadAccessTo: loadTarget.readAccessRoot)
             }
+            own.started(navigation)
         }
 
         // MARK: WKNavigationDelegate
@@ -250,8 +295,7 @@ struct HTMLPreviewWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let navigation, navigation === ownNavigation,
-                  let scroll = pendingScroll else { return }
+            guard own.owns(navigation), let scroll = pendingScroll else { return }
             pendingScroll = nil
             webView.evaluateJavaScript(
                 "window.scrollTo(\(scroll.x), \(scroll.y))", completionHandler: nil)
@@ -290,23 +334,25 @@ struct HTMLPreviewWebView: NSViewRepresentable {
         // MARK: Decisions
 
         private func policy(for navigationAction: WKNavigationAction) -> HTMLNavigationPolicy {
-            guard let shownFile else { return .cancel }
+            guard let loadTarget else { return .cancel }
             return HTMLPreviewConfiguration.policy(
                 for: navigationAction.request.url,
-                shownFile: shownFile,
+                shownFile: loadTarget.url,
                 isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
                 hasUserActivation: userActivation.isActive
             )
         }
 
-        /// Carries out a decision that leaves the page. `.allowInPlace` and
-        /// `.cancel` do nothing here: an in-place navigation is WebKit's to
-        /// perform, and a new-window request for the page itself has nowhere
-        /// else to go.
+        /// Carries out a decision that leaves the page, and uses up the user
+        /// activation it was granted on: each click or key press allows one
+        /// exit, so a script on a timer cannot turn one click into many
+        /// browser tabs. `.allowInPlace` and `.cancel` do nothing here: an
+        /// in-place navigation is WebKit's to perform, and a new-window request
+        /// for the page itself has nowhere else to go.
         private func apply(_ decision: HTMLNavigationPolicy) {
             switch decision {
             case .allowInPlace, .cancel:
-                break
+                return
             case .openInPane(let target):
                 if let onOpenFile {
                     onOpenFile(target)
@@ -318,10 +364,11 @@ struct HTMLPreviewWebView: NSViewRepresentable {
             case .revealInFinder(let target):
                 NSWorkspace.shared.activateFileViewerSelecting([target])
             }
+            userActivation.consume()
         }
 
         private func reportFailure(of navigation: WKNavigation?, error: any Error) {
-            guard let navigation, navigation === ownNavigation,
+            guard own.owns(navigation),
                   !HTMLPreviewConfiguration.isCancellation(error) else { return }
             let path = shownPath ?? ""
             logger.error(
