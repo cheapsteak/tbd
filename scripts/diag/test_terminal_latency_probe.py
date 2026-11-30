@@ -27,7 +27,6 @@ import datetime
 import importlib.util
 import io
 import json
-import re
 import subprocess
 import sys
 import tempfile
@@ -502,14 +501,6 @@ class EngineFlagTests(unittest.TestCase):
         flag, commands = self.read("/Users/someone/tbd/.build/debug/TBDApp", 0, "1\n")
         self.assertEqual(commands[1][2], "TBDApp")
         self.assertTrue(flag.enabled)
-
-    def test_the_shipped_default_is_the_apps(self):
-        # The one place the Swift side states it; a change there that this
-        # constant does not follow fails here.
-        source = (HERE.parent.parent / "Sources" / "TBDApp" / "AppState.swift").read_text(encoding="utf-8")
-        found = re.findall(r"^\s*static let ghosttyTerminalEngineDefault = (true|false)\s*$", source, re.MULTILINE)
-        self.assertEqual(len(found), 1, f"AppState.swift declares ghosttyTerminalEngineDefault {len(found)} times")
-        self.assertEqual(probe.ENGINE_FLAG_DEFAULT, found[0] == "true")
 
     def test_an_unset_key_follows_the_shipped_default(self):
         flag, _ = self.read(

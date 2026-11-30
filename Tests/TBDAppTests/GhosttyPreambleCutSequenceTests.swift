@@ -117,10 +117,10 @@ struct GhosttyPreambleCutSequenceTests {
 
     // MARK: - Helpers
 
-    /// A kind in `availableKinds` that fell back would run these against SwiftTerm.
+    /// A libghostty build that fell back would run these against SwiftTerm.
     private static func requireGhostty(_ fixtures: EngineUnderTest...) throws {
         for fixture in fixtures {
-            try #require(fixture.engine.kind == .ghostty, "asked for libghostty, the factory built \(fixture.engine.kind)")
+            try #require(fixture.engine is GhosttyEngine, "asked for libghostty, the factory built \(type(of: fixture.engine))")
         }
     }
 

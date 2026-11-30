@@ -145,9 +145,6 @@ final class AppStateEmissionTracker {
         _ = state.switchingAccountTerminals
         _ = state.terminalAttachEpochs
         _ = state.terminalAttachRetries
-        _ = state.terminalEngineOverrides
-        _ = state.terminalEnginesInUse
-        _ = state.ghosttyTerminalEngineFlag
         _ = state.editingWorktreeID
         _ = state.prStatuses
         _ = state.prObservations
@@ -281,9 +278,6 @@ final class AppStateEmissionTracker {
         "switchingAccountTerminals",
         "terminalAttachEpochs",
         "terminalAttachRetries",
-        "terminalEngineOverrides",
-        "terminalEnginesInUse",
-        "ghosttyTerminalEngineFlag",
         "editingWorktreeID",
         "prStatuses",
         "prObservations",

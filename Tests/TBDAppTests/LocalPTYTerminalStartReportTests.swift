@@ -91,11 +91,7 @@ private struct StartWentUnreported: Error, CustomStringConvertible {
 /// green. This test is the one that goes red.
 ///
 /// **Why it builds the view itself instead of going through `makeNSView`.**
-/// Two reasons, both hard. `makeNSView` calls
-/// `AppState.metalTerminalRendererEnabled()`, which resolves
-/// `UserDefaults.standard` — on this unbundled executable that is the
-/// developer's real `TBDApp.plist` (root `CLAUDE.md`, "Tests must not touch
-/// ~/tbd"). And it starts nothing itself: the spawn is deferred to
+/// `makeNSView` starts nothing itself: the spawn is deferred to
 /// `TBDTerminalView.onReady`, which fires from a real layout pass with
 /// non-zero bounds that a view in no window never gets. So the fixture builds
 /// the same `TBDTerminalView` `makeNSView` builds, with the same frame and the

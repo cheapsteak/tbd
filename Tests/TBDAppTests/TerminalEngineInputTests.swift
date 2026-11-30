@@ -32,7 +32,7 @@ struct TerminalEngineInputTests {
     func optionBSendsEscapeB(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineInput.OptionMeta")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }
@@ -75,7 +75,7 @@ struct TerminalEngineInputTests {
     func textEditingShortcutsSendTheSameBytes(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineInput.TextEditing")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }
@@ -112,7 +112,7 @@ struct TerminalEngineInputTests {
     func commandArrowsSendHomeAndEndOnTheAlternateScreen(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineInput.AlternateHomeEnd")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }
@@ -158,7 +158,7 @@ struct TerminalEngineInputTests {
     func alternateScreenWheelWithReportingOffSendsNothing(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineInput.Wheel")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }

@@ -25,7 +25,10 @@ import TBDTerminalSerialization
 /// Only `feed(_:)` runs off main; see `TerminalEngine` for the threading rule.
 @MainActor
 final class SwiftTermEngine: TerminalEngine, TerminalViewDelegate {
-    let kind: TerminalEngineKind = .swiftTerm
+    /// This engine is built only in place of a libghostty engine that could
+    /// not start, so it reports the one kind there is. The factory's
+    /// `.fallback` notice records that the terminal got SwiftTerm.
+    let kind: TerminalEngineKind = .ghostty
 
     /// The view this engine owns, typed for the callers that still need
     /// `TBDTerminalView` itself: tests, and the remote focus registry.
@@ -347,11 +350,6 @@ final class SwiftTermEngine: TerminalEngine, TerminalViewDelegate {
 
     func apply(appearance: AppearanceSettings) {
         terminalView.applyAppearance(appearance)
-    }
-
-    @discardableResult
-    func applyRendererPreference(metalEnabled: Bool) -> Bool {
-        terminalView.applyMetalRendererPreference(enabled: metalEnabled)
     }
 
     func setProgramStatusReporting(enabled: Bool) {

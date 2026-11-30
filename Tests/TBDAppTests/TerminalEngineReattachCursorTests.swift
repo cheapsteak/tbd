@@ -44,7 +44,7 @@ struct TerminalEngineReattachCursorTests {
     func shrinkThenGrowKeepsTheCursorOnItsLine(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineReattachCursor.Resize")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view, size: Self.tall)
         defer { EngineTestSupport.unmount(window) }
@@ -79,7 +79,7 @@ struct TerminalEngineReattachCursorTests {
     func aSnapshotWrittenAtTheViewersHeightPutsTheCursorOnItsLine(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineReattachCursor.Snapshot")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let window = EngineTestSupport.mount(fixture.engine.view, size: Self.tall)
         defer { EngineTestSupport.unmount(window) }
         await EngineTestSupport.settle()
@@ -126,7 +126,7 @@ struct TerminalEngineReattachCursorTests {
     func theAttachCarriesTheEnginesGrid(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineReattachCursor.AttachGrid")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let window = EngineTestSupport.mount(fixture.engine.view, size: Self.tall)
         defer { EngineTestSupport.unmount(window) }
         await EngineTestSupport.settle()
@@ -145,7 +145,7 @@ struct TerminalEngineReattachCursorTests {
     func aGridBelowTheFloorIsNotSent(kind: TerminalEngineKind) async throws {
         let fixture = EngineUnderTest(kind: kind, label: "EngineReattachCursor.AttachGridFloor")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         let window = EngineTestSupport.mount(fixture.engine.view, size: NSSize(width: 100, height: 40))
         defer { EngineTestSupport.unmount(window) }
         await EngineTestSupport.settle()

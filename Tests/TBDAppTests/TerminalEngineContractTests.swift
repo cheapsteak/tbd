@@ -60,9 +60,9 @@ struct TerminalEngineContractTests {
     /// returned.
     private func makeFixture(kind: TerminalEngineKind) async -> EngineFixture {
         let fixture = EngineFixture(kind: kind)
-        // A kind in `availableKinds` that fell back would run this suite
-        // against SwiftTerm twice and pass.
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+        // A libghostty build that fell back would run this suite against
+        // SwiftTerm and pass.
+        #expect(fixture.engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: fixture.engine))")
         await settle()
         fixture.recorder.reset()
         return fixture
@@ -538,44 +538,33 @@ struct TerminalEngineContractTests {
 
     // MARK: - Factory
 
-    /// Not parameterised: it is about what a libghostty request yields on this
-    /// machine. With a Metal device it is libghostty and no fallback; without
-    /// one it is SwiftTerm and one fallback that says why. The fallback is
-    /// observed through the factory's `onFallback`.
-    @Test("A libghostty request yields libghostty where it can start and SwiftTerm, reported once, where it cannot; a SwiftTerm request reports none")
-    func ghosttyRequestFallsBackToSwiftTerm() {
+    /// Not parameterised: it is about what the factory yields on this machine.
+    /// With a Metal device it is libghostty and no fallback; without one it is
+    /// SwiftTerm and one fallback notice that says why.
+    @Test("The factory yields libghostty where it can start and SwiftTerm, reported once, where it cannot")
+    func factoryFallsBackToSwiftTermWithoutMetal() {
         let suite = TestDefaultsSuite("TBDAppTests.TerminalEngineContract")
         defer { suite.tearDown() }
         let appearance = AppearanceSettings(defaults: suite.defaults)
-        var fallbacks: [(requested: TerminalEngineKind, reason: String)] = []
+        var notices: [TerminalEngineNotice] = []
 
-        let ghostty = TerminalEngineFactory.make(
-            kind: .ghostty,
+        let engine = TerminalEngineFactory.make(
             font: appearance.font,
             appearance: appearance,
             configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false,
-            onFallback: { fallbacks.append((requested: $0, reason: $1)) })
+            onNotice: { notices.append($0) })
         if TerminalEngineFactory.availableKinds.contains(.ghostty) {
-            #expect(ghostty.kind == .ghostty)
-            #expect(fallbacks.isEmpty, "a libghostty request that could start reported a fallback: \(fallbacks)")
+            #expect(engine is GhosttyEngine)
+            #expect(notices == [.active(.ghostty, terminal: "a local PTY")],
+                    "a libghostty build that could start sent \(notices)")
         } else {
-            #expect(ghostty.kind == .swiftTerm)
-            #expect(fallbacks.count == 1)
-            #expect(fallbacks.first?.requested == .ghostty)
-            #expect(fallbacks.first?.reason.contains("Metal") == true, "reason: \(fallbacks.first?.reason ?? "none")")
+            #expect(engine is SwiftTermEngine)
+            guard notices.count == 1, case .fallback(_, let reason) = notices[0] else {
+                Issue.record("expected one fallback notice: \(notices)")
+                return
+            }
+            #expect(reason.contains("Metal"), "reason: \(reason)")
         }
-
-        fallbacks = []
-        let swiftTerm = TerminalEngineFactory.make(
-            kind: .swiftTerm,
-            font: appearance.font,
-            appearance: appearance,
-            configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false,
-            onFallback: { fallbacks.append((requested: $0, reason: $1)) })
-        #expect(swiftTerm.kind == .swiftTerm)
-        #expect(fallbacks.isEmpty, "a SwiftTerm request reported a fallback: \(fallbacks)")
     }
 
     // MARK: - Helpers
@@ -747,12 +736,14 @@ private final class EngineFixture {
         // executable is the developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.TerminalEngineContract")
         let appearance = AppearanceSettings(defaults: suite.defaults)
-        let engine = TerminalEngineFactory.make(
-            kind: kind,
-            font: appearance.font,
-            appearance: appearance,
-            configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false)
+        let engine: any TerminalEngine
+        switch kind {
+        case .ghostty:
+            engine = TerminalEngineFactory.make(
+                font: appearance.font,
+                appearance: appearance,
+                configuration: TerminalEngineConfiguration())
+        }
         let recorder = RecordingEngineDelegate()
         engine.delegate = recorder
         self.suite = suite

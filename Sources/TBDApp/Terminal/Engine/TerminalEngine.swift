@@ -29,7 +29,8 @@ import Foundation
 ///   Claude Code settles the protocol off when DA1's reply arrives first.
 @MainActor
 protocol TerminalEngine: AnyObject, Sendable {
-    /// Which emulator this is.
+    /// Which emulator this is. `SwiftTermEngine`, the factory's fallback,
+    /// reports the kind it stands in for; to tell it apart, check the type.
     var kind: TerminalEngineKind { get }
     /// What SwiftUI embeds, what focus targets, and what the scroll monitor
     /// hit-tests. The engine owns it.
@@ -99,10 +100,6 @@ protocol TerminalEngine: AnyObject, Sendable {
 
     /// Applies font, colours, cursor style and stroke weight now.
     func apply(appearance: AppearanceSettings)
-    /// Asks for the GPU draw path. Returns whether it engaged now. SwiftTerm
-    /// only; an engine that always draws with Metal returns true.
-    @discardableResult
-    func applyRendererPreference(metalEnabled: Bool) -> Bool
     /// Whether the terminal answers the OSC 7501 probe and forwards its reports.
     func setProgramStatusReporting(enabled: Bool)
     /// Whether clicks and focus changes are routed to the delegate. Off, the

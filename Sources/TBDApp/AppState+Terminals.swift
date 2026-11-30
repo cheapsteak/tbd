@@ -447,19 +447,12 @@ extension AppState {
 
     /// Forgets the per-terminal state that goes when a list stops holding a
     /// terminal no tab close holds: the session-order and replacement
-    /// observations `adoptTerminalSnapshot` merges rows against, the last
-    /// forwarded program status report, and the Switch Terminal Engine choice.
+    /// observations `adoptTerminalSnapshot` merges rows against, and the last
+    /// forwarded program status report.
     private func forgetListedTerminalBookkeeping(_ terminalID: UUID) {
         terminalSessionOrderObservedAt.removeValue(forKey: terminalID)
         terminalReplacementObservedGeneration.removeValue(forKey: terminalID)
         lastForwardedProgramStatusReports.removeValue(forKey: terminalID)
-        // A Switch Terminal Engine choice goes with the terminal here as in
-        // `recordTerminalRemoval`, so a row recreated under this id after a
-        // missed removal opens on the flag's engine. Written only when there
-        // is one: the dictionary is observed.
-        if terminalEngineOverrides[terminalID] != nil {
-            terminalEngineOverrides.removeValue(forKey: terminalID)
-        }
     }
 
     /// Merge a terminal returned by an explicit creation action and select
@@ -698,9 +691,6 @@ extension AppState {
         if limitHits[terminalID] != nil { limitHits.removeValue(forKey: terminalID) }
         if terminalAttachRetries[terminalID] != nil {
             terminalAttachRetries.removeValue(forKey: terminalID)
-        }
-        if terminalEngineOverrides[terminalID] != nil {
-            terminalEngineOverrides.removeValue(forKey: terminalID)
         }
         pruneRecentTerminalDeletions(date: date)
         recentlyDeletedTerminalIDs[terminalID] = date

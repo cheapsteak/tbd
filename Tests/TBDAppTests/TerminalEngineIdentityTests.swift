@@ -32,16 +32,24 @@ struct TerminalEngineIdentityTests {
 
     // MARK: - Both engines
 
+    /// A SwiftTerm engine, built directly: the factory builds one only when
+    /// libghostty cannot start.
+    private static func swiftTermEngine(label: String) -> EngineUnderTest {
+        EngineUnderTest(label: label) { appearance in
+            SwiftTermEngine(font: appearance.font, appearance: appearance, configuration: TerminalEngineConfiguration())
+        }
+    }
+
     @Test("DA1, DA2 and XTVERSION get the same bytes from libghostty as from SwiftTerm",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func bothEnginesAnswerDeviceAttributesTheSame() async {
-        let swiftTerm = EngineUnderTest(kind: .swiftTerm, label: "EngineIdentity.SwiftTerm")
+        let swiftTerm = Self.swiftTermEngine(label: "EngineIdentity.SwiftTerm")
         let ghostty = EngineUnderTest(kind: .ghostty, label: "EngineIdentity.Ghostty")
         defer {
             swiftTerm.tearDown()
             ghostty.tearDown()
         }
-        #expect(ghostty.engine.kind == .ghostty, "the factory fell back, so this compares SwiftTerm with itself")
+        #expect(ghostty.engine is GhosttyEngine, "the factory fell back, so this compares SwiftTerm with itself")
         await EngineTestSupport.settle()
 
         let queries: [(name: String, query: String, replyStart: String)] = [
@@ -77,13 +85,13 @@ struct TerminalEngineIdentityTests {
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice),
           arguments: [true, false])
     func bothEnginesAnswerTheProgramStatusProbeTheSame(reporting: Bool) async {
-        let swiftTerm = EngineUnderTest(kind: .swiftTerm, label: "EngineIdentity.ProbeSwiftTerm")
+        let swiftTerm = Self.swiftTermEngine(label: "EngineIdentity.ProbeSwiftTerm")
         let ghostty = EngineUnderTest(kind: .ghostty, label: "EngineIdentity.ProbeGhostty")
         defer {
             swiftTerm.tearDown()
             ghostty.tearDown()
         }
-        #expect(ghostty.engine.kind == .ghostty, "the factory fell back, so this compares SwiftTerm with itself")
+        #expect(ghostty.engine is GhosttyEngine, "the factory fell back, so this compares SwiftTerm with itself")
         swiftTerm.engine.setProgramStatusReporting(enabled: reporting)
         ghostty.engine.setProgramStatusReporting(enabled: reporting)
         await EngineTestSupport.settle()
@@ -125,13 +133,13 @@ struct TerminalEngineIdentityTests {
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice),
           arguments: ProbeDelivery.allCases)
     func bothEnginesAnswerAProbeTheSameAfterAGateChangeOrASplit(_ delivery: ProbeDelivery) async {
-        let swiftTerm = EngineUnderTest(kind: .swiftTerm, label: "EngineIdentity.\(delivery.rawValue).SwiftTerm")
+        let swiftTerm = Self.swiftTermEngine(label: "EngineIdentity.\(delivery.rawValue).SwiftTerm")
         let ghostty = EngineUnderTest(kind: .ghostty, label: "EngineIdentity.\(delivery.rawValue).Ghostty")
         defer {
             swiftTerm.tearDown()
             ghostty.tearDown()
         }
-        #expect(ghostty.engine.kind == .ghostty, "the factory fell back, so this compares SwiftTerm with itself")
+        #expect(ghostty.engine is GhosttyEngine, "the factory fell back, so this compares SwiftTerm with itself")
         for setting in delivery.reportingSettings {
             swiftTerm.engine.setProgramStatusReporting(enabled: setting)
             ghostty.engine.setProgramStatusReporting(enabled: setting)

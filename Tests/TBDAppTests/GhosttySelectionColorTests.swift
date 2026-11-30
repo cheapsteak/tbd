@@ -37,7 +37,7 @@ struct GhosttySelectionColorTests {
         let fixture = EngineUnderTest(kind: .ghostty, label: "GhosttySelectionColor.Switch")
         defer { fixture.tearDown() }
         let engine = try #require(fixture.engine as? GhosttyEngine,
-                                  "the factory built \(fixture.engine.kind), not libghostty")
+                                  "the factory built \(type(of: fixture.engine)), not libghostty")
         let view = engine.terminalView
         try #require(fixture.appearance.schemeID != "flexoki-light",
                      "the settings already started on Flexoki Light")

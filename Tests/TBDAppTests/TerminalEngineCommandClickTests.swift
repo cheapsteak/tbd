@@ -422,12 +422,12 @@ private final class CommandClickFixture {
         suite = TestDefaultsSuite("TBDAppTests.EngineCommandClick")
         appearance = AppearanceSettings(defaults: suite.defaults)
         engine = TerminalEngineFactory.make(
-            kind: kind, font: appearance.font, appearance: appearance,
-            configuration: TerminalEngineConfiguration(worktreePath: worktree.path), experimentEnabled: false)
+            font: appearance.font, appearance: appearance,
+            configuration: TerminalEngineConfiguration(worktreePath: worktree.path))
         engine.delegate = recorder
         engine.setClickRouting(enabled: routesClicks)
         window = EngineTestSupport.mount(engine.view, size: NSSize(width: width, height: 400))
-        #expect(engine.kind == kind, "asked for \(kind), the factory built \(engine.kind)")
+        #expect(engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: engine))")
     }
 
     func tearDown() {
