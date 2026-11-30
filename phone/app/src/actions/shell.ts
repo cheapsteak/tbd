@@ -1,9 +1,9 @@
 /**
  * The shell's actions: the channel and the subscription, navigation, sheets, menus, toasts,
- * the sessions list's folding and filter chips, and links. `main.tsx` wires the client to three
- * of them, `onEvent`, `onChannelUp` and `onChannelDown`, the loader's route messages to a
- * fourth, `onRoute`, and its open messages, each a worktree link the user opened, to a fifth,
- * `onOpen`.
+ * the sessions list's folding and filter chips, and links. `main.tsx` wires the client to four
+ * of them, `onEvent`, `onSkipped`, `onChannelUp` and `onChannelDown`, the loader's route
+ * messages to a fifth, `onRoute`, and its open messages, each a worktree link the user opened,
+ * to a sixth, `onOpen`.
  *
  * Navigation keeps the history entries the loader holds for the app (`ctx.entries`) in step
  * with the route, so the phone's back button steps back through the worktrees the user moved
@@ -132,9 +132,17 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
 
   /**
    * The `seq` a replay's missed events run up to, while some have still to arrive, or null. The
-   * list is the laptop's current one (`conn.current`) once the event with it has been folded in.
+   * list is the laptop's current one (`conn.current`) once the event with it has come: folded
+   * in, or skipped as one this build cannot read.
    */
   let catchUpSeq: number | null = null;
+
+  /** Whether the event numbered `seq` ends a replay's catch-up (`catchUpSeq`); it clears it when it does. */
+  function catchesUp(seq: number): boolean {
+    if (catchUpSeq === null || seq < catchUpSeq) return false;
+    catchUpSeq = null;
+    return true;
+  }
 
   /**
    * Sends `sessions.subscribe`: with the stream and the last `seq` the client saw, so the
@@ -192,12 +200,20 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
      * closes the transcript. The last event a replay owes makes the list current (`subscribed`).
      */
     onEvent(event: AppEvent): void {
-      const caughtUp = catchUpSeq !== null && event.seq >= catchUpSeq;
-      if (caughtUp) catchUpSeq = null;
+      const caughtUp = catchesUp(event.seq);
       updateAndFollowRoute((s) => {
         const next = applyEvent(s, event);
         return caughtUp ? withCurrentList(next) : next;
       });
+    },
+
+    /**
+     * An event the client took but cannot read (`onSkipped` in `client/client.ts`), such as one
+     * whose name this build does not know. Nothing of it reaches the state, but when it is the
+     * last event a replay owes, its coming makes the list current, as any other event's does.
+     */
+    onSkipped(seq: number): void {
+      if (catchesUp(seq)) updateAndFollowRoute(withCurrentList);
     },
 
     /**

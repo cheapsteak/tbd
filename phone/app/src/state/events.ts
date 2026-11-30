@@ -91,7 +91,7 @@ export function applyEventWith(state: AppState, event: AppEvent, slices: EventSl
  */
 export function applySessions(state: AppState, sessions: SessionsData): AppState {
   const ui = sessions.layout === state.sessions.layout ? state.ui : followLayout(state.ui, sessions.layout);
-  const followed = followList(ui, sessions, state.conn.current);
+  const followed = followList(ui, sessions, state.conn.current, true);
   return { ...state, sessions, ui: followed, prompts: clearStaleRefusals(state.prompts, state.sessions, sessions) };
 }
 
@@ -100,19 +100,20 @@ export function applySessions(state: AppState, sessions: SessionsData): AppState
  * can come after the `sessions.changed` that lists what it made.
  */
 export function withPendingOpen(state: AppState, p: PendingOpen): AppState {
-  return { ...state, ui: followList({ ...state.ui, pendingOpen: p }, state.sessions, state.conn.current) };
+  return { ...state, ui: followList({ ...state.ui, pendingOpen: p }, state.sessions, state.conn.current, false) };
 }
 
 /**
  * `state` with its list marked as the laptop's current one (`conn.current`), and a link open
  * that waited settled against it, as the list's own arrival would settle it: the last event a
- * replay sends may be about a transcript, and leave the list as it was.
+ * replay sends may be about a transcript, and leave the list as it was. The list does not
+ * arrive again, though, so a row it showed with no session settles nothing more (`followLink`).
  */
 export function withCurrentList(state: AppState): AppState {
   if (state.conn.current) return state;
   const conn = { ...state.conn, current: true };
   const pending = state.ui.pendingOpen;
-  const ui = pending !== null && 'link' in pending ? followLink(state.ui, pending, state.sessions, true) : state.ui;
+  const ui = pending !== null && 'link' in pending ? followLink(state.ui, pending, state.sessions, true, false) : state.ui;
   return { ...state, conn, ui };
 }
 
@@ -124,14 +125,16 @@ export function noSessionsText(name: string): string {
 /**
  * `ui` with its route kept to `d`, and its pending open opened or dropped when `d` settles it.
  * `current` says `d` is the laptop's list as of this connection (`conn.current`), not the empty
- * one the app starts with, nor one kept from before a drop.
+ * one the app starts with, nor one kept from before a drop. `arrived` says `d` has just come
+ * from the laptop, in a snapshot or an event, rather than being the list already held, looked
+ * at again for a new pending open.
  */
-function followList(ui: UIState, d: SessionsData, current: boolean): UIState {
+function followList(ui: UIState, d: SessionsData, current: boolean, arrived: boolean): UIState {
   // `resolveRoute` keeps the route or goes back to the list, so it leaves no row to mark.
   const next = closeWhileUnlisted(moveTo(ui, resolveRoute(ui.route, d), null), d);
   const pending = next.pendingOpen;
   if (pending === null) return next;
-  if ('link' in pending) return followLink(next, pending, d, current);
+  if ('link' in pending) return followLink(next, pending, d, current, arrived);
   const target = pendingOpenTarget(pending, d);
   if (target === null) return restoreRef(pending) !== null && isComplete(d) ? { ...next, pendingOpen: null } : next;
   const done: UIState = { ...moveTo(next, target.route, target.row.id), pendingOpen: null };
@@ -145,20 +148,25 @@ function followList(ui: UIState, d: SessionsData, current: boolean): UIState {
  * `ui` with link open `p` settled when `d` settles it (`LinkOpen`), or `ui` itself while it
  * waits. Each way it is settled clears it and gives `linkAnswer` a new answer:
  * - the row lists a session: it opens, as a `{ worktreeID }` open does, and answers `opened`;
- * - the row lists none: the screen stays, a toast says so, and it answers `opened`, since the
- *   link found its worktree;
+ * - the row lists none, in a list that arrived (`arrived`) after one that already showed it so
+ *   (`seenEmpty`), as for a worktree with only shell tabs: the screen stays, a toast says so,
+ *   and it answers `opened`, since the link found its worktree. The first time the row shows
+ *   with no session, the open only notes it and waits on: a worktree just made can list its
+ *   row before its first session, and that session opens when it comes;
  * - the list is complete without the row: the screen stays, and it answers `missing`. Only the
  *   laptop's current list counts (`current`), so it waits until a subscribe has answered since
  *   the latest channel up and a replay's events have arrived, and while a row the layout places
  *   has not arrived, as after a snapshot with `more` set.
  */
-function followLink(ui: UIState, p: LinkOpen, d: SessionsData, current: boolean): UIState {
+function followLink(ui: UIState, p: LinkOpen, d: SessionsData, current: boolean, arrived: boolean): UIState {
   const target = pendingOpenTarget(p, d);
   if (target !== null) {
     return { ...moveTo(ui, target.route, target.row.id), pendingOpen: null, linkAnswer: answer(p, 'opened') };
   }
   const row = linkRow(d, p.worktreeID);
   if (row !== null) {
+    if (p.seenEmpty !== true) return { ...ui, pendingOpen: { ...p, seenEmpty: true } };
+    if (!arrived) return ui;
     return { ...ui, pendingOpen: null, linkAnswer: answer(p, 'opened'), toast: nextToast(ui, noSessionsText(row.name)) };
   }
   if (current && isComplete(d)) return { ...ui, pendingOpen: null, linkAnswer: answer(p, 'missing') };

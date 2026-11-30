@@ -410,6 +410,7 @@ test('a subscribe the client refuses before posting still resumes the transcript
   const client = new AppClient({
     post: (body) => { posted.push(body); },
     onEvent: () => {},
+    onSkipped: () => {},
     onUp: () => actions!.onChannelUp(),
     onDown: () => actions!.onChannelDown(),
     now: () => 0,
@@ -1143,14 +1144,29 @@ test('a link open keeps the history rules: another worktree adds an entry, the s
   assert.deepEqual(h.openResults, [[1, 'opened'], [2, 'opened'], [3, 'opened']]);
 });
 
-test('a link to a row with no session toasts, stays on the list, adds no entry, and answers opened', async () => {
+test('a link to a row with no session waits for the next list; when that still shows none, it toasts, stays on the list, adds no entry, and answers opened', async () => {
   const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
   h.actions.onOpen(4, WT, null);
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.openResults, []);
+  h.actions.onEvent(changed([row('W1', [OTHER], 'renamed')]));
   assert.equal(h.state().ui.route, SESSIONS_ROUTE);
   assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
   assert.deepEqual(h.calls, []);
   assert.deepEqual(h.entryCalls, []);
   assert.deepEqual(h.openResults, [[4, 'opened']]);
+});
+
+test('a link to a worktree whose row comes before its first session opens that session when it comes', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(5, WT, null);
+  assert.deepEqual(h.openResults, []);
+  h.actions.onEvent(changed([row(WT, [R], 'fix-login')]));
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.calls, [['openTranscript', R]]);
+  assert.deepEqual(h.entryCalls, [['push', shows(R)]]);
+  assert.deepEqual(h.openResults, [[5, 'opened']]);
 });
 
 test('a link open the complete list does not show answers missing and leaves the user where they are', async () => {
@@ -1235,6 +1251,48 @@ test('after a replay, a link open waits for the missed events, and the last of t
   h3.sent[1]!.resolve(replay(10));
   await flush();
   assert.deepEqual(h3.openResults, [[1, 'missing']]);
+});
+
+test('a replay whose last event this build cannot read still ends the catch-up, and settles a link open', async () => {
+  // The real client, wired to the actions as `main.tsx` wires them.
+  const posted: Array<Record<string, unknown>> = [];
+  const openResults: Array<[number, OpenResult]> = [];
+  const store = createStore();
+  let actions: Actions | null = null;
+  let n = 0;
+  const client = new AppClient({
+    post: (body) => { posted.push(body); },
+    onEvent: (event) => actions!.onEvent(event),
+    onSkipped: (seq) => actions!.onSkipped(seq),
+    onUp: () => actions!.onChannelUp(),
+    onDown: () => actions!.onChannelDown(),
+    now: () => 0,
+    newID: () => `r${++n}`,
+  });
+  actions = createActions({
+    store, client, link: { openLink: () => {}, sendOpenResult: (id, result) => { openResults.push([id, result]); } },
+    entries: NO_ENTRIES, now: () => 0,
+  });
+  actions.resumeTranscriptOnUp = () => {};
+  /** Answers the latest subscribe with `result`. */
+  const answerSubscribe = (result: unknown): void => {
+    const body = posted.filter((b) => b.method === 'sessions.subscribe').at(-1);
+    assert.ok(body, 'a subscribe went out');
+    client.handle({ t: 'app', body: { kind: 'reply', requestID: body.requestID, result } });
+  };
+  client.handle({ t: 'channel', up: true });
+  answerSubscribe(snapshot([row('W1', [OTHER])], 's1', 10));
+  await flush();
+  client.handle({ t: 'channel', up: false });
+  client.handle({ t: 'channel', up: true });
+  actions.onOpen(1, WT, null);
+  answerSubscribe({ stream: 's1', seq: 11, replayed: true, omittedRows: 0, more: false });
+  await flush();
+  assert.deepEqual(openResults, [], 'the list is the old one until the replay ends');
+  // The one event the replay owes is of a kind a newer laptop sends and this build does not know.
+  client.handle({ t: 'app', body: { kind: 'event', event: 'acme.future', seq: 11, data: {} } });
+  assert.equal(store.get().conn.current, true);
+  assert.deepEqual(openResults, [[1, 'missing']]);
 });
 
 test('a link open waits through a paged snapshot, and opens when its row arrives on a later page', async () => {

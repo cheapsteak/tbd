@@ -253,20 +253,55 @@ test('a link open the list shows opens its session, marks its row, and answers o
   assert.deepEqual(s2.ui.linkAnswer, { requestID: 4, result: 'opened' });
 });
 
-test('a link to a row that lists no session stays on the screen, toasts, and answers opened', () => {
+test('a link to a row that lists no session waits for a later list, and when that still shows none it stays, toasts, and answers opened', () => {
   const s0 = subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')], { toast: { id: 4, text: 'older' } });
   const s1 = withPendingOpen(s0, link(WT, null, 2));
-  assert.equal(s1.ui.route, SESSIONS_ROUTE);
-  assert.equal(s1.ui.pendingOpen, null);
-  assert.deepEqual(s1.ui.toast, { id: 5, text: 'fix-login has no sessions to open' });
-  assert.deepEqual(s1.ui.linkAnswer, { requestID: 2, result: 'opened' });
+  // The row may be a worktree just made, whose first session is on its way.
+  assert.deepEqual(s1.ui.pendingOpen, { ...link(WT, null, 2), seenEmpty: true });
+  assert.equal(s1.ui.linkAnswer, null);
+  assert.deepEqual(s1.ui.toast, { id: 4, text: 'older' });
+  // A later list that still shows the row with no session settles it.
+  const s2 = applyEvent(s1, changed([row('W1', [OTHER], 'renamed')]));
+  assert.equal(s2.ui.route, SESSIONS_ROUTE);
+  assert.equal(s2.ui.pendingOpen, null);
+  assert.deepEqual(s2.ui.toast, { id: 5, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(s2.ui.linkAnswer, { requestID: 2, result: 'opened' });
   // A session that shows stays, and its menu with it.
   const route = { screen: 'session', ref: OTHER } as const;
-  const s2 = withPendingOpen(subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')], { route, menu: { name: 'model' } }), link(WT));
-  assert.equal(s2.ui.route, route);
-  assert.deepEqual(s2.ui.menu, { name: 'model' });
-  assert.equal(s2.ui.toast?.text, 'fix-login has no sessions to open');
+  const waiting = withPendingOpen(subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')], { route, menu: { name: 'model' } }), link(WT));
+  assert.equal(waiting.ui.toast, null);
+  const s3 = applyEvent(waiting, changed([row(WT, [], 'fix-login')]));
+  assert.equal(s3.ui.route, route);
+  assert.deepEqual(s3.ui.menu, { name: 'model' });
+  assert.equal(s3.ui.toast?.text, 'fix-login has no sessions to open');
   assert.equal(noSessionsText("fix-$&-$1"), "fix-$&-$1 has no sessions to open");
+});
+
+test('a link to a row whose first session has not come yet opens that session when it comes, with no toast', () => {
+  const s0 = subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  const s1 = withPendingOpen(s0, link(WT, null, 3));
+  const s2 = applyEvent(s1, changed([row(WT, [R], 'fix-login')]));
+  assert.deepEqual(s2.ui.route, { screen: 'session', ref: R });
+  assert.equal(s2.ui.lastRowID, WT);
+  assert.equal(s2.ui.pendingOpen, null);
+  assert.equal(s2.ui.toast, null);
+  assert.deepEqual(s2.ui.linkAnswer, { requestID: 3, result: 'opened' });
+});
+
+test('a row that first shows with no session in an event waits for the next list: marking the list current is not one', () => {
+  // A list kept across a drop, without WT: the link waits for the new connection's list.
+  const kept = subscribedWith([row('W1', [OTHER])]);
+  const stale = { ...kept, conn: { ...kept.conn, current: false } };
+  const s1 = withPendingOpen(stale, link(WT, null, 4));
+  // The replay's last event brings WT's row, made while the phone was away, before its session.
+  const s2 = withCurrentList(applyEvent(s1, changed([row(WT, [], 'fix-login')], [], ['W1', WT])));
+  assert.equal(s2.conn.current, true);
+  assert.deepEqual(s2.ui.pendingOpen, { ...link(WT, null, 4), seenEmpty: true });
+  assert.equal(s2.ui.linkAnswer, null);
+  assert.equal(s2.ui.toast, null);
+  const s3 = applyEvent(s2, changed([row(WT, [R], 'fix-login')]));
+  assert.deepEqual(s3.ui.route, { screen: 'session', ref: R });
+  assert.deepEqual(s3.ui.linkAnswer, { requestID: 4, result: 'opened' });
 });
 
 test('a link open waits for the first subscribe: the empty list the app starts with settles nothing', () => {
