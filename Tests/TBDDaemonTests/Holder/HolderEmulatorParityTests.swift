@@ -34,7 +34,9 @@ import Testing
 /// states (`ProjectionParityTests`); the rest are derived from what each snapshot writer carries
 /// and from what each engine answers, and CI confirms them.
 ///
-/// Every body runs on a thread the tests own, one at a time: see `EmulatorParity.onOwnThread`.
+/// The workload cuts run in `HolderEmulatorParityWorkloadTests`, below, a suite of their own so
+/// that they run beside this one instead of after it. Every body runs on a thread the tests own,
+/// one at a time in each suite: see `EmulatorParity.onOwnThread`.
 @Suite(.serialized, .fastPassBounded)
 struct HolderEmulatorParityTests {
     /// Fields a stream may differ in, and why.
@@ -185,31 +187,6 @@ struct HolderEmulatorParityTests {
             let pair = try EmulatorParity.Pair(cols: state.cols, rows: state.rows)
             pair.feed(state.bytes[...])
             Self.expectOutcome(name, plan: nil, differences: try pair.differences(stream: state.bytes[...]))
-        }
-    }
-
-    /// A workload is fed once and read at each of its cuts, which leaves both emulators exactly
-    /// as a fresh one fed the cut's bytes would be: the reads change nothing, and SwiftTerm's
-    /// snapshot changes its terminal only on an alternate screen, which no workload enters.
-    @Test(arguments: HolderEmulatorParityTests.workloads)
-    func workloadMatchesAtEveryCut(_ workload: String) async throws {
-        try await EmulatorParity.onOwnThread {
-            guard let offsets = HandoverCorpus.checkpoints.first(where: { $0.workload == workload })?.offsets else {
-                throw EmulatorParity.Failure(description: "the corpus has no workload named \(workload)")
-            }
-            let bytes = HandoverCorpus.workloadBytes(workload)
-            let pair = try EmulatorParity.Pair(cols: HandoverCorpus.workloadCols, rows: HandoverCorpus.workloadRows)
-            var fed = 0
-            for offset in offsets {
-                pair.feed(bytes[fed..<offset])
-                fed = offset
-                let name = "\(workload)@\(offset)"
-                if try pair.swiftTerm.screen(maxLines: 0, source: .daemon).modes.alternateScreen {
-                    Issue.record(EmulatorParity.Failure(
-                        description: "\(name) is on the alternate screen, where reading SwiftTerm's snapshot changes its terminal; feed each cut to fresh emulators instead"))
-                }
-                Self.expectOutcome(name, plan: nil, differences: try pair.differences(stream: bytes[..<offset]))
-            }
         }
     }
 
@@ -437,7 +414,7 @@ struct HolderEmulatorParityTests {
 
     // MARK: - The outcome
 
-    private static func expectOutcome(_ name: String, plan: EmulatorParity.FeedPlan?, differences: [String: String]) {
+    fileprivate static func expectOutcome(_ name: String, plan: EmulatorParity.FeedPlan?, differences: [String: String]) {
         let label = plan.map { "\(name), fed \($0.testDescription)" } ?? name
         let planKeys: [String] = plan.map { [$0.missKey(for: name)] } ?? []
         let keys: [String] = [name] + planKeys
@@ -473,5 +450,38 @@ struct HolderEmulatorParityTests {
                 "it is listed as differing but the emulators now match in \(matching.sorted()): remove them from its entry (\(reasons.joined(separator: "; ")))")
         }
         return parts.isEmpty ? [] : ["\(label): " + parts.joined(separator: "; and ")]
+    }
+}
+
+/// The workload cuts of `HolderEmulatorParityTests`, compared the same three ways and held to its
+/// `misses`. The workloads are the longest streams, so they are a suite of their own and run
+/// beside the scenarios and recordings instead of after them.
+///
+/// Every body runs on a thread the tests own, one at a time: see `EmulatorParity.onOwnThread`.
+@Suite(.serialized, .fastPassBounded)
+struct HolderEmulatorParityWorkloadTests {
+    /// A workload is fed once and read at each of its cuts, which leaves both emulators exactly
+    /// as a fresh one fed the cut's bytes would be: the reads change nothing, and SwiftTerm's
+    /// snapshot changes its terminal only on an alternate screen, which no workload enters.
+    @Test(arguments: HolderEmulatorParityTests.workloads)
+    func workloadMatchesAtEveryCut(_ workload: String) async throws {
+        try await EmulatorParity.onOwnThread {
+            guard let offsets = HandoverCorpus.checkpoints.first(where: { $0.workload == workload })?.offsets else {
+                throw EmulatorParity.Failure(description: "the corpus has no workload named \(workload)")
+            }
+            let bytes = HandoverCorpus.workloadBytes(workload)
+            let pair = try EmulatorParity.Pair(cols: HandoverCorpus.workloadCols, rows: HandoverCorpus.workloadRows)
+            var fed = 0
+            for offset in offsets {
+                pair.feed(bytes[fed..<offset])
+                fed = offset
+                let name = "\(workload)@\(offset)"
+                if try pair.swiftTerm.screen(maxLines: 0, source: .daemon).modes.alternateScreen {
+                    Issue.record(EmulatorParity.Failure(
+                        description: "\(name) is on the alternate screen, where reading SwiftTerm's snapshot changes its terminal; feed each cut to fresh emulators instead"))
+                }
+                HolderEmulatorParityTests.expectOutcome(name, plan: nil, differences: try pair.differences(stream: bytes[..<offset]))
+            }
+        }
     }
 }
