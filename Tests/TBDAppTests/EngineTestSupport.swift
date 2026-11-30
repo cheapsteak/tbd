@@ -12,7 +12,7 @@ import TestSupport
 enum EngineTestSupport {
     /// Why a test that needs libghostty did not run.
     nonisolated static let noMetalDevice: Comment =
-        "no Metal device on this runner, so libghostty cannot draw and the factory builds SwiftTerm instead"
+        "no Metal device on this runner, so libghostty cannot draw"
 
     /// Whether this machine can build a libghostty engine at all.
     nonisolated static var canBuildGhostty: Bool {
@@ -103,8 +103,9 @@ struct EngineWaitTimedOut: Error, CustomStringConvertible {
     }
 }
 
-/// One engine from the factory, the way the coordinators build theirs, with a
-/// recorder as its delegate and isolated defaults behind its appearance.
+/// One engine, from the factory as the coordinators build theirs unless the
+/// caller passes its own, with a recorder as its delegate and isolated defaults
+/// behind its appearance.
 @MainActor
 final class EngineUnderTest {
     let suite: TestDefaultsSuite
@@ -112,17 +113,26 @@ final class EngineUnderTest {
     let engine: any TerminalEngine
     let recorder: EngineEventRecorder
 
-    init(kind: TerminalEngineKind, label: String) {
+    /// An engine of `kind`, built through the factory.
+    convenience init(kind: TerminalEngineKind, label: String) {
+        switch kind {
+        case .ghostty:
+            self.init(label: label) { appearance in
+                TerminalEngineFactory.make(
+                    font: appearance.font,
+                    appearance: appearance,
+                    configuration: TerminalEngineConfiguration())
+            }
+        }
+    }
+
+    /// An engine `make` builds from the fixture's appearance.
+    init(label: String, make: @MainActor (AppearanceSettings) -> any TerminalEngine) {
         // `UserDefaults.standard` on this unbundled executable is the
         // developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.\(label)")
         let appearance = AppearanceSettings(defaults: suite.defaults)
-        let engine = TerminalEngineFactory.make(
-            kind: kind,
-            font: appearance.font,
-            appearance: appearance,
-            configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false)
+        let engine = make(appearance)
         let recorder = EngineEventRecorder()
         engine.delegate = recorder
         self.suite = suite

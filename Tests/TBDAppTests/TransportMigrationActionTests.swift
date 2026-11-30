@@ -402,8 +402,7 @@ struct TransportMigrationRaceTests {
         return TerminalPanePresentation.identity(
             for: current, switching: state.switchingAccountTerminals[row.id],
             attachEpoch: state.terminalAttachEpochs[row.id] ?? 0,
-            attachRetry: state.terminalAttachRetries[row.id] ?? 0,
-            engineOverride: state.terminalEngineOverrides[row.id])
+            attachRetry: state.terminalAttachRetries[row.id] ?? 0)
     }
 
     @Test func theDeltasLandingAfterTheReplyCauseOneRebuildAndEndTheVeil() async throws {

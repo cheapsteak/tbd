@@ -669,7 +669,6 @@ struct TerminalTabCloseFailureTests {
             let worktreeID = Self.seed(
                 state, daemon, terminalIDs: [claude, build], tabs: [Self.tab(claude), Self.tab(build)])
             state.composerDraft(for: build).text = "half a sentence"
-            state.terminalEngineOverrides[build] = .ghostty
             daemon.hold([build])
             daemon.failures[build] = DaemonClientError.connectionFailed("connection refused")
             daemon.rowGoneBeforeFailure = [build]
@@ -690,34 +689,8 @@ struct TerminalTabCloseFailureTests {
             #expect(state.closingTerminals.isEmpty, "a list that lacks it is the word, even an unchanged one")
             #expect(state.closedTabsAwaitingDeletes[worktreeID] == nil)
             #expect(state.composerDrafts[.terminal(build)] == nil)
-            #expect(state.terminalEngineOverrides[build] == nil)
             let closed: [UUID] = [claude]
             #expect(Self.tabIDs(state, worktreeID) == closed)
-        }
-    }
-
-    @Test("a list landing while a refused delete is in flight leaves the terminal's engine choice for its return")
-    func refusedTerminalKeepsItsEngineChoiceThroughAMidDeleteList() async {
-        await Self.withState { state, daemon in
-            let (claude, build) = (UUID(), UUID())
-            let worktreeID = Self.seed(
-                state, daemon, terminalIDs: [claude, build], tabs: [Self.tab(claude), Self.tab(build)])
-            state.terminalEngineOverrides[build] = .ghostty
-            daemon.hold([build])
-            daemon.failures[build] = DaemonClientError.rpcError(Self.refusal, code: nil)
-
-            state.closeTab(worktreeID: worktreeID, index: 1)
-            await PanelTabsFixture.drainMainActor()
-            let answeredMidDelete = daemon.list(worktreeID: worktreeID).filter { $0.id != build }
-            state.adoptTerminalSnapshot(answeredMidDelete, worktreeID: worktreeID)
-            #expect(state.terminalEngineOverrides[build] == .ghostty, "the delete in flight still holds the terminal")
-
-            daemon.release(build)
-            await PanelTabsFixture.drainMainActor()
-            Self.poll(state, daemon, worktreeID)
-
-            #expect(Self.tabIDs(state, worktreeID).last == build)
-            #expect(state.terminalEngineOverrides[build] == .ghostty, "the kept terminal comes back on its engine")
         }
     }
 

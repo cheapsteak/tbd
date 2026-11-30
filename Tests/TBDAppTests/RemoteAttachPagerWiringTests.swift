@@ -35,9 +35,8 @@ import TBDShared
 /// diff and the identifier each item carries, and it takes `makeItem` as a
 /// parameter precisely so a test can supply an item with no hosting
 /// controller behind it. Building the production item instead would resolve
-/// `UserDefaults.standard` (through `AppearanceSettings` and
-/// `AppState.metalTerminalRendererEnabled()`) — on this unbundled executable
-/// that is the developer's real `TBDApp.plist` (root `CLAUDE.md`, "Tests must
+/// `UserDefaults.standard` (through `AppearanceSettings`) — on this unbundled
+/// executable that is the developer's real `TBDApp.plist` (root `CLAUDE.md`, "Tests must
 /// not touch ~/tbd") — and put a real provider `attach` spawn behind a tier-1
 /// test.
 ///

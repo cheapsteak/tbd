@@ -28,7 +28,7 @@ struct GhosttyThinStrokesTests {
         let fixture = EngineUnderTest(kind: .ghostty, label: "GhosttyThinStrokes.Toggle")
         defer { fixture.tearDown() }
         let engine = try #require(fixture.engine as? GhosttyEngine,
-                                  "the factory built \(fixture.engine.kind), not libghostty")
+                                  "the factory built \(type(of: fixture.engine)), not libghostty")
         let view = engine.terminalView
         try #require(fixture.appearance.thinStrokes, "the settings did not start with Thin strokes on")
         let startsThickened = view.renderContext.thicken

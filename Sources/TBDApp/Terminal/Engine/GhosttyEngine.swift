@@ -478,10 +478,6 @@ final class GhosttyEngine: TerminalEngine {
         terminalView.apply(GhosttyAppearance(settings: appearance))
     }
 
-    /// libghostty always draws with Metal.
-    @discardableResult
-    func applyRendererPreference(metalEnabled: Bool) -> Bool { true }
-
     func setProgramStatusReporting(enabled: Bool) {
         relay.gate.set(enabled)
     }

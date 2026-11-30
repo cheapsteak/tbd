@@ -35,12 +35,6 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
     /// caller silently inherits another's contract-specific variables.
     let environment: [String: String]
     let appearance: AppearanceSettings
-    /// Whether `useGhosttyTerminalEngine` is on, as the caller's `AppState`
-    /// reads it from the store it was built with, the one the Settings toggle
-    /// writes and every holder panel decides its engine from. Never read here
-    /// from `.standard`, which under `TBD_MOCK` or in a test is another store.
-    /// Used once, in `makeNSView`, so a running terminal keeps its engine.
-    let ghosttyTerminalEngineEnabled: Bool
     /// Called once when the local process ends, for any reason. For a
     /// provider `attach` this never implies the remote session died — only
     /// that this local viewer process stopped.
@@ -69,17 +63,9 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
     /// is always visible while it runs — claims unconditionally.
     var onClaimFocus: (() -> Void)?
 
-    /// The engine `makeNSView` asks the factory for: libghostty while
-    /// `useGhosttyTerminalEngine` is on, since a local PTY's mouse modes are
-    /// its program's own, as on a holder panel.
-    var requestedEngineKind: TerminalEngineKind {
-        TerminalEngineFactory.requestedKind(flagEnabled: ghosttyTerminalEngineEnabled, host: .localPTY)
-    }
-
     func makeNSView(context: Context) -> NSView {
         let coordinator = context.coordinator
         let engine = TerminalEngineFactory.make(
-            kind: requestedEngineKind,
             font: appearance.font,
             appearance: appearance,
             configuration: TerminalEngineConfiguration(
@@ -97,13 +83,7 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
                 // Option-drag selects locally instead of reaching the app, as
                 // Shift-drag already does — the iTerm2 convention, matching
                 // the holder panels in `TerminalPanelView`.
-                optionBypassesMouseReporting: true),
-            experimentEnabled: ghosttyTerminalEngineEnabled)
-        // The GPU draw path applies to every terminal surface, not just the
-        // tmux panes. Leaving this one out would silently mix renderers inside
-        // a single A/B — a user evaluating the flag would open a remote-attach
-        // terminal, find it still stutters, and blame the renderer.
-        engine.applyRendererPreference(metalEnabled: AppState.metalTerminalRendererEnabled())
+                optionBypassesMouseReporting: true))
         engine.delegate = coordinator
         coordinator.engine = engine
         coordinator.onExit = onExit

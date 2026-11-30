@@ -402,10 +402,10 @@ ENGINE_RECHECK_SETTLE_SECONDS = 3.0
 
 # The app's `.notice` build lines, as `TerminalEngineNotice.message`
 # (`Sources/TBDApp/Terminal/Engine/TerminalEngineFactory.swift`) words them,
-# and the arm each one puts its terminal on. The app follows a fallback line
-# with a SwiftTerm line for the same terminal; the fallback line is read as
-# well, so the rule holds even without that second line. The ids are UUIDs,
-# so a local PTY's lines ("... for a local PTY") match none.
+# and the arm each one puts its terminal on. A terminal whose libghostty
+# engine could not start logs only the fallback line, so that line puts it on
+# SwiftTerm. The ids are UUIDs, so a local PTY's lines ("... for a local PTY")
+# match none.
 ENGINE_LINE_PATTERNS = (
     (re.compile(r"^libghostty engine active for (?P<terminal>\S+)$"), "libghostty"),
     (re.compile(r"^SwiftTerm engine active for (?P<terminal>\S+)$"), "swiftterm"),
@@ -663,11 +663,11 @@ def app_launched_at(pid: int) -> datetime.datetime:
 # build.
 BUNDLED_DOMAIN = "com.github.cheapsteak.tbd"
 UNBUNDLED_DOMAIN = APP_PROCESS_NAME
-# `AppState.useGhosttyTerminalEngineKey`.
+# The defaults key the probe's engine check reads. The app itself reads no
+# such key: every terminal asks for libghostty.
 ENGINE_FLAG_KEY = "useGhosttyTerminalEngine"
-# `AppState.ghosttyTerminalEngineDefault`: what the app reads when the key is
-# unset or holds a value it does not take as a Bool. The probe's tests pin it
-# to the Swift constant.
+# What the probe takes an unset key, or a value that is no Bool, to mean: on,
+# which matches an app that always asks for libghostty.
 ENGINE_FLAG_DEFAULT = True
 
 
@@ -682,9 +682,9 @@ class EngineFlag:
 
     @property
     def stored(self) -> bool | None:
-        """The key as the app reads it, `object(forKey:) as? Bool`, or None
-        where the app gets no Bool and so follows `ENGINE_FLAG_DEFAULT`
-        (`AppState.ghosttyTerminalEngineEnabled(stored:shippedDefault:)`).
+        """The key read as Swift's `object(forKey:) as? Bool` would read it,
+        or None where that gives no Bool and the probe follows
+        `ENGINE_FLAG_DEFAULT`.
 
         A boolean is its own value. Swift bridges an `NSNumber` to `Bool` only
         when it is exactly 1 or 0, so an integer or a float is a Bool at 1 or
