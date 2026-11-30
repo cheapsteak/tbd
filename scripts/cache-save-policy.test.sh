@@ -2,7 +2,7 @@
 # Tests the SwiftPM cache-save policy in .github/workflows/test.yml —
 # run: bash scripts/cache-save-policy.test.sh
 #
-# WHY THIS EXISTS. The `test` job saves its ~1.5 GB SwiftPM cache entry only
+# WHY THIS EXISTS. The `test` job saves its ~1.7 GB SwiftPM cache entry only
 # when the run is a push to main, or a pull request that touched a first-party
 # library, the package manifest or `scripts/swift-safe`. Half of that decision
 # is a shell step (`Decide whether this run may save the SwiftPM cache`) and
@@ -20,6 +20,15 @@
 # entry compiled with other ones would be restored and, on an exact hit, never
 # replaced; without a compared directory a change to a file in it would move the
 # wipe's marker under an unchanged key, and every run would wipe again.
+#
+# AND WHICH FILES THE ENTRY HOLDS. `actions/cache` hashes a step's `path:` list
+# into the version of every entry it saves and restores only entries of its own
+# version, so the restore and save in test.yml and the read-only restores in
+# nightly.yml and flake-fixer.yml must spell one list: a step that drifts
+# restores nothing on every run, and nothing goes red. The list is also pinned
+# to `.build` alone: SwiftPM's shared cache beside it stores the dependency
+# clones a second time, about 0.55 GB of every entry, and added to all four
+# steps at once it would leave them agreeing, so only the pin sees it.
 #
 # NOTHING HERE TOUCHES A REAL REPO, REMOTE OR CACHE, with one deliberate
 # exception noted below. Each case builds a throwaway git repo in a temp dir,
@@ -736,6 +745,104 @@ test_the_cache_key_hashes_every_compared_directory_and_compile_input() {
     "$(bash "$d/script.sh" --list-modules)" "TBDAppIcon Sources/TBDAppIcon"
   assert_eq "mutation: a table row the key does not hash is caught" "lacks 'Sources/TBDAppIcon/**'" \
     "$(key_coverage_gaps "$WORKFLOW" "$d/script.sh")"
+}
+
+NIGHTLY_WORKFLOW="$HERE/../.github/workflows/nightly.yml"
+FLAKE_FIXER_WORKFLOW="$HERE/../.github/workflows/flake-fixer.yml"
+READ_ONLY_RESTORE_STEP_NAME='Restore SwiftPM build cache (read-only)'
+# The one `path:` list every step on this cache spells.
+CACHE_PATH_LIST='.build'
+
+# The `path:` list of the step named $2 in the workflow file $1, one entry per
+# line, trimmed, in the order written: what `actions/cache` hashes into an
+# entry's version. Reads a block (`path: |`) or a single-line value.
+cache_path_list() {
+  awk -v name="      - name: $2" '
+    $0 == name { found = 1; next }
+    !found { next }
+    /^      - / { exit }
+    inpath && /^            [^ ]/ { sub(/^ +/, ""); sub(/ +$/, ""); print; next }
+    inpath { exit }
+    $0 == "          path: |" { inpath = 1; next }
+    /^          path: / { sub(/^          path: /, ""); sub(/ +$/, ""); print; exit }
+  ' "$1"
+}
+
+# `one list` when the four steps that restore or save the `test` job's entries
+# spell the same `path:` list, otherwise the first that is missing or differs
+# from the `test` job's restore. Reads the real workflows, or the copies given
+# as $1 (test.yml), $2 (nightly.yml) and $3 (flake-fixer.yml).
+path_list_verdict() {
+  local test_wf="${1:-$WORKFLOW}" nightly_wf="${2:-$NIGHTLY_WORKFLOW}" fixer_wf="${3:-$FLAKE_FIXER_WORKFLOW}"
+  local reference list site file step label
+  reference="$(cache_path_list "$test_wf" "$RESTORE_STEP_NAME")"
+  if [[ -z "$reference" ]]; then echo "missing the test.yml restore"; return; fi
+  for site in "$test_wf|$SAVE_STEP_NAME|the test.yml save" \
+              "$nightly_wf|$READ_ONLY_RESTORE_STEP_NAME|the nightly.yml restore" \
+              "$fixer_wf|$READ_ONLY_RESTORE_STEP_NAME|the flake-fixer.yml restore"; do
+    IFS='|' read -r file step label <<<"$site"
+    list="$(cache_path_list "$file" "$step")"
+    if [[ -z "$list" ]]; then echo "missing $label"; return; fi
+    if [[ "$list" != "$reference" ]]; then echo "$label differs"; return; fi
+  done
+  echo "one list"
+}
+
+# The workflow file $1 with the entry $3 put at the head of the `path:` block of
+# the step named $2.
+add_cache_path() {
+  awk -v name="      - name: $2" -v extra="            $3" '
+    $0 == name { found = 1 }
+    found && /^      - / && $0 != name { found = 0 }
+    { print }
+    found && $0 == "          path: |" { print extra; found = 0 }
+  ' "$1"
+}
+
+# WHICH FILES the entry holds. An entry saved under one `path:` list is
+# invisible to a restore that spells another, so a drift in any of the four
+# steps costs every run that step serves its cache, silently. The nightly and
+# the flake fixer read this job's entries for their dependency checkouts. And
+# the list is `.build` alone: the shared cache added to all four steps would
+# keep them agreeing while it stored the dependency clones twice, which only
+# the pin sees.
+test_every_step_on_this_cache_spells_one_path_list() {
+  local d shared
+  # shellcheck disable=SC2088 # the literal text a workflow spells, never expanded here
+  shared='~/Library/Caches/org.swift.swiftpm'
+  assert_eq "the four steps on this cache spell one path list" "one list" "$(path_list_verdict)"
+  assert_eq "and that list is $CACHE_PATH_LIST alone" "$CACHE_PATH_LIST" \
+    "$(cache_path_list "$WORKFLOW" "$RESTORE_STEP_NAME")"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  # MUTATION: each of the four steps given the shared cache as well, in turn.
+  add_cache_path "$WORKFLOW" "$RESTORE_STEP_NAME" "$shared" > "$d/restore.yml"
+  assert_contains "mutation: the mutated restore really lists it" \
+    "$(cache_path_list "$d/restore.yml" "$RESTORE_STEP_NAME")" "$shared"
+  assert_eq "mutation: a restore with another list is caught" "the test.yml save differs" \
+    "$(path_list_verdict "$d/restore.yml")"
+  add_cache_path "$WORKFLOW" "$SAVE_STEP_NAME" "$shared" > "$d/save.yml"
+  assert_eq "mutation: a save with another list is caught" "the test.yml save differs" \
+    "$(path_list_verdict "$d/save.yml")"
+  add_cache_path "$NIGHTLY_WORKFLOW" "$READ_ONLY_RESTORE_STEP_NAME" "$shared" > "$d/nightly.yml"
+  assert_eq "mutation: a nightly restore with another list is caught" "the nightly.yml restore differs" \
+    "$(path_list_verdict "$WORKFLOW" "$d/nightly.yml")"
+  add_cache_path "$FLAKE_FIXER_WORKFLOW" "$READ_ONLY_RESTORE_STEP_NAME" "$shared" > "$d/flake-fixer.yml"
+  assert_eq "mutation: a flake-fixer restore with another list is caught" "the flake-fixer.yml restore differs" \
+    "$(path_list_verdict "$WORKFLOW" "$NIGHTLY_WORKFLOW" "$d/flake-fixer.yml")"
+  # MUTATION: a step renamed out from under the check, which must not read as
+  # agreement.
+  replace_text "$NIGHTLY_WORKFLOW" "- name: $READ_ONLY_RESTORE_STEP_NAME" "- name: Restore the build cache" \
+    > "$d/renamed.yml"
+  assert_eq "mutation: a restore the check cannot find is caught" "missing the nightly.yml restore" \
+    "$(path_list_verdict "$WORKFLOW" "$d/renamed.yml")"
+  # MUTATION: the shared cache added to all four, which they agree on and only
+  # the pin catches.
+  add_cache_path "$d/restore.yml" "$SAVE_STEP_NAME" "$shared" > "$d/all.yml"
+  assert_eq "mutation: the shared cache in all four steps still agrees" "one list" \
+    "$(path_list_verdict "$d/all.yml" "$d/nightly.yml" "$d/flake-fixer.yml")"
+  assert_ne "mutation: the shared cache in all four steps is caught by the pin" "$CACHE_PATH_LIST" \
+    "$(cache_path_list "$d/all.yml" "$RESTORE_STEP_NAME")"
 }
 
 # --- run ---------------------------------------------------------------------

@@ -390,13 +390,20 @@ jobs:
       # because the session's own `scripts/test.sh` runs do, and every compile
       # command names those flags, so the build below compiles the whole
       # package however recent the restored entry is.
+      #
+      # The `path:` list is test.yml's, spelled the same: `actions/cache` hashes
+      # it into each entry's version, so a step with any other list restores
+      # nothing. `scripts/cache-save-policy.test.sh` fails when they differ, and
+      # test.yml's restore step says why the entry holds `.build` alone. With
+      # no copy of SwiftPM's shared cache in it, the verification tree, which
+      # has no `.build` of its own, fetches its dependencies from GitHub
+      # (about 600 MB) in its cold build below.
       - name: Restore SwiftPM build cache (read-only)
         if: steps.pick.outputs.attempted == 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
             .build
-            ~/Library/Caches/org.swift.swiftpm
           key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-
