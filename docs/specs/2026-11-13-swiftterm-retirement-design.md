@@ -253,7 +253,8 @@ for information. It is not a gate.
 - **Storage** – a new `.sql` migration adds `ghostty_daemon_emulator_enabled INTEGER` with
   no SQL default. The GRDB record and the Codable model gain the field, and
   `ConfigRecord.toModel()` resolves it as `?? Config.ghosttyDaemonEmulatorDefault`, which
-  ships `false` for the soak and becomes `true` at the flip. All of this is one commit.
+  ships `false` for the soak; the flip under "Gates and the flip" makes it `true`. The
+  migration, the record and the model land in one commit.
 - **Toggle** – Settings ▸ Terminal ▸ Experimental gains a toggle beside the engine toggle.
 - **When it applies** – new sessions take the new setting at once. Every session takes it at
   the next daemon start, because re-adoption builds every reader fresh.
