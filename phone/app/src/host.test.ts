@@ -1,8 +1,8 @@
 // Tests host.ts, the bundle's contract with the loader: what the runner hands the bundle
 // (`phone/loader/runner.js`), what AppFrame posts to the app and accepts from it
 // (`phone/loader/frame.js`), the history requests and route messages the loader's history
-// module trades with the app (`phone/loader/history.js`), and that nothing else crosses the port
-// either way.
+// module trades with the app (`phone/loader/history.js`), a link open and its answer, and that
+// nothing else crosses the port either way.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ const ENV: HostEnv = {
   colorScheme: 'light',
 };
 
-const NOOP: HostHandlers = { onApp() {}, onChannel() {}, onEnv() {}, onSendFailed() {}, onRoute() {} };
+const NOOP: HostHandlers = { onApp() {}, onChannel() {}, onEnv() {}, onSendFailed() {}, onRoute() {}, onOpen() {} };
 
 interface FakePort {
   started: boolean;
@@ -63,6 +63,7 @@ function recorder(): { calls: Array<[string, unknown]>; handlers: HostHandlers }
       onEnv(env) { calls.push(['env', env]); },
       onSendFailed(reason) { calls.push(['sendFailed', reason]); },
       onRoute(state, move) { calls.push(['route', [state, move]]); },
+      onOpen(id, worktree, terminal) { calls.push(['open', [id, worktree, terminal]]); },
     },
   };
 }
@@ -71,7 +72,7 @@ class Point { x = 1; }
 
 // --- decodeLoaderMessage -----------------------------------------------------------------------
 
-test('decodes the five loader messages', () => {
+test('decodes the six loader messages', () => {
   assert.deepEqual(decodeLoaderMessage({ t: 'app', body: { kind: 'event' } }), { t: 'app', body: { kind: 'event' } });
   assert.deepEqual(decodeLoaderMessage({ t: 'channel', state: 'up' }), { t: 'channel', up: true });
   assert.deepEqual(decodeLoaderMessage({ t: 'channel', state: 'down' }), { t: 'channel', up: false });
@@ -80,6 +81,35 @@ test('decodes the five loader messages', () => {
   assert.deepEqual(decodeLoaderMessage({ t: 'sendFailed', reason: 'offline' }), { t: 'sendFailed', reason: 'offline' });
   assert.deepEqual(decodeLoaderMessage({ t: 'route', state: null, move: 0 }), { t: 'route', state: null, move: 0 });
   assert.deepEqual(decodeLoaderMessage({ t: 'route', state: '{"screen":"session"}', move: 3 }), { t: 'route', state: '{"screen":"session"}', move: 3 });
+  assert.deepEqual(decodeLoaderMessage({ t: 'open', id: 1, worktree: 'W', terminal: null }), { t: 'open', id: 1, worktree: 'W', terminal: null });
+  assert.deepEqual(decodeLoaderMessage({ t: 'open', id: 2, worktree: 'W', terminal: 'T' }), { t: 'open', id: 2, worktree: 'W', terminal: 'T' });
+});
+
+const WORKTREE = '8A1E503C-B1A3-59EE-9AFE-5DE564EE906B';
+
+test('an open message carries an id that is a non-negative safe integer, and IDs by the link rule', () => {
+  const longest = 'x'.repeat(128);
+  assert.deepEqual(decodeLoaderMessage({ t: 'open', id: 0, worktree: WORKTREE, terminal: longest }),
+    { t: 'open', id: 0, worktree: WORKTREE, terminal: longest });
+  assert.deepEqual(decodeLoaderMessage({ t: 'open', id: Number.MAX_SAFE_INTEGER, worktree: 'a_B-9', terminal: WORKTREE.toLowerCase() }),
+    { t: 'open', id: Number.MAX_SAFE_INTEGER, worktree: 'a_B-9', terminal: WORKTREE.toLowerCase() });
+  for (const id of [-1, 1.5, '1', null, undefined, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, 1n]) {
+    assert.equal(decodeLoaderMessage({ t: 'open', id, worktree: WORKTREE, terminal: null }), null, `id = ${String(id)}`);
+  }
+  const badIDs = ['', `${longest}x`, 'a b', 'a%20b', 'a<b', 'a/b', 'a:b', 'a.b', '\u00E9', '\u212A', 'a\n', 3, true, {}, []];
+  for (const worktree of [...badIDs, null, undefined]) {
+    assert.equal(decodeLoaderMessage({ t: 'open', id: 1, worktree, terminal: null }), null, `worktree = ${String(worktree)}`);
+  }
+  for (const terminal of [...badIDs, undefined]) {
+    assert.equal(decodeLoaderMessage({ t: 'open', id: 1, worktree: WORKTREE, terminal }), null, `terminal = ${String(terminal)}`);
+  }
+  // Every field must be there: a missing terminal is not a null one.
+  assert.equal(decodeLoaderMessage({ t: 'open', worktree: WORKTREE, terminal: null }), null, 'no id');
+  assert.equal(decodeLoaderMessage({ t: 'open', id: 1, terminal: null }), null, 'no worktree');
+  assert.equal(decodeLoaderMessage({ t: 'open', id: 1, worktree: WORKTREE }), null, 'no terminal');
+  // Rebuilt with only its known fields.
+  assert.deepEqual(decodeLoaderMessage({ t: 'open', id: 3, worktree: 'W', terminal: null, state: 'x', move: 1, extra: 1 }),
+    { t: 'open', id: 3, worktree: 'W', terminal: null });
 });
 
 test('a route message carries a state within the cap, or null, and a move that is a non-negative safe integer', () => {
@@ -214,6 +244,9 @@ test('each decoded message reaches its handler, and nothing else does', () => {
   port.emit({ t: 'route', state: null, move: -1 });
   port.emit({ t: 'route', state: 'a', move: 2, extra: 1 });
   port.emit({ t: 'history', op: 'push', state: null, move: 0 });
+  port.emit({ t: 'open', id: 4, worktree: 'a b', terminal: null });
+  port.emit({ t: 'open', id: 5, worktree: 'W', terminal: 'T', extra: 1 });
+  port.emit({ t: 'openResult', id: 5, result: 'opened' });
   assert.deepEqual(calls, [
     ['app', { kind: 'event' }],
     ['channel', true],
@@ -221,6 +254,7 @@ test('each decoded message reaches its handler, and nothing else does', () => {
     ['sendFailed', 'tooLarge'],
     ['channel', false],
     ['route', ['a', 2]],
+    ['open', [5, 'W', 'T']],
   ]);
   assert.deepEqual(port.posted, [], 'the link never answers the loader by itself');
 });
@@ -254,6 +288,27 @@ test("what postHistory posts is a history request the loader's history module ac
   ];
   for (const request of requests) link.postHistory(request);
   assert.deepEqual(port.posted.map(historyRequest), requests);
+});
+
+test('sendOpenResult posts the answer with t: openResult, and nothing else', () => {
+  const port = fakePort(); const link = new HostLink(asPort(port), NOOP);
+  link.sendOpenResult(1, 'opened');
+  link.sendOpenResult(2, 'missing');
+  link.sendOpenResult(Number.MAX_SAFE_INTEGER, 'cancelled');
+  assert.deepEqual(port.posted, [
+    { t: 'openResult', id: 1, result: 'opened' },
+    { t: 'openResult', id: 2, result: 'missing' },
+    { t: 'openResult', id: Number.MAX_SAFE_INTEGER, result: 'cancelled' },
+  ]);
+});
+
+test("what sendOpenResult posts is what the loader's appPortMessage accepts, unchanged", () => {
+  const port = fakePort(); const link = new HostLink(asPort(port), NOOP);
+  link.sendOpenResult(0, 'opened');
+  link.sendOpenResult(7, 'missing');
+  link.sendOpenResult(Number.MAX_SAFE_INTEGER, 'cancelled');
+  assert.equal(port.posted.length, 3);
+  for (const message of port.posted) assert.deepEqual(appPortMessage(message), message);
 });
 
 // Node starts a port as soon as a `message` listener is added, so this test passes even if
