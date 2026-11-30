@@ -22,8 +22,21 @@ on:
         type: choice
         options: [full]
 
+# One group per ref and per kind of run, in which a newer run cancels the older
+# one: a push to a pull request's branch cancels that PR's previous run, and a
+# push to main cancels main's. A `workflow_dispatch` run gets a group of its
+# own, prefixed `dispatch-`, so a dispatch on a branch cancels only an older
+# dispatch on the same ref, and neither cancels nor is cancelled by that
+# branch's pull request run. In one shared group the two cancel each other:
+# measured over 14 days, that threw away 133 macOS-minutes of runs, one of them
+# PR #1550's, 36 minutes in with the build and four of its five passes done.
+# The prefix goes before `test-`, so no branch name can make a pull request's
+# group equal a dispatch's. The remote verification valve
+# (docs/specs/2026-08-16-remote-verification-valve-design.md) dispatches
+# against `preflight/<branch>` refs, which no pull request or push run shares,
+# and a second valve dispatch on the same ref still cancels the first.
 concurrency:
-  group: test-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'dispatch-' || '' }}test-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 # Every job below carries a job-level `timeout-minutes`. GitHub's default is 360
