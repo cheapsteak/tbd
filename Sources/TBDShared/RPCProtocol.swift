@@ -4531,11 +4531,10 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
         remoteTranscriptLiveSyncEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .remoteTranscriptLiveSyncEnabled)
             ?? Config.remoteTranscriptLiveSyncEnabledDefault
-        // A daemon that does not send it has no libghostty emulator, so fall
-        // through to the shipped default.
+        // A daemon that does not send it has no libghostty emulator and runs
+        // SwiftTerm, so a missing key reads as off, not as the shipped default.
         ghosttyDaemonEmulatorEnabled = try c.decodeIfPresent(
-            Bool.self, forKey: .ghosttyDaemonEmulatorEnabled)
-            ?? Config.ghosttyDaemonEmulatorDefault
+            Bool.self, forKey: .ghosttyDaemonEmulatorEnabled) ?? false
     }
 }
 

@@ -238,9 +238,10 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 // The daemon is the default reader for a holder-backed session:
-                // it drains that session's pty master into a headless SwiftTerm
-                // `Terminal` so an unattended job never wedges behind a full tty
-                // queue (Sources/TBDDaemon/Holder/HolderReader.swift).
+                // it drains that session's pty master into an emulator (libghostty-vt
+                // by default, a headless SwiftTerm `Terminal` when the
+                // `ghostty_daemon_emulator_enabled` toggle is off) so an unattended
+                // job never wedges behind a full tty queue (Sources/TBDDaemon/Holder/HolderReader.swift).
                 //
                 // This pulls an AppKit-importing target into the daemon binary.
                 // SwiftTerm ships one target with no core/views split, so there
