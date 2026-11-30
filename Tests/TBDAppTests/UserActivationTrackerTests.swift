@@ -24,7 +24,7 @@ struct UserActivationTrackerTests {
     func activeAfterInput() async {
         let clock = EventDrivenTestClock()
         let tracker = UserActivationTracker(clock: clock)
-        tracker.recordInput()
+        tracker.recordKeyDown()
         #expect(tracker.isActive)
         await clock.advance(by: .milliseconds(999))
         #expect(tracker.isActive)
@@ -34,7 +34,7 @@ struct UserActivationTrackerTests {
     func inactiveAfterOneSecond() async {
         let clock = EventDrivenTestClock()
         let tracker = UserActivationTracker(clock: clock)
-        tracker.recordInput()
+        tracker.recordKeyDown()
         await clock.advance(by: .seconds(1))
         #expect(!tracker.isActive)
         await clock.advance(by: .seconds(60))
@@ -45,35 +45,80 @@ struct UserActivationTrackerTests {
     func laterInputRenews() async {
         let clock = EventDrivenTestClock()
         let tracker = UserActivationTracker(clock: clock)
-        tracker.recordInput()
+        tracker.recordKeyDown()
         await clock.advance(by: .milliseconds(800))
-        tracker.recordInput()
+        tracker.recordKeyDown()
         await clock.advance(by: .milliseconds(800))
         #expect(tracker.isActive)
         await clock.advance(by: .milliseconds(200))
         #expect(!tracker.isActive)
     }
 
-    @Test("an exit uses the activation up, inside the second")
-    func consumeUsesActivationUp() {
-        // One click allows one exit: a script on a timer must not turn it
-        // into a browser tab every few milliseconds.
+    // MARK: - One exit per click or key press
+
+    @Test("a key down grants one exit, which the exit uses up inside the second")
+    func keyDownGrantsOneExit() {
+        // A script on a timer must not turn one key press into a browser tab
+        // every few milliseconds.
         let tracker = UserActivationTracker(clock: EventDrivenTestClock())
-        tracker.recordInput()
+        tracker.recordKeyDown()
         #expect(tracker.isActive)
         tracker.consume()
         #expect(!tracker.isActive)
     }
 
-    @Test("a new input event after an exit activates again")
-    func inputAfterConsumeActivates() async {
+    @Test("a new key down after an exit activates again")
+    func keyDownAfterConsumeActivates() async {
         let clock = EventDrivenTestClock()
         let tracker = UserActivationTracker(clock: clock)
-        tracker.recordInput()
+        tracker.recordKeyDown()
         tracker.consume()
         await clock.advance(by: .milliseconds(100))
         #expect(!tracker.isActive)
-        tracker.recordInput()
+        tracker.recordKeyDown()
+        #expect(tracker.isActive)
+    }
+
+    @Test("a mouse up does not renew a press whose activation an exit used")
+    func mouseUpAfterUsedUpPressStaysInactive() {
+        // A page that navigates on `mousedown` uses the click's one exit; the
+        // release must not hand a timer a second.
+        let tracker = UserActivationTracker(clock: EventDrivenTestClock())
+        tracker.recordMouseDown()
+        #expect(tracker.isActive)
+        tracker.consume()
+        tracker.recordMouseUp()
+        #expect(!tracker.isActive)
+    }
+
+    @Test("a click with no exit is active after its mouse up, even when held past the second")
+    func clickWithoutExitIsActive() async {
+        let clock = EventDrivenTestClock()
+        let tracker = UserActivationTracker(clock: clock)
+        tracker.recordMouseDown()
+        tracker.recordMouseUp()
+        #expect(tracker.isActive)
+
+        // The click fires on release, so a long press still gets its exit.
+        tracker.recordMouseDown()
+        await clock.advance(by: .seconds(2))
+        #expect(!tracker.isActive)
+        tracker.recordMouseUp()
+        #expect(tracker.isActive)
+    }
+
+    @Test("a fresh mouse down after a used-up click activates again")
+    func freshMouseDownActivatesAgain() {
+        let tracker = UserActivationTracker(clock: EventDrivenTestClock())
+        tracker.recordMouseDown()
+        tracker.consume()
+        tracker.recordMouseUp()
+        #expect(!tracker.isActive)
+
+        tracker.recordMouseDown()
+        #expect(tracker.isActive)
+        // This press's activation is unused, so its release keeps it.
+        tracker.recordMouseUp()
         #expect(tracker.isActive)
     }
 }
