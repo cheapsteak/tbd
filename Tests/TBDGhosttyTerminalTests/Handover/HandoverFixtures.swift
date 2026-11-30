@@ -102,11 +102,13 @@ enum HandoverFixtures {
     /// At each cut that emulator holds what a fresh one fed the cut's bytes in one feed holds.
     /// SwiftTerm's parser carries its state from one feed to the next, so the bytes parse as one
     /// feed of them would. The writer leaves the terminal as it found it wherever
-    /// `writerLeavesTerminalAsItWas`, and the mode queries it feeds fall between two cuts' bytes
-    /// only where no grapheme cluster spans them: no cut but a workload's last, after which nothing
-    /// is fed, splits one. Where the writer would change the terminal, the cut's preamble comes
-    /// from an emulator of its own, as any other state's does, and the one that reads on is not
-    /// written from; no workload enters an alternate screen, and every cut falls between sequences.
+    /// `writerLeavesTerminalAsItWas`: it reads the cells and asks for each mode with DECRQM, which
+    /// moves no cursor and writes no cell. A cut inside a grapheme cluster, with those queries
+    /// between its parts, joins the cluster as one feed does, because SwiftTerm joins a codepoint
+    /// to the glyph in the cell before the cursor, not to anything its parser kept from the
+    /// codepoint before. Where the writer would change the terminal, the cut's preamble comes from
+    /// an emulator of its own, as any other state's does, and the one that reads on is not written
+    /// from; no workload enters an alternate screen, and every cut falls between sequences.
     private static func workloadPreambles(_ workload: String) -> [String: [UInt8]] {
         guard let workloadCuts = Self.cuts(of: workload) else { return [:] }
         let bytes = HandoverCorpus.workloadBytes(workload)
