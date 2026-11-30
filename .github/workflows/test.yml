@@ -698,8 +698,8 @@ jobs:
           fi
           # The first-party libraries whose interface changes cascade into every
           # downstream module, plus the package manifests. This list is the same
-          # set of paths `WIPE_PATHS` in `scripts/ci/first-party-wipe-needed.sh`
-          # compares, and the two MUST stay identical — both answer "did a
+          # set of paths `scripts/ci/first-party-wipe-needed.sh --list-paths`
+          # prints, and the two MUST stay identical — both answer "did a
           # first-party library move?" and a run that answers them differently
           # is answering one of them wrongly. `scripts/cache-save-policy.test.sh`
           # reddens if they drift, and the wipe script carries the matching note.
@@ -711,21 +711,11 @@ jobs:
           # would be silent: a pathspec absent from both sides of a `git diff`
           # exits 0, so every PR touching the library would score as not touching
           # it and never save the cache this decision exists to grant it.
-          # `Sources/TBDKernel` is the library TBDShared depends on, so a symbol
-          # added to it is the change #7715 breaks on, and a change confined to
-          # it re-emits its own module and recompiles TBDShared and everything
-          # above it.
-          # `Sources/TBDTerminalSerialization` is a first-party library the #7715
-          # wipe removes in its own right, and one of TBDDaemonLib's two
-          # first-party dependencies beyond TBDShared and TBDKernel, TBDGhosttyCore
-          # being the other, so a change confined to it re-emits its own module,
-          # recompiles TBDDaemonLib and cascades downstream.
-          # `Sources/TBDGhosttyCore`, `Sources/TBDGhosttyTerminal` and
-          # `Sources/TBDGhosttyShaderTypes` are the libghostty engine's
-          # libraries, all three wiped in their own right — the last is the C
-          # target TBDGhosttyTerminal depends on — so a change confined to any
-          # of them re-emits that library and recompiles everything above it,
-          # TBDApp included.
+          # Every source directory here is a library the #7715 wipe removes when
+          # it changes, along with every library on that list that depends on
+          # it, and each of them sits under TBDDaemonLib, TBDApp or both. So a
+          # change confined to any of them re-emits that library and recompiles
+          # everything above it.
           #
           # Three-dot: what this PR changed since it forked, not everything that
           # has landed on the base since.
@@ -855,56 +845,48 @@ jobs:
       # disappear on retry. The bug fires whenever a PR adds a new symbol to
       # one of these library targets — it has bitten TBDShared, and the
       # required-checks work bit TBDDaemonLib (new PRStatusManager.CheckContext
-      # / checkSignals / mapStateAndReason signatures). Wiping just these
-      # library build artifacts forces SPM to re-emit them while keeping the
-      # rest of `.build/` warm.
+      # / checkSignals / mapStateAndReason signatures). Removing a library's
+      # build artifacts forces SPM to re-emit it while keeping the rest of
+      # `.build/` warm.
       #
-      # The libraries wiped are TBDKernel, TBDShared, TBDDaemonLib,
-      # TBDTerminalSerialization, TBDGhosttyCore, TBDGhosttyTerminal and
-      # TBDGhosttyShaderTypes: every first-party library target whose sources
-      # the decision below compares. TBDTerminalSerialization is exposed in its
-      # own right, not only as something TBDDaemonLib imports — TBDDaemonLib
-      # and TBDApp both import it, so a symbol added to it is the same shape of
-      # change. So are the libghostty engine's libraries: TBDApp imports
-      # TBDGhosttyCore and TBDGhosttyTerminal, TBDDaemonLib imports
-      # TBDGhosttyCore, and TBDGhosttyTerminal imports TBDGhosttyCore and the C
-      # target TBDGhosttyShaderTypes. Comparing a
-      # library's sources without removing its artifacts would answer `wipe`
-      # on exactly the run that needs it and still leave that library's stale
-      # objects in place.
+      # The libraries this step can remove are TBDKernel, TBDShared,
+      # TBDDaemonLib, TBDTerminalSerialization, TBDGhosttyCore,
+      # TBDGhosttyTerminal and TBDGhosttyShaderTypes: the rows of the table in
+      # `scripts/ci/first-party-wipe-needed.sh`, every first-party library that
+      # downstream modules link and whose sources the decision compares.
       #
-      # The wipe is not free: measured on a run whose commit touched only
-      # `Sources/TBDDaemon` and one test file, it cost about three of the 278
-      # seconds that run spent compiling — 89 TBDShared files and 265
-      # TBDDaemonLib files recompiled, TestSupport and TBDDaemonTests re-emitted
-      # on top, and a 38-second relink. Over the last 40 commits on `main`, 18
-      # touched none of the compared paths and paid it for nothing.
-      # TBDTerminalSerialization adds little to that: it is five
-      # files, and every module that imports it already depends on TBDShared,
-      # so its wipe brings no new module into the rebuild — only its own files
-      # and the few downstream files that import it but not TBDShared or
-      # TBDDaemonLib. TBDKernel is ten files, and the modules that import it
-      # without TBDShared are the two helpers, their tests and TBDKernelTests,
-      # so its wipe can add those to a run's rebuild. TBDGhosttyCore and
-      # TBDGhosttyTerminal are 43 Swift files between them and
-      # TBDGhosttyShaderTypes is one C file and its header; TBDGhosttyCore
-      # depends on TBDShared, so every module above the three already sits
-      # above TBDShared, and their wipe brings no new module into the rebuild —
-      # only their own files.
+      # It removes only the libraries whose inputs moved, because removing one
+      # is not free. Measured over 531 `test` job logs in November 2026: 52% of
+      # builds removed libraries, at a median 16 minutes against 12.5 for every
+      # build. Builds whose commit changed only `Sources/TBDDaemon` took a
+      # median 7.3 minutes (34 runs) when the step removed TBDKernel, TBDShared,
+      # TBDDaemonLib and TBDTerminalSerialization, and 13.6 minutes (27 runs)
+      # when it also removed the three libghostty libraries, which that change
+      # could not have made stale: removing those recompiles TBDApp and
+      # TBDAppTests, about 500 files.
       #
-      # The bug's precondition is that a library's SOURCES differ from the
-      # sources its cached artifacts were built from, so the wipe is conditional
-      # on exactly that. The record step right after the build — the job's only
-      # compile — and just before the cache save writes a fingerprint of those
-      # sources — one git object id per compared path — in
-      # `.build/tbd-first-party-fingerprint`, which rides the same cache entry
-      # as the artifacts it describes; `scripts/ci/first-party-wipe-needed.sh`
-      # compares it against the tree being built now and answers `wipe` or
-      # `skip`. Every uncertainty answers `wipe` — no marker, an unreadable one,
-      # a compared path that no longer resolves, or any difference at all —
-      # because skipping wrongly costs a link flake nobody will trace back here
-      # while wiping wrongly costs three minutes. `|| echo wipe` keeps even a
-      # broken decider on the safe side rather than failing the job.
+      # The bug's precondition is that a library's inputs differ from the
+      # inputs its cached artifacts were built from, so the wipe is
+      # conditional on exactly that, library by library. The record step right
+      # after the build — the job's only compile — and just before the cache
+      # save writes a fingerprint of those inputs — one git object id per
+      # compared path — in `.build/tbd-first-party-fingerprint`, which rides
+      # the same cache entry as the artifacts it describes;
+      # `scripts/ci/first-party-wipe-needed.sh` compares it against the tree
+      # being built now and answers `skip`, or `wipe` and the libraries to
+      # remove: those whose own sources changed, every library that depends on
+      # one of them, and all of them when the manifest or the resolved
+      # dependency set changed. A library it leaves out was built from
+      # byte-identical sources on top of byte-identical dependencies, so its
+      # archive and its module are both current; why that keeps the marker
+      # true for the entry this run saves is in the script's header. Every
+      # uncertainty answers every library — no marker, an unreadable one, one
+      # recorded under another list of paths, a compared path that no longer
+      # resolves — because keeping a library wrongly costs a link flake nobody
+      # will trace back here while removing one wrongly costs minutes of
+      # compile. `|| echo wipe` and the parse below keep even a broken decider
+      # on the safe side rather than failing the job: anything but `skip`, or
+      # `wipe` followed only by names in `all_modules`, removes every library.
       #
       # The marker is REMOVED the moment it has been read, and a fresh one is
       # recorded only by that later step, which runs only after the build
@@ -916,26 +898,43 @@ jobs:
       # restored artifacts.
       - name: Force-rebuild first-party libraries (workaround SPM #7715)
         run: |
+          # Exactly the rows of the table in the script below, in both
+          # directions: a row missing here gets a `wipe` answer naming it on
+          # exactly the run that needs it and keeps its stale objects anyway,
+          # and a name here that is no row is one the script never answers.
+          # `scripts/ci/first-party-wipe-needed.test.sh` reads this line and
+          # fails on either, and runs this step's shell against stub answers.
+          # TBDGhosttyShaderTypes is a C target, so it has no `.swiftmodule`
+          # and its second listing reads "(absent)" on every run.
+          all_modules="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes"
           decision="$(bash scripts/ci/first-party-wipe-needed.sh .build/tbd-first-party-fingerprint || echo wipe)"
           rm -f .build/tbd-first-party-fingerprint
           if [ "$decision" = "skip" ]; then
-            echo "Keeping the restored first-party artifacts: nothing the wiped library targets are built from changed since these artifacts were built (reason above)."
+            echo "Keeping the restored first-party artifacts: nothing the listed libraries are built from changed since these artifacts were built (reason above)."
             exit 0
           fi
-          # These modules are exactly the library targets whose sources
-          # `WIPE_PATHS` in the script above compares. Adding a module here
-          # means adding its sources — and the sources of every first-party
-          # target it depends on — to that list, or its wipe becomes conditional
-          # on unrelated files. A library whose sources are on that list belongs
-          # here, or a change confined to it answers `wipe` and still leaves its
-          # own stale objects in place. `scripts/ci/first-party-wipe-needed.test.sh`
-          # checks each module against its OWN sources, in both directions, and
-          # that every source directory on the list is one library target's.
-          # It does not check dependencies: that a module's first-party
-          # dependencies are on the list is for review to hold.
-          # TBDGhosttyShaderTypes is a C target, so it has no `.swiftmodule`
-          # and its second listing reads "(absent)" on every run.
-          for module in TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes; do
+          # `wipe` and then only names from `all_modules`, on one line, or
+          # every library. A decider that failed part way through prints a
+          # second line, `wipe`, through the `|| echo wipe` above, and that
+          # word is no library, so it lands here too.
+          modules=""
+          case "$decision" in
+            "wipe "*)
+              for module in ${decision#wipe }; do
+                case " $all_modules " in
+                  *" $module "*) modules="$modules $module" ;;
+                  *) modules=""; break ;;
+                esac
+              done
+              ;;
+          esac
+          if [ -z "$modules" ]; then
+            echo "::warning::The first-party wipe decider gave no answer this step recognises, so every library is removed. It answered:"
+            printf '%s\n' "$decision"
+            modules=" $all_modules"
+          fi
+          echo "Removing the artifacts of:$modules"
+          for module in $modules; do
             echo "=== $module artifacts before wipe ==="
             ls -la .build/*/debug/"$module".build 2>/dev/null || echo "(absent)"
             ls -la .build/*/debug/Modules/"$module".swiftmodule 2>/dev/null || echo "(absent)"
@@ -1108,12 +1107,13 @@ jobs:
           exit "$status"
 
       # Record which sources produced the artifacts now sitting in `.build/`, so
-      # the next run that restores this cache can tell whether the SPM #7715
-      # wipe above is needed at all. It goes right after the build step — the
-      # job's only compile — and immediately before the cache-save step below,
-      # and writes inside `.build/` so a saved entry carries the marker with the
-      # artifacts it describes. It has to come before the save: an entry saved
-      # without it makes every run that restores that entry wipe.
+      # the next run that restores this cache can tell which libraries, if
+      # any, the SPM #7715 wipe above must remove. It goes right after the
+      # build step — the job's only compile — and immediately before the
+      # cache-save step below, and writes inside `.build/` so a saved entry
+      # carries the marker with the artifacts it describes. It has to come
+      # before the save: an entry saved without it makes every run that
+      # restores that entry remove every library.
       #
       # A marker beats reading the cache key: the key is built from
       # `hashFiles(...)` digests, which identify a tree but say nothing that can
@@ -1184,13 +1184,14 @@ jobs:
       #    otherwise rebuild nearly everything. Touching TBDKernel, TBDShared,
       #    TBDDaemonLib or TBDTerminalSerialization is exactly that case — an
       #    interface change cascades into every downstream module, and this job
-      #    wipes and re-emits the libraries on such a run regardless. Touching
-      #    one of the libghostty engine's libraries cascades into TBDApp, the
-      #    package's largest module, and the tests above it, and is wiped the
-      #    same way. Touching Package.resolved moves the dependency set the
-      #    restore-keys prefix is scoped to, which leaves main's entry no longer
-      #    a fallback this PR can use at all; touching Package.swift re-plans
-      #    the build graph, which cascades the way a library change does. A PR
+      #    wipes and re-emits that library and every library above it on such a
+      #    run regardless. Touching one of the libghostty engine's libraries
+      #    cascades into TBDApp, the package's largest module, and the tests
+      #    above it, and is wiped the same way. Touching Package.resolved moves
+      #    the dependency set the restore-keys prefix is scoped to, which leaves
+      #    main's entry no longer a fallback this PR can use at all; touching
+      #    Package.swift re-plans the build graph, which cascades the way a
+      #    library change does. A PR
       #    that touches neither rebuilds a small delta on top of main's entry
       #    for about what restoring its own would have cost, so it keeps main's
       #    entry alive for everyone instead of evicting it.

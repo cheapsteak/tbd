@@ -36,9 +36,10 @@
 # to grant it. Two cases guard that now, and they are the exception to the
 # paragraph above: `test_the_gated_paths_exist_in_this_repository` resolves each
 # gated path against the checkout the harness is running in, and
-# `test_the_gated_paths_match_the_wipe_scripts_list` pins the list to
-# `WIPE_PATHS` in `scripts/ci/first-party-wipe-needed.sh`, which asks the same
-# question about the same paths. Both read git trees and nothing else.
+# `test_the_gated_paths_match_the_wipe_scripts_list` pins the list to the
+# compared paths `scripts/ci/first-party-wipe-needed.sh --list-paths` prints,
+# that script asking the same question about the same paths. The first reads
+# git trees; the second runs a listing that reads nothing.
 #
 # shellcheck disable=SC2329 # test_* are dispatched dynamically via `declare -F` below
 # shellcheck disable=SC2016 # the workflow's own text is matched literally, not expanded
@@ -234,13 +235,9 @@ gated_paths() {
   ' "$SCRIPT"
 }
 
-# `WIPE_PATHS` from the sibling script, same treatment.
+# The sibling script's compared paths, as it prints them itself.
 wipe_script_paths() {
-  awk '
-    /^WIPE_PATHS=\(/ { grab = 1; next }
-    grab && /^\)/ { exit }
-    grab { gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print }
-  ' "$HERE/ci/first-party-wipe-needed.sh"
+  bash "$HERE/ci/first-party-wipe-needed.sh" --list-paths
 }
 
 # The case the original list failed: `Sources/TBDDaemonLib/` is not a directory
@@ -273,7 +270,8 @@ test_the_gated_paths_exist_in_this_repository() {
 # the cached artifacts can be trusted. Two answers to one question that disagree
 # means one of them is wrong, so they are pinned to each other.
 test_the_gated_paths_match_the_wipe_scripts_list() {
-  assert_eq "the gated paths are the wipe script's WIPE_PATHS" \
+  assert_contains "the wipe script listed its compared paths" "$(wipe_script_paths)" 'Sources/TBDDaemon'
+  assert_eq "the gated paths are the wipe script's compared paths" \
     "$(wipe_script_paths)" "$(gated_paths)"
 }
 
@@ -316,7 +314,7 @@ case_daemonlib() {
   assert_eq "TBDDaemonLib -> true" "true" "$(decision "$1" pull_request main)"
 }
 
-# TBDTerminalSerialization is a library the #7715 wipe removes in its own right,
+# TBDTerminalSerialization is a library the #7715 wipe removes when it changes,
 # and TBDDaemonLib imports it, so a change confined to that target re-emits its
 # module, recompiles TBDDaemonLib, and earns the entry too.
 test_a_pr_touching_tbdterminalserialization_answers_true() { with_repo case_serialization; }
@@ -325,7 +323,7 @@ case_serialization() {
   assert_eq "TBDTerminalSerialization -> true" "true" "$(decision "$1" pull_request main)"
 }
 
-# The libghostty engine's libraries are wiped in their own right, so a change
+# The libghostty engine's libraries are wiped when they change, so a change
 # confined to one of them re-emits it and recompiles TBDApp above it.
 test_a_pr_touching_tbdghosttycore_answers_true() { with_repo case_ghostty_core; }
 case_ghostty_core() {
