@@ -1134,7 +1134,7 @@ test('a hand-off fragment leaves the address before the store opens, and with no
   page.idb.succeed();
   await until(() => page.screen() === 'not-paired', 'the not-paired screen');
   assert.ok(page.text().startsWith("This browser isn't paired with TBD."), page.text());
-  assert.ok(page.win.entries.every((entry) => !JSON.stringify(entry).includes('W1')), 'no entry holds the link');
+  assert.deepEqual(page.win.entries, [{ state: null, url: PAGE }], 'no entry holds the link');
 });
 
 test('a hand-off fragment with a bad worktree still leaves the address, and the page routes as without one', async () => {
@@ -1236,12 +1236,22 @@ test('with a link and several laptops, the page connects to the one that connect
 });
 
 test('a frame that starts with a link held gets it right after its first route, and no entry holds the link', async (t) => {
-  const { page, opens, order } = await readyWithFrame(t, { href: `${PAGE}#open=W1&terminal=T1` });
+  const { page, record, opens, order } = await readyWithFrame(t, { href: `${PAGE}#open=W1&terminal=T1` });
   await waitFor(() => opens.length === 1, 'the open');
   assert.deepEqual(opens, [{ t: 'open', id: 1, worktree: 'W1', terminal: 'T1' }]);
   assert.deepEqual(order, ['route', 'open']);
   assert.equal(page.win.location.href, PAGE);
-  assert.ok(page.win.entries.every((entry) => !JSON.stringify(entry).includes('W1')), 'no entry holds the link');
+  // Every entry is the clean address with the loader's own fields and nothing else, so the link
+  // rides in none. Field by field, not by searching the text for the IDs: the laptop's ID and the
+  // page-load ID are random base64url, and either can hold `W1` or `T1` by chance.
+  assert.equal(page.win.entries.length, 1, 'the start adds no entry');
+  for (const entry of page.win.entries) {
+    assert.equal(entry.url, PAGE, 'no entry holds the link in its address');
+    assert.deepEqual(Object.keys(entry.state), ['tbdPhone'], 'no entry holds the link in its state');
+    const { doc, ...fields } = entry.state.tbdPhone;
+    assert.match(doc, /^[A-Za-z0-9_-]{22}$/);
+    assert.deepEqual(fields, { v: 1, laptop: record.id, step: 0, app: null }, 'no entry holds the link in its state');
+  }
 });
 
 test('a hand-off fragment under a running app goes to it at once, after the route of its entry, which stays the laptop\'s', async (t) => {
