@@ -218,11 +218,15 @@ All of this lives in `phone/app/src/`.
     that session.
   - The row is placed, and there is no `terminalID`, or it names no session in the row: open the
     row's first session, as after New.
-  - The row is placed and lists no session. A worktree just made can list its row before its
-    first session, so the link keeps waiting, and a session that arrives opens as above. When a
-    list that arrives later, in a snapshot or a sessions event, still shows the row with no
-    session (a worktree with only shell tabs): stay where the user is and show the toast
-    "<name> has no sessions to open".
+  - The row is placed and lists no session, in the current list (defined below). The phone's
+    row data cannot tell a worktree with only shell tabs from one just made whose first session
+    has not arrived yet, because the laptop sends no creation state for a row. So the link keeps
+    waiting, for 3 seconds at most, and a session that arrives opens as above. When a list that
+    arrives later, in a snapshot or a sessions event, still shows the row with no session, or
+    the 3 seconds pass with none, as on an idle laptop: stay where the user is and show the toast
+    "<name> has no sessions to open". The wait counts from the moment the current list first
+    shows the row empty. A channel drop, a newer link, or a tap that cancels the link ends it,
+    and the wait starts again when the list is current again.
   - No row once the list is complete and current: stay where the user is. Complete means
     `isComplete`, as for a restore. Current means the list came from the latest connection: a
     sessions subscribe has answered since the last channel up, and every event its replay
@@ -329,9 +333,11 @@ laptop or on the relay, so no reconciler is needed.
     that leaves the request held;
   - Open a link… with a worktree link, a pairing link and junk.
 - **The app.** Unit tests for each matching case in section 4, a row with no session that waits
-  and then opens the session that comes or settles on a later list, a replay that ends on an
-  event this build cannot read, a user tap that clears the link open and answers `cancelled`, a
-  second link open that cancels the first, and `host.ts` dropping a malformed `open`.
+  and then opens the session that comes, settles on a later list, or settles once its wait runs
+  out with no event; that wait ending with a cancel, a newer link or a channel drop; a replay
+  that ends on an event this build cannot read; a user tap that clears the link open and answers
+  `cancelled`; a second link open that cancels the first; and `host.ts` dropping a malformed
+  `open`.
 
 ## 11. Docs
 
