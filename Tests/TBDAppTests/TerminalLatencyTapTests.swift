@@ -496,44 +496,40 @@ struct TerminalLatencyTapTests {
 
     // MARK: - The seam
 
-    @Test("with no tap installed, feed reaches the view exactly as withEngine did")
-    func feedWithNoTapReachesTheView() {
+    @Test("with no tap installed, feed reaches the engine exactly as withEngine did",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
+    func feedWithNoTapReachesTheView() throws {
         let suite = TestDefaultsSuite("TBDAppTests.LatencySeam")
-        let defaults = suite.defaults
         defer { suite.tearDown() }
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+        let engine = try EngineTestSupport.makeGhosttyEngine(
+            appearance: AppearanceSettings(defaults: suite.defaults),
+            frame: CGRect(x: 0, y: 0, width: 600, height: 300))
 
         let holder = TerminalViewHolder()
-        holder.set(SwiftTermEngine(view: view))
+        holder.set(engine)
         holder.feed(Array("SEAM-MARKER-4c1\r\n".utf8)[...])
 
-        let text = String(data: view.getBufferAsData(), encoding: .utf8) ?? ""
-        #expect(text.contains("SEAM-MARKER-4c1"))
+        #expect(engine.withScreen { $0.lineText(row: 0) } == "SEAM-MARKER-4c1")
     }
 
-    @Test("with a tap installed, feed both reaches the view and records the chunk")
+    @Test("with a tap installed, feed both reaches the engine and records the chunk",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func feedWithTapReachesTheViewAndRecords() throws {
         let suite = TestDefaultsSuite("TBDAppTests.LatencySeam")
-        let defaults = suite.defaults
         defer { suite.tearDown() }
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+        let engine = try EngineTestSupport.makeGhosttyEngine(
+            appearance: AppearanceSettings(defaults: suite.defaults),
+            frame: CGRect(x: 0, y: 0, width: 600, height: 300))
 
         let (tap, clock, lines) = makeTap()
         let holder = TerminalViewHolder()
-        holder.set(SwiftTermEngine(view: view))
+        holder.set(engine)
         holder.setTap(tap)
         holder.feed(Array("TAPPED-MARKER-9b2\r\n".utf8)[...])
         clock.advance(ms: 6)
         tap.noteDrawWillBegin(isOnScreen: true)
 
-        let text = String(data: view.getBufferAsData(), encoding: .utf8) ?? ""
-        #expect(text.contains("TAPPED-MARKER-9b2"))
+        #expect(engine.withScreen { $0.lineText(row: 0) } == "TAPPED-MARKER-9b2")
         #expect(lines.all.count == 1)
         #expect(fields(try #require(lines.all.first))["chunks"] == "1")
     }

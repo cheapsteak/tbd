@@ -1,8 +1,7 @@
 import AppKit
 import Foundation
-import SwiftTerm
+import TBDGhosttyCore
 import TBDShared
-import TBDTerminalSerialization
 import Testing
 
 @testable import TBDApp
@@ -15,31 +14,32 @@ import TestSupport
 /// screen contract's "the two stores project identically by construction",
 /// asserted on the app's side of it. The age must come from the view holder's
 /// stamp rather than the wall clock. And cursor visibility must be reported as
-/// a default and flagged as one, because SwiftTerm's `TerminalView` keeps
-/// `DECTCEM` to itself.
-@Suite("Viewer screen producer")
+/// the mode's default and flagged as one, because the producer does not read
+/// `DECTCEM`.
+///
+/// Runs only where libghostty can start.
+@Suite("Viewer screen producer",
+       .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 @MainActor
 struct ViewerScreenProducerTests {
 
-    /// A real `TBDTerminalView` fed real bytes, which is the production path:
-    /// `withTerminal` is what the producer takes its single hold on, and a
-    /// hand-built grid would agree with anything.
+    /// A libghostty engine from the factory, fed real bytes, which is the
+    /// production path: `withScreen` is what the producer takes its single
+    /// hold on, and a hand-built grid would agree with anything.
     ///
     /// Isolated defaults, per `Tests/CLAUDE.md`: `AppearanceSettings` must
     /// never read or write the developer's real `TBDApp.plist`, and the suite
     /// is removed on the way out.
-    private func withView(
-        feeding text: String = "", _ body: (TBDTerminalView) throws -> Void
+    private func withEngine(
+        feeding text: String = "", _ body: (GhosttyEngine) throws -> Void
     ) throws {
         let suite = TestDefaultsSuite("TBDAppTests.ViewerScreenProducer")
-        let defaults = suite.defaults
         defer { suite.tearDown() }
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
-        if !text.isEmpty { view.withTerminal { $0.feed(text: text) } }
-        try body(view)
+        let engine = try EngineTestSupport.makeGhosttyEngine(
+            appearance: AppearanceSettings(defaults: suite.defaults),
+            frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        if !text.isEmpty { engine.feed(Array(text.utf8)[...]) }
+        try body(engine)
     }
 
     private func request(
@@ -57,12 +57,13 @@ struct ViewerScreenProducerTests {
 
     @Test("the payload's lines, viewport, cursor and modes are the shared projection's")
     func payloadMatchesTheSharedProjection() throws {
-        try withView(feeding: "\u{1b}[?2004h\u{1b}[?1hfirst\r\nsecond\r\n\u{1b}[2;4H") { view in
+        try withEngine(feeding: "\u{1b}[?2004h\u{1b}[?1hfirst\r\nsecond\r\n\u{1b}[2;4H") { engine in
             let answer = ViewerScreenProducer.answer(
-                for: request(), engine: SwiftTermEngine(view: view),
+                for: request(), engine: engine,
                 lastByteAt: Self.start, attachedAt: Self.start, now: Self.start)
-            let projected = view.withTerminal {
-                TerminalScreenProjection.project($0, maxLines: 50)
+            // The projection the daemon's libghostty emulator answers with.
+            let projected = engine.terminal.withLocked {
+                GhosttyScreenProjection.project($0, maxLines: 50)
             }
 
             #expect(answer.payload.lines == projected.lines)
@@ -84,14 +85,14 @@ struct ViewerScreenProducerTests {
     @Test("the requested depth bounds the lines the payload carries")
     func requestedDepthBoundsTheLines() throws {
         let body = (1...80).map { "line \($0)" }.joined(separator: "\r\n")
-        try withView(feeding: body) { view in
+        try withEngine(feeding: body) { engine in
             let shallow = ViewerScreenProducer.answer(
-                for: request(lines: 5), engine: SwiftTermEngine(view: view),
+                for: request(lines: 5), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
             #expect(shallow.payload.lines.count <= 5)
 
             let deep = ViewerScreenProducer.answer(
-                for: request(lines: 500), engine: SwiftTermEngine(view: view),
+                for: request(lines: 500), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
             #expect(deep.payload.lines.count > shallow.payload.lines.count,
                     "a deeper request must actually reach further back")
@@ -102,9 +103,9 @@ struct ViewerScreenProducerTests {
     /// consultation a few hundred bytes instead of a scrollback walk.
     @Test("a zero-line request carries no lines but still carries the modes")
     func zeroLineRequestCarriesModesOnly() throws {
-        try withView(feeding: "\u{1b}[?2004hvisible text") { view in
+        try withEngine(feeding: "\u{1b}[?2004hvisible text") { engine in
             let answer = ViewerScreenProducer.answer(
-                for: request(lines: 0), engine: SwiftTermEngine(view: view),
+                for: request(lines: 0), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
 
             #expect(answer.payload.lines.isEmpty)
@@ -119,10 +120,10 @@ struct ViewerScreenProducerTests {
     /// so a test states the interval rather than racing the clock.
     @Test("the age is the interval since the store's last byte")
     func ageComesFromTheLastByteStamp() throws {
-        try withView(feeding: "hello") { view in
+        try withEngine(feeding: "hello") { engine in
             let fedAt = Self.start
             let answer = ViewerScreenProducer.answer(
-                for: request(), engine: SwiftTermEngine(view: view),
+                for: request(), engine: engine,
                 lastByteAt: fedAt, attachedAt: fedAt.advanced(by: .seconds(-30)),
                 now: fedAt.advanced(by: .milliseconds(1_250)))
 
@@ -136,10 +137,10 @@ struct ViewerScreenProducerTests {
     /// does not read as instantly current.
     @Test("a store that has never been fed reports its age from the attach")
     func neverFedStoreAgesFromTheAttach() throws {
-        try withView { view in
+        try withEngine { engine in
             let attachedAt = Self.start
             let answer = ViewerScreenProducer.answer(
-                for: request(), engine: SwiftTermEngine(view: view),
+                for: request(), engine: engine,
                 lastByteAt: nil, attachedAt: attachedAt,
                 now: attachedAt.advanced(by: .milliseconds(700)))
 
@@ -152,10 +153,10 @@ struct ViewerScreenProducerTests {
     /// backwards must not be able to put one on the wire.
     @Test("an age measured backwards clamps at zero rather than going negative")
     func backwardsClockClampsAtZero() throws {
-        try withView { view in
+        try withEngine { engine in
             let fedAt = Self.start
             let answer = ViewerScreenProducer.answer(
-                for: request(), engine: SwiftTermEngine(view: view),
+                for: request(), engine: engine,
                 lastByteAt: fedAt, attachedAt: fedAt,
                 now: fedAt.advanced(by: .milliseconds(-500)))
 
@@ -166,22 +167,21 @@ struct ViewerScreenProducerTests {
     // MARK: - Provenance the app must not invent
 
     /// The ruling, as an assertion: a viewer answer reports the `DECTCEM`
-    /// default and says it is a default. SwiftTerm's `TerminalView` implements
-    /// `TerminalDelegate` itself and forwards neither `showCursor` nor
-    /// `hideCursor`, and probing a live parser is forbidden — so the honest
-    /// answer is the default plus the flag.
+    /// default and says it is a default. Probing a live parser is forbidden,
+    /// and the producer reads no cursor mode, so the honest answer is the
+    /// default plus the flag.
     @Test("cursor visibility is the mode default, flagged as not observed")
     func cursorVisibilityIsADefault() throws {
         // The child hides its cursor. The payload still reports it visible,
-        // because this store cannot see the difference — and says so.
-        try withView(feeding: "\u{1b}[?25lhidden") { view in
+        // because the producer does not read the mode — and says so.
+        try withEngine(feeding: "\u{1b}[?25lhidden") { engine in
             let answer = ViewerScreenProducer.answer(
-                for: request(), engine: SwiftTermEngine(view: view),
+                for: request(), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
 
             #expect(answer.payload.cursorVisible == ViewerScreenProducer.cursorVisibleDefault)
             #expect(!answer.payload.cursorVisibleObserved,
-                    "a viewer's emulator cannot observe DECTCEM, and must not claim to")
+                    "the producer does not observe DECTCEM, and must not claim to")
         }
     }
 
@@ -192,9 +192,9 @@ struct ViewerScreenProducerTests {
     /// everything it was given.
     @Test("the payload carries no provenance beyond the cursor flag")
     func payloadCarriesNoDaemonProvenance() throws {
-        try withView(feeding: "text") { view in
+        try withEngine(feeding: "text") { engine in
             let answer = ViewerScreenProducer.answer(
-                for: request(), engine: SwiftTermEngine(view: view),
+                for: request(), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
             let encoded = try JSONEncoder().encode(answer.payload)
             let object = try JSONSerialization.jsonObject(with: encoded)
@@ -210,14 +210,14 @@ struct ViewerScreenProducerTests {
 
     @Test("the styled capture is produced only when it is asked for")
     func styledCaptureOnlyWhenAsked() throws {
-        try withView(feeding: "\u{1b}[31mred line\u{1b}[0m") { view in
+        try withEngine(feeding: "\u{1b}[31mred line\u{1b}[0m") { engine in
             let without = ViewerScreenProducer.answer(
-                for: request(styled: false), engine: SwiftTermEngine(view: view),
+                for: request(styled: false), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
             #expect(without.styledCapture == nil)
 
             let with = ViewerScreenProducer.answer(
-                for: request(styled: true), engine: SwiftTermEngine(view: view),
+                for: request(styled: true), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
             let capture = try #require(with.styledCapture)
             #expect(capture.contains("red line"))
@@ -231,9 +231,9 @@ struct ViewerScreenProducerTests {
     /// `HolderReader.closedTerminalCapture`'s.
     @Test("a styled capture ends with an SGR reset and joins with newlines")
     func styledCaptureMatchesTheHistoryShape() throws {
-        try withView(feeding: "first\r\nsecond") { view in
+        try withEngine(feeding: "first\r\nsecond") { engine in
             let answer = ViewerScreenProducer.answer(
-                for: request(styled: true), engine: SwiftTermEngine(view: view),
+                for: request(styled: true), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
             let capture = try #require(answer.styledCapture)
 
@@ -248,9 +248,9 @@ struct ViewerScreenProducerTests {
 
     @Test("an empty screen's styled capture is empty rather than a bare reset")
     func emptyScreenGivesAnEmptyCapture() throws {
-        try withView { view in
+        try withEngine { engine in
             let answer = ViewerScreenProducer.answer(
-                for: request(styled: true), engine: SwiftTermEngine(view: view),
+                for: request(styled: true), engine: engine,
                 lastByteAt: nil, attachedAt: Self.start, now: Self.start)
 
             #expect(answer.styledCapture == "",

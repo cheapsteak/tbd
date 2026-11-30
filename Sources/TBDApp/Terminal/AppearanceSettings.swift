@@ -7,7 +7,7 @@ import TBDShared
 /// Global user-customizable terminal appearance settings.
 ///
 /// One instance lives at the app root and is injected as `@EnvironmentObject`.
-/// Live `TBDTerminalView` instances subscribe to `objectWillChange` to reapply
+/// Each live `GhosttyEngine` subscribes to `objectWillChange` to reapply
 /// font/colors/cursor whenever the user edits a value in the Terminal tab of
 /// Settings.
 ///

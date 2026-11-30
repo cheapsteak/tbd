@@ -173,7 +173,7 @@ extension AppState {
     /// half the person is in. Then the selected worktree's active tab, which is
     /// the only candidate that exists at all while focus sits in the transcript
     /// table or the composer itself: `resolvedFocusedTabCloseContext()` answers
-    /// nil for anything that is not a `TBDTerminalView`, and nothing writes
+    /// nil for anything that is not a registered terminal view, and nothing writes
     /// `focusedTabCloseContext` for a `.liveTranscript` tab — so relying on it
     /// alone made ⌘/ in a transcript pane name the last-focused *terminal* tab,
     /// which is either a no-op or, worse, a caret moved in a background tab.

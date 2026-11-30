@@ -133,10 +133,7 @@ struct ComposerMountingTests {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
             styleMask: [.titled], backing: .buffered, defer: true)
-        let view = TBDTerminalView(
-            frame: window.contentLayoutRect,
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: suite.reopen()))
+        let view = FocusableTerminalStandIn(frame: window.contentLayoutRect)
         window.contentView?.addSubview(view)
         state.registerTerminalView(view, for: id)
 
@@ -488,9 +485,9 @@ struct ComposerMountingTests {
     ///
     /// Nothing writes `focusedTabCloseContext` for a transcript tab — only
     /// terminal views do — and `resolvedFocusedTabCloseContext()` answers nil
-    /// for any first responder that is not a `TBDTerminalView`, which is every
-    /// responder in this pane. Resolving through those two alone therefore named
-    /// no terminal at all here.
+    /// for any first responder that is not a registered terminal view, which
+    /// is every responder in this pane. Resolving through those two alone
+    /// therefore named no terminal at all here.
     @Test func theComposerCommandNamesTheSelectedWorktreesActiveTranscriptTerminal() {
         let (state, suite) = makeState()
         defer { suite.tearDown() }
@@ -666,4 +663,10 @@ struct ComposerMountingTests {
         #expect(state.composerDrafts[.terminal(closing)] == nil)
         #expect(state.composerDrafts[.terminal(surviving)]?.text == "staying")
     }
+}
+
+/// Stands in for a terminal view in the focus registry, which holds any
+/// `NSView`: all `revealTerminal` needs is a view that takes first responder.
+private final class FocusableTerminalStandIn: NSView {
+    override var acceptsFirstResponder: Bool { true }
 }

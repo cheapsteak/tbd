@@ -23,28 +23,14 @@ final class TerminalFocusTarget {
 /// whose window hook a registration can chain a focus claim onto, after the
 /// engine's own forwarder, and later take back off.
 ///
-/// Both engines' views conform, so a local PTY built on libghostty is
-/// registered, claimed and given up exactly as a SwiftTerm one is. Without
-/// that, a libghostty attach pane hidden behind the log fallback would keep
-/// focus and send typing to the remote session unseen.
+/// The libghostty engine's view conforms. Without that, an attach pane hidden
+/// behind the log fallback would keep focus and send typing to the remote
+/// session unseen.
 @MainActor
 protocol RemoteFocusTerminalView: NSView {
     /// Chains `claim` after the view's own window hook, and returns what puts
     /// the own hook back.
     func chainWindowHook(_ claim: @escaping @MainActor () -> Void) -> () -> Void
-}
-
-extension TBDTerminalView: RemoteFocusTerminalView {
-    func chainWindowHook(_ claim: @escaping @MainActor () -> Void) -> () -> Void {
-        let ownHook = onMovedToWindow
-        onMovedToWindow = {
-            ownHook?()
-            claim()
-        }
-        return { [weak self] in
-            self?.onMovedToWindow = ownHook
-        }
-    }
 }
 
 extension GhosttyTerminalView: RemoteFocusTerminalView {

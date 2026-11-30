@@ -5,7 +5,7 @@ import os
 private let engineLogger = Logger(subsystem: "com.tbd.app", category: "terminalEngine")
 
 /// A `.notice` line on `com.tbd.app` / `terminalEngine`: which engine a
-/// terminal was built on.
+/// terminal was built on, or why it has none.
 ///
 /// `message` is the one place these words live.
 /// `scripts/diag/terminal-latency-probe.py` matches them word for word, and
@@ -14,15 +14,16 @@ private let engineLogger = Logger(subsystem: "com.tbd.app", category: "terminalE
 enum TerminalEngineNotice: Equatable, Sendable {
     /// A terminal built on `kind`. `terminal` is its id, or "a local PTY".
     case active(TerminalEngineKind, terminal: String)
-    /// A libghostty build that could not start, so the terminal got SwiftTerm.
-    case fallback(terminal: String, reason: String)
+    /// A libghostty build that could not start, so the terminal shows a
+    /// placard instead of an engine.
+    case unavailable(terminal: String, reason: String)
 
     var message: String {
         switch self {
         case .active(let kind, let terminal):
             return "\(Self.name(of: kind)) engine active for \(terminal)"
-        case .fallback(let terminal, let reason):
-            return "libghostty engine unavailable for \(terminal), fell back to SwiftTerm: \(reason)"
+        case .unavailable(let terminal, let reason):
+            return "libghostty engine unavailable for \(terminal): \(reason)"
         }
     }
 
@@ -40,15 +41,35 @@ enum TerminalEngineNotice: Equatable, Sendable {
     }
 }
 
+/// Why a terminal has no engine: libghostty could not start. `reason` is the
+/// error's own words, as the `.unavailable` notice logs them.
+struct TerminalEngineUnavailable: LocalizedError, Equatable {
+    let reason: String
+
+    var errorDescription: String? { "libghostty could not start: \(reason)" }
+
+    /// What the terminal shows in place of its engine: the reason, in a
+    /// wrapping label.
+    @MainActor
+    func placard() -> NSView {
+        let label = NSTextField(
+            wrappingLabelWithString: "This terminal cannot be shown, because libghostty could not start: \(reason)")
+        label.alignment = .center
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+}
+
 /// Builds the terminal engine a coordinator runs.
 ///
-/// Every terminal asks for `GhosttyEngine`. When libghostty cannot start (no
-/// Metal device, or a renderer or terminal that fails to build), the factory
-/// logs the fallback the spec names and builds `SwiftTermEngine` instead.
+/// Every terminal runs `GhosttyEngine`. When libghostty cannot start (no Metal
+/// device, or a renderer or terminal that fails to build), there is no other
+/// engine: the factory logs the `.unavailable` notice and returns the reason,
+/// and the terminal shows `TerminalEngineUnavailable.placard()`.
 @MainActor
 enum TerminalEngineFactory {
     /// What builds a libghostty engine. A seam: a test passes one that throws,
-    /// to reach the fallback on a machine where libghostty would start.
+    /// to reach the failure on a machine where libghostty would start.
     typealias GhosttyMaker = @MainActor (
         _ font: NSFont, _ appearance: AppearanceSettings, _ configuration: TerminalEngineConfiguration
     ) throws -> any TerminalEngine
@@ -63,8 +84,8 @@ enum TerminalEngineFactory {
     }
 
     /// Builds a libghostty engine and sends `.active(.ghostty, ...)`. When it
-    /// cannot start, sends `.fallback` with the error's own words and builds
-    /// SwiftTerm.
+    /// cannot start, sends `.unavailable` with the error's own words and
+    /// returns them as the failure, so the caller can show them.
     ///
     /// - Parameter makeGhostty: builds the libghostty engine; the default is
     ///   `GhosttyEngine`'s initializer.
@@ -76,15 +97,16 @@ enum TerminalEngineFactory {
         configuration: TerminalEngineConfiguration,
         makeGhostty: GhosttyMaker = TerminalEngineFactory.makeGhosttyEngine,
         onNotice: (TerminalEngineNotice) -> Void = TerminalEngineNotice.log
-    ) -> any TerminalEngine {
+    ) -> Result<any TerminalEngine, TerminalEngineUnavailable> {
         let terminal = describe(configuration)
         do {
             let engine = try makeGhostty(font, appearance, configuration)
             onNotice(.active(.ghostty, terminal: terminal))
-            return engine
+            return .success(engine)
         } catch {
-            onNotice(.fallback(terminal: terminal, reason: Self.reason(for: error)))
-            return SwiftTermEngine(font: font, appearance: appearance, configuration: configuration)
+            let reason = Self.reason(for: error)
+            onNotice(.unavailable(terminal: terminal, reason: reason))
+            return .failure(TerminalEngineUnavailable(reason: reason))
         }
     }
 

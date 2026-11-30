@@ -4,12 +4,10 @@ import Foundation
 /// detection looks. It finds a file path around the clicked column, then a `PR #123` anywhere on
 /// the row; a URL, or a path soft-wrapped across rows, is left to the detection after it.
 ///
-/// Both engines call it, so a ⌘-click opens the same thing whichever draws the terminal.
-/// `TBDTerminalView` hands it a row of SwiftTerm's buffer and `GhosttyEngine` a row the libghostty
-/// view read at the press, each as SwiftTerm's `BufferLine.translateToString()` gives a row: one
-/// `Character` per column, `"\0"` for a cell with no text.
+/// `GhosttyEngine` hands it a row the libghostty view read at the press: one `Character` per
+/// column, `"\0"` for a cell with no text.
 ///
-/// It runs only on a panel's terminal, which resolves paths against a worktree: each engine calls
+/// It runs only on a panel's terminal, which resolves paths against a worktree: the engine calls
 /// it only while click routing is on.
 enum TerminalCommandClick {
     enum Target: Equatable {

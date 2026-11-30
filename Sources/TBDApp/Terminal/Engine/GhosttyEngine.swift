@@ -33,8 +33,9 @@ private let ghosttyEngineLog = Logger(subsystem: "com.tbd.app", category: "termi
 ///   form TBD forwards (`ProgramStatusPayloadBuilder`), so the daemon parses
 ///   both engines' reports with the one `ProgramStatusParser`.
 /// - **Device attributes are TBD's.** DA1, DA2 and XTVERSION are answered
-///   with the frozen bytes in `TerminalDeviceIdentity`, the ones SwiftTerm
-///   answers with, so a program sees one terminal whichever engine draws it.
+///   with the frozen bytes in `TerminalDeviceIdentity`, the ones the daemon's
+///   emulator answers with, so a program sees one terminal whichever side
+///   answers.
 ///
 /// Only `feed(_:)` runs off main; see `TerminalEngine` for the threading rule.
 /// Design: `docs/specs/2026-11-07-libghostty-terminal-engine-design.md`.
@@ -69,7 +70,8 @@ final class GhosttyEngine: TerminalEngine {
 
     /// - Throws: `.metalUnavailable` with no Metal device, `.renderInit` when
     ///   the renderer cannot be built, `.terminalInit` when libghostty cannot
-    ///   make a terminal. The factory falls back to SwiftTerm on any of them.
+    ///   make a terminal. On any of them the factory reports the terminal
+    ///   unavailable, and the terminal shows a placard instead.
     init(
         font: NSFont,
         appearance: AppearanceSettings,
@@ -173,9 +175,8 @@ final class GhosttyEngine: TerminalEngine {
         delegate?.engine(self, clipboardCopy: content)
     }
 
-    /// Delivered only while the terminal's window is not key, as
-    /// `TBDTerminalView` delivers OSC 777: a notification about a terminal the
-    /// user is looking at says nothing they cannot see.
+    /// Delivered only while the terminal's window is not key: a notification
+    /// about a terminal the user is looking at says nothing they cannot see.
     private func deliverNotification(title: String, body: String) {
         guard !isIngestingSnapshot, terminalView.window?.isKeyWindow != true else { return }
         delegate?.engine(self, notification: title, body: body)
@@ -396,7 +397,8 @@ final class GhosttyEngine: TerminalEngine {
     /// CAN, which ends any escape sequence or UTF-8 character in progress.
     private static let cancel: [UInt8] = [0x18]
 
-    /// Depth of the snapshot feeds in flight; see `SwiftTermEngine`.
+    /// Depth of the snapshot feeds in flight: above zero, `isIngestingSnapshot`
+    /// holds, and every delivery to the delegate is dropped.
     private var snapshotIngestDepth = 0
 
     var isIngestingSnapshot: Bool { snapshotIngestDepth > 0 }
@@ -581,35 +583,5 @@ private struct GhosttyScreenReader: TerminalScreenReader {
 
     func sendWheelReports(lines: Int, column: Int, row: Int) {
         outbox.bytes.append(contentsOf: access.wheelReports(lines: lines, column: column, row: row))
-    }
-}
-
-// MARK: - Device attributes
-
-/// SwiftTerm's own DA1, DA2 and XTVERSION answers, read from a headless
-/// SwiftTerm terminal. The libghostty engine does not answer from these: it
-/// answers with `TerminalDeviceIdentity`'s frozen bytes, and the identity
-/// tests hold those to these while SwiftTerm is still linked.
-enum SwiftTermDeviceIdentity {
-    /// SwiftTerm's raw answers, for the identity tests.
-    static func rawAnswers() -> (da1: [UInt8], da2: [UInt8], xtversion: [UInt8]) {
-        let collector = ReplyCollector()
-        let terminal = SwiftTerm.Terminal(delegate: collector)
-        func ask(_ query: String) -> [UInt8] {
-            collector.bytes = []
-            terminal.feed(text: query)
-            return collector.bytes
-        }
-        return (ask("\u{1b}[c"), ask("\u{1b}[>c"), ask("\u{1b}[>0q"))
-    }
-
-    /// Holds a headless terminal's replies. `Terminal` keeps its delegate
-    /// weakly, so `rawAnswers` holds this for the length of the reads.
-    private final class ReplyCollector: TerminalDelegate {
-        var bytes: [UInt8] = []
-
-        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {
-            bytes.append(contentsOf: data)
-        }
     }
 }

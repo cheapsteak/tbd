@@ -2,7 +2,6 @@ import AppKit
 import Clocks
 import Darwin
 import Foundation
-import SwiftTerm
 import TBDShared
 import Testing
 
@@ -19,8 +18,9 @@ import TestSupport
 /// an injected clock, and assert what was asked, how often, and what the panel
 /// ended up showing.
 ///
-/// Tier 2: a real `TBDTerminalView` and the real reader thread over a
-/// `socketpair`; no daemon. The backoff runs on `ImmediateClock` where only the
+/// Tier 2: a real libghostty engine and the real reader thread over a
+/// `socketpair`; no daemon. Each case that builds the engine runs only where
+/// libghostty can start. The backoff runs on `ImmediateClock` where only the
 /// number of attempts matters, and on `EventDrivenTestClock` where the test
 /// has to act while the panel is waiting.
 @MainActor
@@ -33,8 +33,7 @@ struct HolderAttachRetryTests {
     private struct Fixture {
         let state: AppState
         let coordinator: TerminalPanelRepresentable.Coordinator
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let stub: ScriptedHolderDaemon
         let retryOffers: Counter
         let defaults: UserDefaults
@@ -59,7 +58,7 @@ struct HolderAttachRetryTests {
     private func makeFixture(
         clock: any Clock<Duration>, stub: ScriptedHolderDaemon,
         delays: [Duration] = HolderAttachRetry.delays
-    ) -> Fixture {
+    ) throws -> Fixture {
         let worktreeID = UUID()
         let terminalID = UUID()
         let state = AppState()
@@ -68,21 +67,25 @@ struct HolderAttachRetryTests {
             label: "Shell", kind: .shell, transport: .holder)]
         let suite = TestDefaultsSuite("TBDAppTests.HolderAttachRetry")
         let defaults = suite.defaults
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+        let engine: GhosttyEngine
+        do {
+            engine = try EngineTestSupport.makeGhosttyEngine(
+                appearance: AppearanceSettings(defaults: defaults),
+                frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        } catch {
+            suite.tearDown()
+            throw error
+        }
         let coordinator = TerminalPanelRepresentable.Coordinator(clock: clock)
         coordinator.appState = state
         coordinator.panelID = terminalID
-        let engine = SwiftTermEngine(view: view)
         coordinator.engine = engine
         coordinator.holderAttachClient = stub
         coordinator.holderAttachRetryDelays = delays
         let retryOffers = Counter()
         coordinator.onHolderAttachRetryOffered = { retryOffers.value += 1 }
         return Fixture(
-            state: state, coordinator: coordinator, engine: engine, view: view, stub: stub,
+            state: state, coordinator: coordinator, engine: engine, stub: stub,
             retryOffers: retryOffers, defaults: defaults, suite: suite)
     }
 
@@ -128,7 +131,8 @@ struct HolderAttachRetryTests {
 
     // MARK: - Retrying
 
-    @Test("a transient refusal followed by success attaches without a placard")
+    @Test("a transient refusal followed by success attaches without a placard",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func transientRefusalThenSuccess() async throws {
         let pty = HolderTestPTY()
         defer { pty.closeFar() }
@@ -140,7 +144,7 @@ struct HolderAttachRetryTests {
             }
             return attachment
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
 
         let attaching = Task { @MainActor in
@@ -158,12 +162,13 @@ struct HolderAttachRetryTests {
         #expect(fixture.retryOffers.value == 0)
     }
 
-    @Test("repeated refusals end in the placard once the attempts run out")
+    @Test("repeated refusals end in the placard once the attempts run out",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func repeatedRefusalsEndInThePlacard() async throws {
         let stub = ScriptedHolderDaemon(attach: { _ in
             throw DaemonClientError.rpcError("attach failed: attached to a viewer", code: nil)
         })
-        let fixture = makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
+        let fixture = try makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
         defer { fixture.tearDown() }
 
         await fixture.coordinator.startHolderClient(engine: fixture.engine)
@@ -175,13 +180,14 @@ struct HolderAttachRetryTests {
         #expect(fixture.retryOffers.value == 1, "the placard's Retry must be offered once")
     }
 
-    @Test("an ended session is not retried")
+    @Test("an ended session is not retried",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func endedIsNotRetried() async throws {
         let stub = ScriptedHolderDaemon(attach: { _ in
             throw DaemonClientError.attachUnavailable(AttachRequestResult.holderSessionEndedStatus)
         })
         // An immediate clock: were "ended" retried, the attempts would show it.
-        let fixture = makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
+        let fixture = try makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
         defer { fixture.tearDown() }
 
         await fixture.coordinator.startHolderClient(engine: fixture.engine)
@@ -191,7 +197,8 @@ struct HolderAttachRetryTests {
         #expect(fixture.retryOffers.value == 0)
     }
 
-    @Test("an attempt whose ack failed is handed back before the next one asks")
+    @Test("an attempt whose ack failed is handed back before the next one asks",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aFailedAckIsReleasedBeforeTheRetry() async throws {
         let first = HolderTestPTY()
         let second = HolderTestPTY()
@@ -204,7 +211,7 @@ struct HolderAttachRetryTests {
             ready: { call in
                 if call == 0 { throw DaemonClientError.connectionFailed("refused") }
             })
-        let fixture = makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
+        let fixture = try makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
         defer { fixture.tearDown() }
 
         await fixture.coordinator.startHolderClient(engine: fixture.engine)
@@ -222,7 +229,8 @@ struct HolderAttachRetryTests {
     /// resending when this panel runs out of retries. The panel must record
     /// that resend and wait for it, not paint the placard a moment before the
     /// claim it was refused for clears.
-    @Test("a panel out of retries waits for its undelivered attach's release to finish resending")
+    @Test("a panel out of retries waits for its undelivered attach's release to finish resending",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aPanelWaitsForItsUndeliveredRelease() async throws {
         let gate = HolderTestGate()
         let claimCleared = HolderTestLatch()
@@ -243,7 +251,7 @@ struct HolderAttachRetryTests {
             return attachment
         })
         // No retries: the release's resend is the only thing left to wait for.
-        let fixture = makeFixture(clock: ImmediateClock<Duration>(), stub: stub, delays: [])
+        let fixture = try makeFixture(clock: ImmediateClock<Duration>(), stub: stub, delays: [])
         defer { fixture.tearDown() }
         let ledger = fixture.state.holderHandbackLedger
 
@@ -268,14 +276,15 @@ struct HolderAttachRetryTests {
     /// An attempt whose descriptor never arrives spends the client's timeout
     /// on top of the scheduled waits, so the schedule alone does not bound
     /// how long a panel stays blank. Each attempt here spends three seconds.
-    @Test("no new attempt starts once the deadline has passed, however much of the schedule is left")
+    @Test("no new attempt starts once the deadline has passed, however much of the schedule is left",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func theDeadlineEndsTheRetries() async throws {
         let clock = EventDrivenTestClock()
         let stub = ScriptedHolderDaemon(attach: { _ in
             try await clock.sleep(for: .seconds(3))
             throw FDSidecarError.timedOut
         })
-        let fixture = makeFixture(
+        let fixture = try makeFixture(
             clock: clock, stub: stub, delays: [.seconds(1), .seconds(1), .seconds(1)])
         fixture.coordinator.holderAttachDeadline = .seconds(5)
         defer { fixture.tearDown() }
@@ -306,7 +315,8 @@ struct HolderAttachRetryTests {
     /// held, so the terminal has to be held by the time the daemon can have
     /// the request — and the request has to carry the seq minted with it, or a
     /// sweep built just before it could take its claim back.
-    @Test("the panel holds its terminal from before its attach request, which carries the hold's seq")
+    @Test("the panel holds its terminal from before its attach request, which carries the hold's seq",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func thePanelHoldsFromBeforeTheRequest() async throws {
         let pty = HolderTestPTY()
         defer { pty.closeFar() }
@@ -317,7 +327,7 @@ struct HolderAttachRetryTests {
             atRequest.append(await MainActor.run { HeldSnapshot(ledger) })
             return attachment
         })
-        let fixture = makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
+        let fixture = try makeFixture(clock: ImmediateClock<Duration>(), stub: stub)
         fixture.coordinator.holderHandbackLedger = ledger
         defer { fixture.tearDown() }
         let terminalID = fixture.coordinator.panelID
@@ -336,7 +346,8 @@ struct HolderAttachRetryTests {
     /// Two attempts on one terminal are one terminal in the held set, so the
     /// first attempt's hold is observed in the backoff between them, where
     /// only it could be holding the terminal.
-    @Test("a refused attempt ends its hold before the next attempt begins one")
+    @Test("a refused attempt ends its hold before the next attempt begins one",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aFailedAttemptReleasesItsHold() async throws {
         let pty = HolderTestPTY()
         defer { pty.closeFar() }
@@ -348,7 +359,7 @@ struct HolderAttachRetryTests {
             }
             return attachment
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
         let ledger = fixture.state.holderHandbackLedger
         let terminalID = fixture.coordinator.panelID
@@ -373,7 +384,8 @@ struct HolderAttachRetryTests {
     /// while it is still being resent, so its terminal stays held. The panel
     /// waits out a backoff meanwhile, so no later attempt's hold confuses the
     /// observation.
-    @Test("an undelivered attach keeps its terminal held until its release resend ends")
+    @Test("an undelivered attach keeps its terminal held until its release resend ends",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func anUndeliveredAttachHoldsUntilItsReleaseResendEnds() async throws {
         let gate = HolderTestGate()
         let releaseResend = Task { await gate.wait() }
@@ -381,7 +393,7 @@ struct HolderAttachRetryTests {
         let stub = ScriptedHolderDaemon(attach: { _ in
             throw HolderAttachUndelivered(cause: FDSidecarError.timedOut, releaseResend: releaseResend)
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
         let ledger = fixture.state.holderHandbackLedger
         let terminalID = fixture.coordinator.panelID
@@ -410,13 +422,14 @@ struct HolderAttachRetryTests {
 
     // MARK: - Stopping
 
-    @Test("a teardown during the backoff ends the retries silently")
+    @Test("a teardown during the backoff ends the retries silently",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func teardownDuringBackoffStops() async throws {
         let clock = EventDrivenTestClock()
         let stub = ScriptedHolderDaemon(attach: { _ in
             throw DaemonClientError.rpcError("attach failed: no live holder reader", code: nil)
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
 
         let attaching = Task { @MainActor in
@@ -441,7 +454,8 @@ struct HolderAttachRetryTests {
     /// The connection is held down across one wake and restored across the
     /// next, so a loop that checked `isConnected` after its sleep stops at
     /// the first, and one that watched for the reconnect stops at the second.
-    @Test("a flicker of the daemon connection during the backoff does not stop the retries")
+    @Test("a flicker of the daemon connection during the backoff does not stop the retries",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aConnectionFlickerDoesNotStopTheRetries() async throws {
         let pty = HolderTestPTY()
         defer { pty.closeFar() }
@@ -451,7 +465,7 @@ struct HolderAttachRetryTests {
             if call < 2 { throw DaemonClientError.connectionFailed("refused") }
             return attachment
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
         fixture.state.isConnected = true
 
@@ -478,13 +492,14 @@ struct HolderAttachRetryTests {
 
     /// Only `cleanup()` cancels a panel's attach, so a cancelled backoff is
     /// a teardown: no further attempt, and no placard for nobody.
-    @Test("a cancelled backoff ends the retries quietly, as a teardown")
+    @Test("a cancelled backoff ends the retries quietly, as a teardown",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aCancelledBackoffStops() async throws {
         let clock = EventDrivenTestClock()
         let stub = ScriptedHolderDaemon(attach: { _ in
             throw DaemonClientError.rpcError("attach failed: no live holder reader", code: nil)
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
 
         let attaching = Task { @MainActor in
@@ -508,13 +523,14 @@ struct HolderAttachRetryTests {
     /// The retry loop sleeps holding its coordinator. `cleanup()` must cancel
     /// that sleep rather than leave it to run out: nothing advances the clock
     /// here, so the attach can end only if the teardown woke it.
-    @Test("a teardown cancels the retry backoff instead of waiting it out")
+    @Test("a teardown cancels the retry backoff instead of waiting it out",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func teardownCancelsTheBackoff() async throws {
         let clock = EventDrivenTestClock()
         let stub = ScriptedHolderDaemon(attach: { _ in
             throw DaemonClientError.rpcError("attach failed: no live holder reader", code: nil)
         })
-        let fixture = makeFixture(clock: clock, stub: stub)
+        let fixture = try makeFixture(clock: clock, stub: stub)
         defer { fixture.tearDown() }
         let finished = Flag()
 

@@ -72,12 +72,14 @@ not name one. So samples go to an arm by terminal id, and each id's engine is
 read from the app's own log (`com.tbd.app`, category `terminalEngine`), from
 the running TBDApp's launch until now. While the libghostty engine is on, the
 app logs a `.notice` line for every terminal build, naming the engine that
-build got. A switch's rebuild and a build that fell back log one too. The app
-also logs a line whenever the engine's flag changes, at launch included:
+build got. A switch's rebuild logs one too, and so does a build whose
+libghostty engine could not start, which leaves the terminal on no engine.
+The app also logs a line whenever the engine's flag changes, at launch
+included:
 
     libghostty engine active for <id>
     SwiftTerm engine active for <id>
-    libghostty engine unavailable for <id>, fell back to SwiftTerm: <reason>
+    libghostty engine unavailable for <id>: <reason>
     libghostty engine experiment turned on
     libghostty engine experiment turned off
 
@@ -403,16 +405,13 @@ ENGINE_RECHECK_SETTLE_SECONDS = 3.0
 # The app's `.notice` build lines, as `TerminalEngineNotice.message`
 # (`Sources/TBDApp/Terminal/Engine/TerminalEngineFactory.swift`) words them,
 # and the arm each one puts its terminal on. A terminal whose libghostty
-# engine could not start logs only the fallback line, so that line puts it on
-# SwiftTerm. The ids are UUIDs, so a local PTY's lines ("... for a local PTY")
-# match none.
+# engine could not start shows a placard and runs no engine, so its line puts
+# it on "none", which is neither arm. The ids are UUIDs, so a local PTY's
+# lines ("... for a local PTY") match none.
 ENGINE_LINE_PATTERNS = (
     (re.compile(r"^libghostty engine active for (?P<terminal>\S+)$"), "libghostty"),
     (re.compile(r"^SwiftTerm engine active for (?P<terminal>\S+)$"), "swiftterm"),
-    (
-        re.compile(r"^libghostty engine unavailable for (?P<terminal>[^\s,]+), fell back to SwiftTerm: "),
-        "swiftterm",
-    ),
+    (re.compile(r"^libghostty engine unavailable for (?P<terminal>[^\s:]+): "), "none"),
 )
 # The line the app logs when the flag's value changes, from the same place.
 FLAG_LINE_PATTERN = re.compile(r"^libghostty engine experiment turned (?P<state>on|off)$")
@@ -432,7 +431,7 @@ class EngineLine:
 
     at: datetime.datetime
     terminal: str  # lowercase
-    engine: str  # the arm label: "swiftterm" or "libghostty"
+    engine: str  # the arm label, "swiftterm" or "libghostty", or "none"
     message: str
 
 

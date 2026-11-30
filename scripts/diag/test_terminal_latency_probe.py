@@ -88,8 +88,8 @@ def swiftterm(when: float, terminal: str, **kwargs) -> str:
     return record(when, f"SwiftTerm engine active for {terminal}", **kwargs)
 
 
-def fallback(when: float, terminal: str) -> str:
-    return record(when, f"libghostty engine unavailable for {terminal}, fell back to SwiftTerm: metalUnavailable")
+def unavailable(when: float, terminal: str) -> str:
+    return record(when, f"libghostty engine unavailable for {terminal}: metalUnavailable")
 
 
 def flag(when: float, enabled: bool) -> str:
@@ -298,13 +298,13 @@ class EngineCheckTests(unittest.TestCase):
         # Switched back to libghostty: no longer a SwiftTerm arm.
         self.assertIn("puts it on libghostty", refusal(self, STANDARD_ENGINE_LINES + [libghostty(30, SWIFTTERM_ID)]))
 
-    def test_a_fallback_puts_its_terminal_on_swiftterm(self):
-        # Read even without the SwiftTerm line that follows it.
-        message = refusal(self, STANDARD_ENGINE_LINES + [fallback(30, GHOSTTY_ID)])
+    def test_an_unavailable_engine_puts_its_terminal_on_neither_arm(self):
+        message = refusal(self, STANDARD_ENGINE_LINES + [unavailable(30, GHOSTTY_ID)])
         self.assertIn(f"libghostty arm {GHOSTTY_ID}: its latest engine line", message)
-        self.assertIn("puts it on swiftterm", message)
-        fell_back = [fallback(15, SWIFTTERM_ID), libghostty(11, GHOSTTY_ID)]
-        self.assertEqual(confirm(fell_back)["swiftterm"].at, at(15))
+        self.assertIn("puts it on none", message)
+        message = refusal(self, STANDARD_ENGINE_LINES + [unavailable(30, SWIFTTERM_ID)])
+        self.assertIn(f"swiftterm arm {SWIFTTERM_ID}: its latest engine line", message)
+        self.assertIn("puts it on none", message)
 
     def test_a_flag_line_after_an_arms_evidence_refuses_it(self):
         # Off and on again after both builds: either arm may have been rebuilt
@@ -329,7 +329,7 @@ class EngineCheckTests(unittest.TestCase):
 
     def test_another_terminals_lines_do_not_matter(self):
         other = "9E9E9E9E-0000-4000-8000-000000000005"
-        lines = STANDARD_ENGINE_LINES + [fallback(30, other), swiftterm(31, other)]
+        lines = STANDARD_ENGINE_LINES + [unavailable(30, other), swiftterm(31, other)]
         self.assertEqual(confirm(lines)["libghostty"].at, at(11))
 
     def test_lines_from_another_app_process_are_ignored(self):
@@ -360,7 +360,7 @@ class EngineCheckTests(unittest.TestCase):
             json.dumps(["a", "list"]),
             record(5, "libghostty engine active for a local PTY"),
             record(6, "SwiftTerm engine active for a local PTY"),
-            record(7, "libghostty engine unavailable for a local PTY, fell back to SwiftTerm: x"),
+            record(7, "libghostty engine unavailable for a local PTY: x"),
             record(8, f"libghostty engine active for {GHOSTTY_ID}", category="terminallatency"),
             record(9, "libghostty engine experiment turned sideways"),
             *STANDARD_ENGINE_LINES,

@@ -1,15 +1,13 @@
-/// The DA1, DA2 and XTVERSION answers TBD's terminals give, whichever engine draws them: the
-/// bytes SwiftTerm answers with at the fork revision TBD pins.
+/// The DA1, DA2 and XTVERSION answers TBD's terminals give, in the app's engine and in the
+/// daemon's emulator alike: the bytes SwiftTerm answered with at the fork revision TBD pinned.
 ///
 /// Frozen, not read from a terminal at run time. A program that keys features off the
 /// terminal's name could change behaviour if the answer changed, so TBD keeps answering as it
-/// always has, through an engine change and after SwiftTerm is gone. The answer must not
-/// disappear either: Claude Code turns on synchronized output (DEC 2026) only when XTVERSION is
-/// answered.
+/// always has. The answer must not disappear either: Claude Code turns on synchronized output
+/// (DEC 2026) only when XTVERSION is answered.
 ///
-/// While SwiftTerm is still linked, a test holds these bytes to
-/// `SwiftTermDeviceIdentity.rawAnswers()`, SwiftTerm's own answers, byte for byte. Stream D of
-/// the SwiftTerm retirement deletes `rawAnswers()` and keeps these constants. Design:
+/// `TerminalEngineIdentityTests` pins each reply to a byte array written out in hex, and checks
+/// that a libghostty terminal answers with them. Design:
 /// `docs/specs/2026-11-13-swiftterm-retirement-design.md`, "Device identity".
 package enum TerminalDeviceIdentity {
     /// The reply to DA1 (`CSI c`): a VT525 (65) with sixel (4), 132 columns (1), a printer (2),

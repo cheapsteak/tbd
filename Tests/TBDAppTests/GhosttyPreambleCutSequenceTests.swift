@@ -29,13 +29,12 @@ struct GhosttyPreambleCutSequenceTests {
     @Test("A cut OSC 8 puts no hyperlink on the cells the preamble writes",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aCutLinkDoesNotReachThePreamble() throws {
-        let used = EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Link.Used")
-        let control = EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Link.Control")
+        let used = try EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Link.Used")
+        let control = try EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Link.Control")
         defer {
             used.tearDown()
             control.tearDown()
         }
-        try Self.requireGhostty(used, control)
         let preamble = Data("\u{1b}[Hrestored".utf8)
 
         used.feed("$ cat links\r\n\(Self.cutLink)")
@@ -58,13 +57,12 @@ struct GhosttyPreambleCutSequenceTests {
     @Test("A cut UTF-8 character leaves no replacement character on the preamble's screen",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aCutCharacterDoesNotReachThePreamble() throws {
-        let used = EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Character.Used")
-        let control = EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Character.Control")
+        let used = try EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Character.Used")
+        let control = try EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.Character.Control")
         defer {
             used.tearDown()
             control.tearDown()
         }
-        try Self.requireGhostty(used, control)
         // Writes on row 1 only, so row 0 shows whatever the preamble's first ESC left at home.
         let preamble = Data("\u{1b}[2;1Hrestored".utf8)
 
@@ -93,9 +91,8 @@ struct GhosttyPreambleCutSequenceTests {
     @Test("The reply a CAN provokes from a cut DECRQSS never reaches send",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func theCansReplyStaysMuted() async throws {
-        let fixture = EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.StatusRequest")
+        let fixture = try EngineUnderTest(kind: .ghostty, label: "GhosttyPreambleCut.StatusRequest")
         defer { fixture.tearDown() }
-        try Self.requireGhostty(fixture)
 
         fixture.feed(Self.cutStatusRequest)
         try #require(!fixture.engine.isAtSequenceBoundary, "the cut DECRQSS left the parser between sequences")
@@ -116,13 +113,6 @@ struct GhosttyPreambleCutSequenceTests {
     }
 
     // MARK: - Helpers
-
-    /// A libghostty build that fell back would run these against SwiftTerm.
-    private static func requireGhostty(_ fixtures: EngineUnderTest...) throws {
-        for fixture in fixtures {
-            try #require(fixture.engine is GhosttyEngine, "asked for libghostty, the factory built \(type(of: fixture.engine))")
-        }
-    }
 
     /// Row `row`'s text and the hyperlinks on its first eight cells, the length of "restored",
     /// in one hold.

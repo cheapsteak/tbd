@@ -5,6 +5,7 @@ import TBDShared
 import Testing
 
 @testable import TBDApp
+@testable import TBDGhosttyTerminal
 import TestSupport
 
 /// Keyboard focus at the moment a holder-backed panel goes live.
@@ -27,10 +28,12 @@ import TestSupport
 /// hooks rather than by synthesizing a click that nothing in this process
 /// would dispatch.
 ///
-/// Tier 2: a real `TBDTerminalView` in a real window, the real reader thread —
-/// no daemon, no tmux, no pty. The suite limit is a hang guard only, and takes
-/// the shared dial.
-@Suite("A holder panel takes keyboard focus when its attach goes live", .fastPassBounded)
+/// Tier 2: a libghostty engine built through the factory, in a real window,
+/// and the real reader thread — no daemon, no tmux, no pty. The suite limit is
+/// a hang guard only, and takes the shared dial.
+@Suite(
+    "A holder panel takes keyboard focus when its attach goes live", .fastPassBounded,
+    .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 struct HolderPanelFocusTests {
 
     private static let generation: UInt64 = 7
@@ -63,18 +66,34 @@ struct HolderPanelFocusTests {
     private final class Fixture {
         let state: AppState
         let coordinator: TerminalPanelRepresentable.Coordinator
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let window: NSWindow
         let tabCloseContext: TabCloseContext
         private let sessionEnd: Int32
         let defaults: UserDefaults
         private let suite: TestDefaultsSuite
 
+        /// The engine's view, the one the window's first responder is
+        /// compared with.
+        var view: GhosttyTerminalView { engine.terminalView }
+
         init() throws {
             // Enough of an application for AppKit to have an app object;
             // `NSWindow` reaches for one. Same reason `OffscreenHost` does it.
             _ = NSApplication.shared
+
+            // Built first, so a machine that cannot start libghostty leaves
+            // no descriptor open behind it.
+            let suite = TestDefaultsSuite("TBDAppTests.HolderPanelFocus")
+            do {
+                engine = try EngineTestSupport.makeGhosttyEngine(
+                    appearance: AppearanceSettings(defaults: suite.defaults))
+            } catch {
+                suite.tearDown()
+                throw error
+            }
+            self.suite = suite
+            defaults = suite.defaults
 
             var pair: [Int32] = [-1, -1]
             #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
@@ -96,30 +115,16 @@ struct HolderPanelFocusTests {
             let terminalID = UUID()
             tabCloseContext = TabCloseContext(worktreeID: worktreeID, tabID: terminalID)
 
-            suite = TestDefaultsSuite("TBDAppTests.HolderPanelFocus")
-            defaults = suite.defaults
             state = AppState(userDefaults: defaults)
-            state.terminals[worktreeID] = [Terminal(
+            state.terminals[worktreeID] = [TBDShared.Terminal(
                 id: terminalID, worktreeID: worktreeID, tmuxWindowID: "", tmuxPaneID: "",
                 label: "Shell", kind: .shell, transport: .holder)]
-
-            view = TBDTerminalView(
-                frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-                font: TBDTerminalView.defaultMonospaceFont,
-                appearance: AppearanceSettings(defaults: defaults))
-            engine = SwiftTermEngine(view: view)
 
             // Borderless, far off every plausible display, never ordered front
             // and never made key: the window exists so the view has one, not so
             // anything is seen. A ground view under the terminal mirrors how
             // production mounts it — a subview, not the content view itself.
-            window = NSWindow(
-                contentRect: NSRect(x: -20_000, y: -20_000, width: 600, height: 300),
-                styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            let ground = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
-            ground.addSubview(view)
-            window.contentView = ground
+            window = EngineTestSupport.mount(engine.view, size: NSSize(width: 600, height: 300))
 
             coordinator = TerminalPanelRepresentable.Coordinator()
             coordinator.appState = state
@@ -165,20 +170,31 @@ struct HolderPanelFocusTests {
 
         private var scratchDirectories: [URL] = []
 
+        /// Clears the screen and writes `text` from the top-left cell.
+        func show(_ text: String) async {
+            engine.feed(Array("\u{1b}[H\u{1b}[2J\(text)".utf8)[...])
+            await EngineTestSupport.settle()
+        }
+
+        /// Whether the terminal holds a selection.
+        var hasSelection: Bool { view.terminal.copySelectionText() != nil }
+
         /// Puts a real file's path on the grid's first row and returns a point
         /// on it. Relative to the worktree, so the path fits on one row, and
-        /// `./`-led, so SwiftTerm's own implicit-link detection matches it too
-        /// — the second opener a handled Cmd+click must not reach.
-        func showClickablePath() throws -> CGPoint {
+        /// `./`-led, so the engine's link detection, which opens at the
+        /// release, matches it too — the second opener a handled Cmd+click
+        /// must not reach.
+        func showClickablePath() async throws -> CGPoint {
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("tbd-cmdclick-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             scratchDirectories.append(directory)
             try Data("x".utf8).write(to: directory.appendingPathComponent("notes.txt"))
-            view.worktreePath = directory.path
-            view.feed(text: "\u{1b}[H\u{1b}[2J./notes.txt")
-            let cell = view.cellDimensions()
-            return CGPoint(x: cell.width * 2.5, y: view.bounds.height - cell.height * 0.5)
+            engine.configuration.worktreePath = directory.path
+            await show("./notes.txt")
+            // The view is flipped: row 0 is at the top.
+            let cell = engine.cellSize
+            return CGPoint(x: cell.width * 2.5, y: cell.height * 0.5)
         }
 
         func tearDown() {
@@ -186,8 +202,7 @@ struct HolderPanelFocusTests {
                 try? FileManager.default.removeItem(at: directory)
             }
             coordinator.cleanup()
-            window.contentView = nil
-            window.close()
+            EngineTestSupport.unmount(window)
             if sessionEnd >= 0 { Darwin.close(sessionEnd) }
             suite.tearDown()
         }
@@ -305,14 +320,14 @@ struct HolderPanelFocusTests {
         try await fixture.waitForFirstResponder()
         var opened: [String] = []
         fixture.coordinator.onFilePathClicked = { opened.append($0) }
-        let point = try fixture.showClickablePath()
+        let point = try await fixture.showClickablePath()
 
         fixture.coordinator.shouldSuppressEvents = { true }
         fixture.view.mouseDown(with: fixture.mouseEvent(.leftMouseDown, at: point, [.command]))
         #expect(opened.isEmpty, """
             a Cmd+click beside a transcript overlay opened a path in the terminal behind it
             """)
-        #expect(!fixture.view.pressBypassesSwiftTerm)
+        #expect(fixture.view.hostDeclinedPress, "the panel did not decline the press under the overlay")
         fixture.view.mouseUp(with: fixture.mouseEvent(.leftMouseUp, at: point))
 
         fixture.coordinator.shouldSuppressEvents = { false }
@@ -322,7 +337,7 @@ struct HolderPanelFocusTests {
     }
 
     @MainActor
-    @Test("a Cmd+click on a path opens it once, and its release stays out of SwiftTerm")
+    @Test("a Cmd+click on a path opens it once, at the press")
     func aCommandClickOpensAPathOnce() async throws {
         let fixture = try Fixture()
         defer { fixture.tearDown() }
@@ -332,18 +347,16 @@ struct HolderPanelFocusTests {
 
         var opened: [String] = []
         fixture.coordinator.onFilePathClicked = { opened.append($0) }
-        let point = try fixture.showClickablePath()
+        let point = try await fixture.showClickablePath()
 
         fixture.view.mouseDown(with: fixture.mouseEvent(.leftMouseDown, at: point, [.command]))
         #expect(opened.count == 1, "the Cmd+click on a path did not open it on mouse-down")
-        #expect(fixture.view.pressBypassesSwiftTerm)
 
         fixture.view.mouseUp(with: fixture.mouseEvent(.leftMouseUp, at: point, [.command]))
         #expect(opened.count == 1, """
-            the release of a Cmd+click TBD had already handled reached SwiftTerm, whose own link \
-            detection opened the same path again: \(opened)
+            the release of a Cmd+click TBD had already handled reached the engine's link \
+            detection, which opened the same path again: \(opened)
             """)
-        #expect(!fixture.view.pressBypassesSwiftTerm)
     }
 
     @MainActor
@@ -355,16 +368,16 @@ struct HolderPanelFocusTests {
         let point = CGPoint(x: 10, y: 10)
         let activating = fixture.mouseEvent(.leftMouseDown, at: point, eventNumber: 42)
         #expect(!fixture.view.acceptsFirstMouse(for: activating), """
-            a terminal with no panel routing took the activating click, which only SwiftTerm \
-            would then see
+            a terminal with no panel routing took the click that activates its window, so the \
+            claim below could not be told from the view's default
             """)
 
         await fixture.attach()
         try await fixture.waitForFirstResponder()
-        fixture.view.feed(text: "\u{1b}[H\u{1b}[2Jselect me")
+        await fixture.show("select me")
         fixture.window.makeFirstResponder(nil)
-        fixture.view.selectAll()
-        #expect(fixture.view.selectionActive)
+        fixture.view.selectAll(nil)
+        #expect(fixture.hasSelection)
 
         #expect(fixture.view.acceptsFirstMouse(for: activating))
         fixture.view.mouseDown(with: activating)
@@ -373,7 +386,7 @@ struct HolderPanelFocusTests {
         #expect(fixture.window.firstResponder === fixture.view, """
             the click that brought the window forward did not focus the terminal under it
             """)
-        #expect(fixture.view.selectionActive, """
+        #expect(fixture.hasSelection, """
             the click that brought the window forward dropped the selection the user came back \
             to copy
             """)
@@ -387,12 +400,12 @@ struct HolderPanelFocusTests {
         fixture.view.mouseDown(with: commandActivating)
         fixture.view.mouseUp(
             with: fixture.mouseEvent(.leftMouseUp, at: point, [.command], eventNumber: 44))
-        #expect(fixture.view.selectionActive, "an activating Cmd+click on plain text dropped the selection")
+        #expect(fixture.hasSelection, "an activating Cmd+click on plain text dropped the selection")
 
         // Any later click in the now-key window is an ordinary one.
         fixture.view.mouseDown(with: fixture.mouseEvent(.leftMouseDown, at: point, eventNumber: 43))
         fixture.view.mouseUp(with: fixture.mouseEvent(.leftMouseUp, at: point, eventNumber: 43))
-        #expect(!fixture.view.selectionActive)
+        #expect(!fixture.hasSelection)
     }
 
     @MainActor
@@ -405,12 +418,11 @@ struct HolderPanelFocusTests {
         try await fixture.waitForFirstResponder()
         var opened: [String] = []
         fixture.coordinator.onFilePathClicked = { opened.append($0) }
-        let point = try fixture.showClickablePath()
-        // Rewrite the row as an OSC 8 hyperlink to the same file: TBD's own
-        // Cmd+click handling defers those to SwiftTerm's mouse-up.
-        let target = fixture.view.worktreePath + "/notes.txt"
-        fixture.view.feed(
-            text: "\u{1b}[H\u{1b}[2J\u{1b}]8;;file://\(target)\u{1b}\\open me\u{1b}]8;;\u{1b}\\")
+        let point = try await fixture.showClickablePath()
+        // Rewrite the row as an OSC 8 hyperlink to the same file: the view
+        // opens one of those at the release, not the press.
+        let target = fixture.engine.configuration.worktreePath + "/notes.txt"
+        await fixture.show("\u{1b}]8;;file://\(target)\u{1b}\\open me\u{1b}]8;;\u{1b}\\")
 
         let down = fixture.mouseEvent(.leftMouseDown, at: point, [.command], eventNumber: 7)
         #expect(fixture.view.acceptsFirstMouse(for: down))
@@ -422,38 +434,6 @@ struct HolderPanelFocusTests {
             the Cmd+click that brought the window forward landed on an OSC 8 link and opened \
             nothing: \(opened)
             """)
-    }
-
-    /// Stands in for SwiftTerm's Metal surface: a full-size subview backed by
-    /// a `CAMetalLayer`, with no `hitTest` override of its own.
-    private final class MetalSurfaceStandIn: NSView {
-        override func makeBackingLayer() -> CALayer { CAMetalLayer() }
-    }
-
-    @MainActor
-    @Test("a click on the Metal render surface hit-tests to the terminal")
-    func theMetalSurfaceHitTestsToTheTerminal() throws {
-        let fixture = try Fixture()
-        defer { fixture.tearDown() }
-
-        let surface = MetalSurfaceStandIn(frame: fixture.view.bounds)
-        surface.wantsLayer = true
-        fixture.view.addSubview(surface)
-        let plain = NSView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
-        fixture.view.addSubview(plain)
-        defer {
-            surface.removeFromSuperview()
-            plain.removeFromSuperview()
-        }
-
-        // `hitTest` takes a point in the superview's coordinates.
-        let onSurface = fixture.view.convert(CGPoint(x: 300, y: 150), to: fixture.view.superview)
-        #expect(fixture.view.hitTest(onSurface) === fixture.view, """
-            the Metal surface took the hit, so AppKit asked it rather than the terminal whether \
-            to accept the click that activates the window
-            """)
-        let onPlain = fixture.view.convert(CGPoint(x: 10, y: 10), to: fixture.view.superview)
-        #expect(fixture.view.hitTest(onPlain) === plain)
     }
 
     @MainActor
@@ -468,15 +448,15 @@ struct HolderPanelFocusTests {
         // A split sibling in the same tab: it shares the close context and,
         // like any panel terminal, clears it when it resigns first responder.
         // AppKit resigns it before the clicked view becomes first responder.
-        let sibling = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 100, height: 100),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: fixture.defaults))
+        let siblingEngine = try EngineTestSupport.makeGhosttyEngine(
+            appearance: AppearanceSettings(defaults: fixture.defaults),
+            frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let sibling = siblingEngine.terminalView
         fixture.view.superview?.addSubview(sibling)
         defer { sibling.removeFromSuperview() }
         let state = fixture.state
         let context = fixture.tabCloseContext
-        sibling.onFocusChange = { focused in
+        sibling.onFirstResponderChanged = { focused in
             if !focused, state.focusedTabCloseContext == context { state.focusedTabCloseContext = nil }
         }
         fixture.window.makeFirstResponder(sibling)
@@ -521,7 +501,7 @@ struct HolderPanelFocusTests {
 
         await fixture.attach()
         #expect(fixture.view.onMouseDownClaimFocus != nil)
-        #expect(fixture.view.onFocusChange != nil)
+        #expect(fixture.view.onFirstResponderChanged != nil)
 
         fixture.coordinator.cleanup()
 
@@ -529,6 +509,6 @@ struct HolderPanelFocusTests {
             the click routing outlived the panel: a click on the released view would still write \
             its tab as the focused one
             """)
-        #expect(fixture.view.onFocusChange == nil)
+        #expect(fixture.view.onFirstResponderChanged == nil)
     }
 }

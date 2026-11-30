@@ -24,14 +24,17 @@ import TestSupport
 /// peer end in this process is closed. A `read` that would block instead means
 /// the panel is still on it.
 ///
-/// Tier 2: a real `TBDTerminalView`, the real reader thread, the real
-/// serialization — no daemon, no tmux, no pty.
+/// Tier 2: a real libghostty engine, the real reader thread, the real
+/// serialization — no daemon, no tmux, no pty. The suite runs only where
+/// libghostty can start. What a handback carries is read back by replaying it
+/// into a SwiftTerm terminal, a receiver that has never seen the session.
 ///
 /// The suite limit is a hang guard, nothing more: a handback that never happens
 /// leaves the test parked on its socketpair read rather than failing. It
 /// therefore takes the shared dial rather than a number of its own — see
 /// `.fastPassBounded` in `Tests/TestSupport/ClockTestSupport.swift`.
-@Suite("A holder panel hands its session back when it detaches", .fastPassBounded)
+@Suite("A holder panel hands its session back when it detaches", .fastPassBounded,
+       .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 struct HolderDetachHandbackTests {
 
     private static let generation: UInt64 = 11
@@ -158,8 +161,7 @@ struct HolderDetachHandbackTests {
     private final class Fixture {
         let state: AppState
         let coordinator: TerminalPanelRepresentable.Coordinator
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let stub: StubHolderAttach
         let worktreeID: UUID
         let terminalID: UUID
@@ -213,13 +215,22 @@ struct HolderDetachHandbackTests {
             state = AppState()
             state.terminals[worktreeID] = [tab.row(id: terminalID, worktreeID: worktreeID)]
 
-            suite = TestDefaultsSuite("TBDAppTests.HolderDetachHandback")
+            let suite = TestDefaultsSuite("TBDAppTests.HolderDetachHandback")
+            let engine: GhosttyEngine
+            do {
+                engine = try EngineTestSupport.makeGhosttyEngine(
+                    appearance: AppearanceSettings(defaults: suite.defaults),
+                    frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+            } catch {
+                // Nothing else would close the pair or remove the defaults.
+                Darwin.close(pair[0])
+                Darwin.close(pair[1])
+                suite.tearDown()
+                throw error
+            }
+            self.suite = suite
             defaults = suite.defaults
-            view = TBDTerminalView(
-                frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-                font: TBDTerminalView.defaultMonospaceFont,
-                appearance: AppearanceSettings(defaults: defaults))
-            engine = SwiftTermEngine(view: view)
+            self.engine = engine
 
             stub = StubHolderAttach(
                 attachment: HolderAttachment(
@@ -248,11 +259,10 @@ struct HolderDetachHandbackTests {
             // attempt hands back, and the stub vends the same descriptor every
             // time it is asked, so a retry would reuse one its reader closed.
             coordinator.holderAttachRetryDelays = []
-            // Both halves of what `makeNSView` wires, and both are
-            // load-bearing here: the coordinator serializes through the engine
-            // it holds, and the engine, the view's delegate, routes its
-            // terminal's replies on to the coordinator — the handback's DECRQM
-            // answers are caught on that path, in the engine.
+            // Both halves of what `makeNSView` wires: the coordinator
+            // serializes through the engine it holds, and the engine routes its
+            // terminal's replies on to the coordinator, among them the answer to
+            // a query the session sends as the panel closes.
             coordinator.engine = engine
             engine.delegate = coordinator
         }
@@ -331,7 +341,7 @@ struct HolderDetachHandbackTests {
 
         /// One viewport row, read through the production locked accessor.
         func rowText(_ row: Int) -> String {
-            view.withTerminal { $0.getLine(row: row)?.translateToString(trimRight: true) ?? "" }
+            engine.withScreen { $0.lineText(row: row) } ?? ""
         }
 
         func tearDown() {
@@ -532,12 +542,12 @@ struct HolderDetachHandbackTests {
         #expect(painted.contains("WHILE-ATTACHED"), """
             what the session wrote while the viewer owned it did not come back: \(painted)
             """)
-        // The other direction of the same probe, and the one that corrupts a
-        // screen rather than losing an option: this panel changed no modes, so
-        // the two whose default is ON must come back ON. A handback whose
-        // DECRQM answers never arrived reports every mode "reset", which hands
-        // the daemon autowrap off and the cursor hidden — and no assertion on a
-        // mode the test itself turned *off* can see that.
+        // The other direction of the modes test below, and the one that
+        // corrupts a screen rather than losing an option: this panel changed no
+        // modes, so the two whose default is ON must come back ON. A handback
+        // that reported every mode "reset" would hand the daemon autowrap off
+        // and the cursor hidden — and no assertion on a mode the test itself
+        // turned *off* can see that.
         let state = replay.capturedState()
         #expect(state.wraparound, "the handback turned autowrap off on a session that had it on")
         #expect(state.cursorVisible, "the handback hid the cursor on a session that had it visible")
@@ -578,15 +588,14 @@ struct HolderDetachHandbackTests {
             """)
     }
 
-    /// The handback feeds its `DECRQM` probe into this terminal's parser, so
-    /// the panel must not close part-way through one of the session's
-    /// sequences: the probe's first `ESC` would end it early here, and the
-    /// rest, left on the pty, would print as text in the daemon's emulator,
-    /// whose parser starts in the ground state. The rest is written just after
-    /// the reader has left its loop, so only a reader that reads on until the
-    /// sequence ends can put it in the handback. On a clock that never moves,
-    /// so the wait can end only by the sequence ending, however long a loaded
-    /// machine keeps the reader thread from its first look.
+    /// The panel must not close part-way through one of the session's
+    /// sequences: the rest, left on the pty, would never reach the handback,
+    /// and what the session wrote after it would be missing from the screen
+    /// the daemon resumes. The rest is written just after the reader has left
+    /// its loop, so only a reader that reads on until the sequence ends can put
+    /// it in the handback. On a clock that never moves, so the wait can end
+    /// only by the sequence ending, however long a loaded machine keeps the
+    /// reader thread from its first look.
     @MainActor
     @Test("the handback waits for a sequence the session is part-way through")
     func theHandbackWaitsForAnOpenSequence() async throws {
@@ -600,11 +609,11 @@ struct HolderDetachHandbackTests {
             "the session's half-written title to reach the panel",
             observed: {
                 await MainActor.run {
-                    "row0=\(fixture.rowText(0)) between sequences=\(fixture.view.isAtSequenceBoundary)"
+                    "row0=\(fixture.rowText(0)) between sequences=\(fixture.engine.isAtSequenceBoundary)"
                 }
             }
         ) {
-            await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.view.isAtSequenceBoundary }
+            await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.engine.isAtSequenceBoundary }
         }
 
         fixture.coordinator.cleanup()
@@ -640,7 +649,7 @@ struct HolderDetachHandbackTests {
             "the session's half-written title to reach the panel",
             observed: { await MainActor.run { "row0=\(fixture.rowText(0))" } }
         ) {
-            await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.view.isAtSequenceBoundary }
+            await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.engine.isAtSequenceBoundary }
         }
 
         fixture.coordinator.cleanup()
@@ -667,7 +676,7 @@ struct HolderDetachHandbackTests {
         fixture.stub.beforeReadyReturns = {
             await MainActor.run { fixture.sessionWrites("BEFORE\r\n\u{1b}]0;HALF-OF-A-") }
             _ = try? await waitFor("the session's half-written title to reach the panel") {
-                await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.view.isAtSequenceBoundary }
+                await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.engine.isAtSequenceBoundary }
             }
             await MainActor.run { coordinator.cleanup() }
         }
@@ -700,7 +709,7 @@ struct HolderDetachHandbackTests {
         fixture.stub.beforeReadyReturns = {
             await MainActor.run { fixture.sessionWrites("BEFORE\r\n\u{1b}]0;HALF-OF-A-") }
             _ = try? await waitFor("the session's half-written title to reach the panel") {
-                await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.view.isAtSequenceBoundary }
+                await MainActor.run { fixture.rowText(0) == "BEFORE" && !fixture.engine.isAtSequenceBoundary }
             }
         }
 
@@ -727,36 +736,25 @@ struct HolderDetachHandbackTests {
         await fixture.attach()
 
         // A state no default terminal is in, and deliberately including two
-        // modes whose default is ON: an unanswered DECRQM reads as "reset", so
-        // wraparound and cursor-visible are where a probe that returns nothing
-        // corrupts the screen rather than merely losing an option.
+        // modes whose default is ON, so a handback that left them at their
+        // default fails here as well as one that lost an option.
         //
         // The scroll region is kept well inside the grid — the view's row count
         // comes from its frame and its font metrics, and DECSTBM whose bottom
         // exceeds the grid is ignored outright, which would make this fixture
-        // assert nothing while looking correct.
-        //
-        // **Written repeatedly until it sticks**, which is a property of the
-        // view rather than a timing fudge: SwiftTerm defers a frame-driven
-        // resize to a later turn, and `Buffer.resize` rebuilds the scroll
-        // region from the new geometry — `scrollTop = 0`, `scrollBottom =
-        // rows - 1` — so a resize landing after the session's DECSTBM wipes
-        // exactly the state the settle condition below checks for. The loop is
-        // bounded and the assertion below is on the state that was actually
-        // observed.
-        var settled = false
-        for _ in 0..<40 where !settled {
-            fixture.sessionWrites(
-                "\u{1b}[?7l\u{1b}[?25l\u{1b}[?1004h\u{1b}[?1006h\u{1b}[4h\u{1b}[3;10rMODES-SET")
-            try? await Task.sleep(for: .milliseconds(50))
-            settled = fixture.view.withTerminal { $0.buffer.scrollTop } == 2
-                && fixture.rowText(0).contains("MODES-SET")
+        // assert nothing while looking correct. The view, outside a window,
+        // took its grid from its frame at once, so no later resize resets the
+        // region.
+        fixture.sessionWrites(
+            "\u{1b}[?7l\u{1b}[?25l\u{1b}[?1004h\u{1b}[?1006h\u{1b}[4h\u{1b}[3;10rMODES-SET")
+        // The reader feeds in order, so once the text shows, every mode
+        // before it in the same write has been parsed.
+        try await waitFor(
+            "the session's mode changes to reach the panel's terminal",
+            observed: { await MainActor.run { "row0=\(fixture.rowText(0))" } }
+        ) {
+            await MainActor.run { fixture.rowText(0).contains("MODES-SET") }
         }
-        #expect(settled, """
-            the session's mode changes never reached the panel's terminal, so the handback below \
-            would assert nothing: row0=\(fixture.rowText(0)) \
-            scrollTop=\(fixture.view.withTerminal { $0.buffer.scrollTop })
-            """)
 
         fixture.coordinator.cleanup()
         try await waitForDetach(fixture)
@@ -774,22 +772,6 @@ struct HolderDetachHandbackTests {
                 "the scroll region did not survive the handback: \(state.scrollTop)-\(state.scrollBottom)")
     }
 
-    /// The mode probe is a batch, so every answer arrives concatenated with
-    /// every other one. Anchoring on the CSI introducer is what keeps mode 7
-    /// from being read out of mode 1007's answer — asserted directly, because
-    /// the whole-panel test above would still pass if two modes happened to
-    /// agree.
-    @Test("a batched mode reply is read per mode, not by substring")
-    func recordedRepliesAreAnchoredOnTheIntroducer() {
-        let replies = RecordedModeReplies(
-            bytes: [UInt8]("\u{1b}[?1007;1$y\u{1b}[?7;2$y\u{1b}[?25;1$y\u{1b}[4;1$y".utf8))
-        #expect(replies.requestMode(7, decPrivate: true) == 2)
-        #expect(replies.requestMode(1007, decPrivate: true) == 1)
-        #expect(replies.requestMode(25, decPrivate: true) == 1)
-        #expect(replies.requestMode(4, decPrivate: false) == 1)
-        #expect(replies.requestMode(69, decPrivate: true) == nil)
-    }
-
     // MARK: - The viewer state a detach must release
 
     /// A paste lease outliving its panel is not a leak of memory but of
@@ -803,9 +785,9 @@ struct HolderDetachHandbackTests {
         await fixture.attach()
 
         // Opened through the production classifier — the marker goes in as its
-        // own chunk, exactly as SwiftTerm delivers it — rather than by calling
-        // `beginUserPaste()`, which would bypass the detection entirely.
-        fixture.engine.send(source: fixture.view, data: EscapeSequences.bracketedPasteStart[...])
+        // own chunk, as the engine hands one to its delegate — rather than by
+        // calling `beginUserPaste()`, which would bypass the detection entirely.
+        fixture.coordinator.engine(fixture.engine, send: EscapeSequences.bracketedPasteStart[...])
         #expect(fixture.coordinator.outgoingQueueForTesting.isPasteOpenForTesting,
                 "the fixture never opened a paste, so the release below would prove nothing")
 
@@ -851,7 +833,7 @@ struct HolderDetachHandbackTests {
         let fixture = try Fixture(readyFails: true)
         defer { fixture.tearDown() }
 
-        fixture.engine.send(source: fixture.view, data: EscapeSequences.bracketedPasteStart[...])
+        fixture.coordinator.engine(fixture.engine, send: EscapeSequences.bracketedPasteStart[...])
         #expect(fixture.coordinator.outgoingQueueForTesting.isPasteOpenForTesting,
                 "the fixture never opened a paste, so the release below would prove nothing")
 

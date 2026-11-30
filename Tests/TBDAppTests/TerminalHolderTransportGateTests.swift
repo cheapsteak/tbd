@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import SwiftTerm
 import Testing
 @testable import TBDApp
 import TBDShared
@@ -18,8 +17,7 @@ import TestSupport
 ///   the buffer, and the ack names the attach the daemon minted.
 /// - **The ordering the attach depends on.** The preamble goes in through
 ///   `feedSnapshot`, and the reader is wired only after that feed's ingest
-///   window has closed — `feedSnapshot` lowers its flag a main-queue turn
-///   after it returns, and everything delivered while it is up is dropped
+///   window has closed — everything delivered while it is up is dropped
 ///   regardless of origin. `attach.ready` is the first thing that happens
 ///   after the reader exists, so the state observed AT the ack is the
 ///   observable form of that ordering.
@@ -28,6 +26,9 @@ import TestSupport
 ///
 /// **Nothing here talks to a live daemon.** The holder attach goes through an
 /// injected `HolderAttaching` stub over a real pipe.
+///
+/// Each case that builds a panel builds a libghostty engine, and so runs only
+/// where libghostty can start.
 // A hang guard, and it has to clear the bounded waits below, which run to
 // `TestDeadlines.saturatedPass` (120 s): a suite limit under that truncates
 // their named diagnostic into a bare "Time limit was exceeded" — measured, by
@@ -153,8 +154,7 @@ struct TerminalHolderTransportGateTests {
     private struct Panel {
         let state: AppState
         let coordinator: TerminalPanelRepresentable.Coordinator
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let worktreeID: UUID
         let terminalID: UUID
         let defaultsSuite: TestDefaultsSuite
@@ -165,11 +165,9 @@ struct TerminalHolderTransportGateTests {
     private static let preambleText = "HOLDER-PREAMBLE"
     private static let generation: UInt64 = 7
     /// An OSC 777 rides the preamble on purpose. It is the discriminator
-    /// between `feedSnapshot` and a bare `feed`: the observer that raises a
-    /// user notification is NOT a `TerminalViewDelegate` callback, so the
-    /// engine's ingest flag does not cover it — `feedSnapshot` suspends
-    /// the observation outright, and nothing else does. Replayed history must
-    /// not raise a notification for a message the agent sent minutes ago.
+    /// between `feedSnapshot` and a bare `feed`: only the snapshot ingest
+    /// keeps the notification it raises from the delegate. Replayed history
+    /// must not raise a notification for a message the agent sent minutes ago.
     private static let preamble =
         "\(preambleText)\u{1b}]777;notify;preamble;replayed history\u{07}"
     /// The same escape on the live side, as the positive control: it proves
@@ -187,7 +185,7 @@ struct TerminalHolderTransportGateTests {
         // schema's NOT NULL columns cannot be relaxed — so the panel must
         // discriminate on `transport` alone, never on those strings.
         let isHolder = transport == .holder
-        state.terminals[worktreeID] = [Terminal(
+        state.terminals[worktreeID] = [TBDShared.Terminal(
             id: terminalID,
             worktreeID: worktreeID,
             tmuxWindowID: isHolder ? "" : Self.windowID,
@@ -201,12 +199,15 @@ struct TerminalHolderTransportGateTests {
         // developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.HolderTransportGate")
         let defaults = suite.defaults
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults)
-        )
-        let engine = SwiftTermEngine(view: view)
+        let engine: GhosttyEngine
+        do {
+            engine = try EngineTestSupport.makeGhosttyEngine(
+                appearance: AppearanceSettings(defaults: defaults),
+                frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        } catch {
+            suite.tearDown()
+            throw error
+        }
 
         let coordinator = TerminalPanelRepresentable.Coordinator()
         coordinator.appState = state
@@ -216,7 +217,6 @@ struct TerminalHolderTransportGateTests {
             state: state,
             coordinator: coordinator,
             engine: engine,
-            view: view,
             worktreeID: worktreeID,
             terminalID: terminalID,
             defaultsSuite: suite
@@ -246,7 +246,7 @@ struct TerminalHolderTransportGateTests {
     /// accessor.
     @MainActor
     private func rowText(_ row: Int, _ panel: Panel) -> String {
-        panel.view.withTerminal { $0.getLine(row: row)?.translateToString(trimRight: true) ?? "" }
+        panel.engine.withScreen { $0.lineText(row: row) } ?? ""
     }
 
     /// Wires the injected attach stub onto the panel and returns it.
@@ -260,11 +260,8 @@ struct TerminalHolderTransportGateTests {
             ptyFD: fd, generation: Self.generation,
             snapshotPreamble: Data(preamble.utf8))
         let stub = StubHolderAttach(attach: { attachment }, ready: ready)
-        stub.readyProbe = { [view = panel.view] in
-            ReadyObservation(
-                firstRow: view.withTerminal {
-                    $0.getLine(row: 0)?.translateToString(trimRight: true) ?? ""
-                })
+        stub.readyProbe = { [engine = panel.engine] in
+            ReadyObservation(firstRow: engine.withScreen { $0.lineText(row: 0) } ?? "")
         }
         panel.coordinator.holderAttachClient = stub
         return stub
@@ -273,7 +270,8 @@ struct TerminalHolderTransportGateTests {
     // MARK: - startSessionClient
 
     @MainActor
-    @Test("startSessionClient attaches a holder panel to its pty and paints the screen it was handed")
+    @Test("startSessionClient attaches a holder panel to its pty and paints the screen it was handed",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func startSessionClientAttachesHolderPanel() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -285,10 +283,9 @@ struct TerminalHolderTransportGateTests {
         panel.engine.delegate = panel.coordinator
         panel.coordinator.onTerminalNotification = { title, _ in notifications.record(title) }
         let stub = attachStub(panel, fd: pty.readEnd)
-        // The ingest window is closed by a block on the main queue, so nothing
-        // reachable through the attach RPCs can observe it still open — every
-        // such probe is behind a hop that already ran that block. This is the
-        // one place the ordering is visible.
+        // The reader must be wired only once the ingest window has closed.
+        // This hook runs just before the reader starts, so it is the one place
+        // that ordering is visible.
         var ingestAtWiring: Bool?
         panel.coordinator.onHolderReaderWillStart = { [engine = panel.engine] in
             ingestAtWiring = engine.isIngestingSnapshot
@@ -342,7 +339,8 @@ struct TerminalHolderTransportGateTests {
     }
 
     @MainActor
-    @Test("startSessionClient shows the attach-failed placard when the daemon refuses a holder attach")
+    @Test("startSessionClient shows the attach-failed placard when the daemon refuses a holder attach",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func startSessionClientShowsPlacardWhenAttachRefused() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -374,7 +372,8 @@ struct TerminalHolderTransportGateTests {
     /// answer retried, the attempts would show it (and the test would take
     /// the whole backoff to say so).
     @MainActor
-    @Test("a holder attach the daemon can never serve is not retried and offers no Retry")
+    @Test("a holder attach the daemon can never serve is not retried and offers no Retry",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func startSessionClientShowsUnavailablePlacardWithoutRetry() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -397,7 +396,8 @@ struct TerminalHolderTransportGateTests {
     /// attaches again. When the daemon reports the holder gone, both claims
     /// are false, so the ended copy must replace it.
     @MainActor
-    @Test("a holder attach the daemon reports as ended shows the session-ended placard")
+    @Test("a holder attach the daemon reports as ended shows the session-ended placard",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func startSessionClientShowsEndedPlacardWhenTheHolderIsGone() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -535,7 +535,8 @@ struct TerminalHolderTransportGateTests {
     }
 
     @MainActor
-    @Test("a holder attach whose ready is refused stops reading and shows the attach-failed placard")
+    @Test("a holder attach whose ready is refused stops reading and shows the attach-failed placard",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func holderAttachWithRefusedReadyShowsPlacard() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -574,7 +575,8 @@ struct TerminalHolderTransportGateTests {
     }
 
     @MainActor
-    @Test("a holder attach waits for the predecessor's handback before it asks the daemon")
+    @Test("a holder attach waits for the predecessor's handback before it asks the daemon",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func holderAttachWaitsForPredecessorHandback() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -610,7 +612,8 @@ struct TerminalHolderTransportGateTests {
     }
 
     @MainActor
-    @Test("a holder attach with no handback in flight does not wait")
+    @Test("a holder attach with no handback in flight does not wait",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func holderAttachWithoutHandbackDoesNotWait() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }
@@ -630,7 +633,8 @@ struct TerminalHolderTransportGateTests {
     /// attaches nothing and paints no placard, so no attach is asked of the
     /// daemon for a session it cannot vend.
     @MainActor
-    @Test("a panel never attaches a row still on tmux")
+    @Test("a panel never attaches a row still on tmux",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aPanelNeverAttachesATmuxRow() async throws {
         let panel = try makePanel(transport: .tmux)
         defer { tearDown(panel) }
@@ -654,7 +658,8 @@ struct TerminalHolderTransportGateTests {
     /// takes the holder path, which paints the attach-failed placard and
     /// offers the Retry that attaches once the row is in.
     @MainActor
-    @Test("a panel whose row is not loaded offers Retry without asking the daemon")
+    @Test("a panel whose row is not loaded offers Retry without asking the daemon",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aPanelWhoseRowIsNotLoadedOffersRetry() async throws {
         let panel = try makePanel(transport: .holder)
         defer { tearDown(panel) }

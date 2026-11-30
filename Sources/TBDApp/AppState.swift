@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import SwiftUI
+import enum TBDGhosttyTerminal.TerminalCellGeometry
 import TBDShared
 import os
 
@@ -68,7 +69,7 @@ final class AppState {
     /// Reference to the global appearance settings, wired by `TBDAppMain`
     /// after both root-owned objects are constructed. Used by
     /// `mainAreaTerminalSize()` to compute initial terminal dimensions
-    /// from the user's current font, before any `TBDTerminalView` exists.
+    /// from the user's current font, before any terminal view exists.
     /// Plain (non-weak) optional — `AppState` and `AppearanceSettings` share
     /// the app's lifetime, so this reference cannot outlive its target.
     ///
@@ -5328,9 +5329,10 @@ final class AppState {
         }
     }
 
-    /// Convert the current `mainAreaSize` (pixels) into cell dimensions
-    /// using SwiftTerm's font metrics. Floors at 80x24 so degenerate window
-    /// sizes during launch never produce a too-small session.
+    /// Convert the current `mainAreaSize` (points) into cell dimensions
+    /// using the cell libghostty lays out for the user's font. Floors at 80x24
+    /// so degenerate window sizes during launch never produce a too-small
+    /// session.
     /// Returns `(nil, nil)` when the auto-resize feature flag is off so the
     /// daemon's `cols ?? TerminalSpawnSize.defaultCols` / `rows ?? defaultRows`
     /// fallback fires (220×50). Returning `(0, 0)` would NOT trigger the
@@ -5340,11 +5342,12 @@ final class AppState {
     func mainAreaTerminalSize() -> (cols: Int?, rows: Int?) {
         guard terminalAutoResizeEnabled else { return (nil, nil) }
         // Use the user's current font so initial pane dimensions match what
-        // the freshly-spawned `TBDTerminalView` will render with. Falls back
-        // to the SwiftTerm default if `appearance` hasn't been wired yet
-        // (only possible during pre-`onAppear` startup ordering).
-        let font = appearance?.font ?? TBDTerminalView.defaultMonospaceFont
-        let cell = TBDTerminalView.cellDimensions(for: font)
+        // the freshly-spawned terminal will lay out. Falls back to the default
+        // terminal font if `appearance` hasn't been wired yet (only possible
+        // during pre-`onAppear` startup ordering).
+        let font = appearance?.font ?? TerminalCellGeometry.defaultFont
+        let cell = TerminalCellGeometry.cellSize(
+            for: font, scale: NSScreen.main?.backingScaleFactor ?? 1)
         guard cell.width > 0, cell.height > 0 else { return (80, 24) }
         let cols = max(80, Int(mainAreaSize.width / cell.width))
         let rows = max(24, Int(mainAreaSize.height / cell.height))

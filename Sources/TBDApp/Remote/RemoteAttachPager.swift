@@ -181,8 +181,8 @@ struct RemoteAttachPager: NSViewControllerRepresentable {
             onDetached: { [weak appState] exitCode in
                 appState?.markRemoteSessionDetached(selection, exitCode: exitCode, generation: generation)
             },
-            // Runs from `TBDTerminalView.onReady`, which the terminal
-            // view defers through `DispatchQueue.main.async` (see its
+            // Runs from the terminal view's `onReady`, which the view
+            // defers through `DispatchQueue.main.async` (see its
             // `layout()` override) — so this lands on a later
             // main-queue turn, outside the SwiftUI update pass, and
             // mutating AppState here is fine. Same generation tagging

@@ -25,7 +25,7 @@ struct GhosttyThinStrokesTests {
     @Test("Turning Thin strokes off and on again changes an open libghostty terminal's stroke weight",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func togglingThinStrokesReachesAnOpenTerminal() async throws {
-        let fixture = EngineUnderTest(kind: .ghostty, label: "GhosttyThinStrokes.Toggle")
+        let fixture = try EngineUnderTest(kind: .ghostty, label: "GhosttyThinStrokes.Toggle")
         defer { fixture.tearDown() }
         let engine = try #require(fixture.engine as? GhosttyEngine,
                                   "the factory built \(type(of: fixture.engine)), not libghostty")
