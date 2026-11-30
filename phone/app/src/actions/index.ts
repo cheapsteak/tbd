@@ -2,7 +2,7 @@
  * The app's actions: everything that sends a request, changes the state, or leaves the frame.
  * Components call them through `useActions` (`state/context.tsx`), and `main.tsx` wires the
  * client's callbacks to the shell's (`onEvent`, `onChannelUp`, `onChannelDown`), and the
- * loader's route messages to `onRoute`.
+ * loader's route and open messages to `onRoute` and `onOpen`.
  *
  * Four modules make them, each owned by one part of plan 6: `shell.ts` (6a), `transcript.ts`
  * (6c), `prompts.ts` and `sheets.ts` (6d). Each exports
@@ -33,7 +33,8 @@ import { transcriptActions } from './transcript.ts';
 export interface ActionContext {
   store: Store;
   client: Pick<AppClient, 'request' | 'stream' | 'lastSeq'>;
-  link: Pick<HostLink, 'openLink'>;
+  /** The loader port's own requests: opening a URL, and the answer to a link open. */
+  link: Pick<HostLink, 'openLink' | 'sendOpenResult'>;
   /**
    * The history entries the loader keeps for the app. The shell's navigation asks for one to be
    * added or rewritten, and the back chevron asks the loader to go back; `main.tsx` passes the
