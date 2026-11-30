@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { MESSAGES } from '../../messages.js';
-import { renderCode, renderLaptops, renderLoading, renderMenu, renderStrip } from '../../ui.js';
+import {
+  renderCode, renderLaptops, renderLoading, renderMenu, renderMissingSheet, renderNotPaired, renderPaste, renderStrip,
+} from '../../ui.js';
 import { FakeDocument, FakeElement } from '../support/fake-dom.js';
 
 // ui.js builds with the page's global `document`; each test gets a fresh fake one.
@@ -93,10 +95,11 @@ test('a menu item takes a new status line in place', () => {
     name, line: { dot: null, text: 'Never connected' }, current, onPick: noop,
   });
   const { nodes, items, rows } = renderMenu({
-    laptops: [laptop('acme-laptop', true), laptop('acme-studio', false)], onPair: noop, onManage: noop, onDismiss: noop,
+    laptops: [laptop('acme-laptop', true), laptop('acme-studio', false)], onPair: noop, onOpenLink: noop, onManage: noop,
+    onDismiss: noop,
   });
   assert.equal(rows.length, 2);
-  assert.equal(items.length, 4, 'two laptops, Pair a laptop and Manage laptops');
+  assert.equal(items.length, 5, 'two laptops, Pair a laptop, Open a link… and Manage laptops');
   const [drop] = byState(nodes[1], 'lapmenu');
   const itemsBefore = all(drop).filter((el) => el.tagName === 'button');
   rows[0].setLine({ dot: 'on', text: 'Online' });
@@ -122,4 +125,135 @@ test('the loading screen is a spinner with no text', () => {
   assert.equal(root.getAttribute('data-state'), 'loading');
   assert.equal(byClass(root, 'spin').length, 1);
   assert.equal(root.textContent, '');
+});
+
+test('the menu has Open a link… right after Pair a laptop, and each action calls its own handler', () => {
+  fresh();
+  /** @type {string[]} */
+  const calls = [];
+  const { items } = renderMenu({
+    laptops: [{ name: 'acme-laptop', line: { dot: null, text: 'Online' }, current: true, onPick: () => calls.push('pick') }],
+    onPair: () => calls.push('pair'),
+    onOpenLink: () => calls.push('openLink'),
+    onManage: () => calls.push('manage'),
+    onDismiss: () => calls.push('dismiss'),
+  });
+  assert.deepEqual(items.slice(1).map((item) => item.textContent), ['Pair a laptop', 'Open a link…', 'Manage laptops']);
+  assert.deepEqual(items.slice(1).map((item) => item.getAttribute('role')), ['menuitem', 'menuitem', 'menuitem']);
+  for (const item of items) item.dispatchEvent(new Event('click'));
+  assert.deepEqual(calls, ['pick', 'pair', 'openLink', 'manage']);
+});
+
+test('the Laptops screen shows a line above its rows only when given one', () => {
+  fresh();
+  const row = { name: 'acme-laptop', line: { dot: null, text: 'Never connected' }, asking: false, onOpen: noop, onForget: noop, onConfirm: noop, onCancel: noop };
+  const withLine = renderLaptops({ rows: [row], onPair: noop, line: MESSAGES.pickLaptop }).root;
+  const [line] = byClass(withLine, 'pickline');
+  assert.equal(line.textContent, 'Pick the laptop that has this worktree');
+  assert.equal(line.getAttribute('role'), 'status');
+  assert.equal(withLine.getAttribute('data-state'), 'laptops');
+  assert.equal(byClass(renderLaptops({ rows: [row], onPair: noop }).root, 'pickline').length, 0);
+  assert.equal(byClass(renderLaptops({ rows: [row], onPair: noop, line: null }).root, 'pickline').length, 0);
+});
+
+test('the not-paired screen reads as the spec, with Copy link and Pair this browser', () => {
+  fresh();
+  /** @type {string[]} */
+  const calls = [];
+  const { root, copied } = renderNotPaired({ onCopy: () => calls.push('copy'), onPair: () => calls.push('pair') });
+  assert.equal(root.getAttribute('data-state'), 'not-paired');
+  assert.equal(all(root).find((el) => el.tagName === 'h2')?.textContent, "This browser isn't paired with TBD.");
+  assert.equal(all(root).find((el) => el.tagName === 'p')?.textContent,
+    'Paired in Safari? Open this link in Safari. Paired in the Home Screen app? Copy the link, open the app, then use Open a link… in the laptop menu.');
+  const buttons = all(root).filter((el) => el.tagName === 'button');
+  assert.deepEqual(buttons.map((el) => el.textContent), ['Copy link', 'Pair this browser']);
+  for (const button of buttons) button.dispatchEvent(new Event('click'));
+  assert.deepEqual(calls, ['copy', 'pair']);
+  // The fallback field waits, hidden and read-only, until the clipboard refuses.
+  const field = /** @type {any} */ (all(root).find((el) => el.tagName === 'input'));
+  assert.equal(field.hidden, true);
+  assert.equal(field.readOnly, true);
+  copied();
+  assert.equal(buttons[0].textContent, 'Copied');
+});
+
+/**
+ * A row of the missing-worktree sheet.
+ * @param {string} name
+ * @param {{ current?: boolean, tried?: boolean, onPick?: () => void }} [options]
+ */
+const missingRow = (name, { current = false, tried = false, onPick = noop } = {}) => ({
+  name, line: { dot: /** @type {const} */ ('on'), text: 'Online' }, current, tried, onPick,
+});
+
+test('the missing sheet lists only the other laptops, and a tried one reads Not here', () => {
+  fresh();
+  /** @type {string[]} */
+  const picked = [];
+  const { nodes, first, rows } = renderMissingSheet({
+    laptopName: 'acme-mbp',
+    laptops: [
+      missingRow('acme-mbp', { current: true, tried: true, onPick: () => picked.push('acme-mbp') }),
+      missingRow('acme-mini', { tried: true, onPick: () => picked.push('acme-mini') }),
+      missingRow('acme-studio', { onPick: () => picked.push('acme-studio') }),
+    ],
+    onClose: () => picked.push('close'),
+  });
+  const [scrim, sheet] = nodes;
+  assert.equal(sheet.getAttribute('data-state'), 'missing');
+  assert.equal(sheet.getAttribute('role'), 'dialog');
+  assert.equal(byClass(sheet, 'sh-title')[0].textContent, 'No such worktree on acme-mbp. It may be archived, or on another laptop.');
+  const laptops = byClass(sheet, 'ldi');
+  assert.deepEqual(laptops.map((el) => all(el).find((e) => e.tagName === 'small')?.textContent), ['Not here', 'Online']);
+  assert.ok(laptops[0].textContent.startsWith('acme-mini'));
+  assert.ok(laptops[1].textContent.startsWith('acme-studio'));
+  assert.equal(first, laptops[0], 'the first laptop takes the focus');
+
+  // Only an untried row's status line can change; the others' handles do nothing.
+  assert.equal(rows.length, 3);
+  rows[0].setLine({ dot: 'off', text: 'Offline' });
+  rows[1].setLine({ dot: 'off', text: 'Offline' });
+  rows[2].setLine({ dot: 'off', text: 'Offline' });
+  assert.deepEqual(laptops.map((el) => all(el).find((e) => e.tagName === 'small')?.textContent), ['Not here', 'Offline']);
+
+  for (const laptop of laptops) laptop.dispatchEvent(new Event('click'));
+  all(sheet).filter((el) => el.tagName === 'button' && el.textContent === 'Close')[0].dispatchEvent(new Event('click'));
+  scrim.dispatchEvent(new Event('click'));
+  assert.deepEqual(picked, ['acme-mini', 'acme-studio', 'close', 'close']);
+});
+
+test('with no other laptop the missing sheet shows only its line and Close', () => {
+  fresh();
+  const { nodes, first } = renderMissingSheet({
+    laptopName: 'acme-mbp', laptops: [missingRow('acme-mbp', { current: true })], onClose: noop,
+  });
+  const sheet = nodes[1];
+  assert.equal(byClass(sheet, 'ldi').length, 0);
+  assert.equal(byClass(sheet, 'group').length, 0);
+  const buttons = all(sheet).filter((el) => el.tagName === 'button');
+  assert.deepEqual(buttons.map((el) => el.textContent), ['Close']);
+  assert.equal(first, buttons[0]);
+  assert.equal(renderMissingSheet({ laptopName: 'acme-mbp', laptops: [], onClose: noop }).nodes[1].textContent,
+    'No such worktree on acme-mbp. It may be archived, or on another laptop.Close');
+});
+
+test('laptop names reach the missing sheet as text, never as markup', () => {
+  fresh();
+  const { nodes } = renderMissingSheet({
+    laptopName: '<b>x</b>', laptops: [missingRow('<img src=x onerror=alert(1)>')], onClose: noop,
+  });
+  const sheet = nodes[1];
+  assert.equal(byClass(sheet, 'sh-title')[0].textContent, 'No such worktree on <b>x</b>. It may be archived, or on another laptop.');
+  assert.ok(byClass(sheet, 'ldi')[0].textContent.startsWith('<img src=x onerror=alert(1)>'));
+  assert.equal(all(sheet).filter((el) => el.tagName === 'b' || el.tagName === 'img').length, 0);
+});
+
+test('the paste screen of Open a link… has its own state and words, and the pairing one is unchanged', () => {
+  fresh();
+  const open = renderPaste({ error: null, value: '', onBack: noop, onSubmit: noop, mode: 'open' }).root;
+  assert.equal(open.getAttribute('data-state'), 'open-link');
+  assert.equal(all(open).find((el) => el.tagName === 'b')?.textContent, 'Open a link');
+  const pair = renderPaste({ error: null, value: '', onBack: noop, onSubmit: noop }).root;
+  assert.equal(pair.getAttribute('data-state'), 'paste');
+  assert.equal(all(pair).find((el) => el.tagName === 'b')?.textContent, 'Paste link');
 });

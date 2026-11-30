@@ -323,7 +323,7 @@ function harness(items: PhoneItem[] = [tool('t1'), nested(9)]) {
   };
   const opened = applyPage(beginOpen(emptyTranscript(), R, false, 'open-1'), { items, reachedStart: true, omittedItems: 0 });
   const store = createStore({ ...initialState(), transcript: { ...opened, phase: 'open' } });
-  const actions = createActions({ store, client, link: { openLink: () => {} }, entries: NO_ENTRIES, now: () => 0 });
+  const actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: NO_ENTRIES, now: () => 0 });
   const t = (): TranscriptState => store.get().transcript;
   const key = (i: number): number => t().rows[i]!.key;
   return {

@@ -10,6 +10,11 @@
 // - It obeys two laptop events: `debug.navigate {url}` sets `location.href`, and
 //   `debug.openLink {url}` asks the loader to open the URL, then sends event
 //   `debug.openLinkSent`.
+// - Each `open` from the loader is sent to the laptop as event `debug.open {id, worktree,
+//   terminal}`, and nothing else happens: the laptop answers for the app. Laptop event
+//   `debug.openResult {id, result}` posts `{t:'openResult', id, result}` to the loader, and
+//   `debug.replace` posts a history `replace` of the list with the `move` of the last `route`,
+//   as an event that changes the app's screen does.
 //
 // The test server may prepend `globalThis.__debugVariant = "<name>";` to make a bundle with
 // another hash; the `pre` then names the variant on its first line.
@@ -34,6 +39,8 @@
   let requestID = null;
   /** @type {object[]} */
   const waiting = [];
+  /** The `move` of the last `route` from the loader, which history requests echo. */
+  let move = 0;
 
   /** @param {object} body */
   function toLaptop(body) {
@@ -63,6 +70,10 @@
     } else if (body.event === 'debug.openLink' && typeof url === 'string') {
       port.postMessage({ t: 'openLink', url });
       sendEvent('debug.openLinkSent', { url });
+    } else if (body.event === 'debug.openResult' && body.data !== null && typeof body.data === 'object') {
+      port.postMessage({ t: 'openResult', id: body.data.id, result: body.data.result });
+    } else if (body.event === 'debug.replace') {
+      port.postMessage({ t: 'history', op: 'replace', state: null, move });
     }
   }
 
@@ -90,6 +101,12 @@
           layout: message.layout,
           colorScheme: message.colorScheme,
         });
+        return;
+      case 'route':
+        if (typeof message.move === 'number') move = message.move;
+        return;
+      case 'open':
+        sendEvent('debug.open', { id: message.id, worktree: message.worktree, terminal: message.terminal });
         return;
       case 'app':
         fromLaptop(message.body);

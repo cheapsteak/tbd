@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Which view the file viewer shows for a file.
 enum FilePreviewKind: Equatable, Sendable {
-    case renderedMarkdown, table, image, text, audio, video, unpreviewable
+    case renderedMarkdown, renderedHTML, table, image, text, audio, video, unpreviewable
 }
 
 /// Decides whether a byte sample is text. Text is a UTF-8 sample with no NUL
@@ -48,7 +48,9 @@ enum TextSniff {
 }
 
 /// Classifies a file for the viewer, outside any SwiftUI `body`.
-/// Order: rendered markdown, image, then the text sniff, media, unpreviewable.
+/// Order: rendered markdown, rendered HTML, image, then the text sniff, media,
+/// unpreviewable. The two rendered kinds are decided by extension alone, with
+/// no text sniff.
 /// A file that reads as text is a table when it is a CSV or TSV file and the
 /// pane asks for a rich view, and text otherwise. Only the text sniff, which
 /// reads the file, runs off the main actor; the extension checks, the media
@@ -72,11 +74,15 @@ final class FilePreviewClassifier {
     }
 
     /// `rendersRichView` is true when the pane can give the file its rich
-    /// view: a rendered markdown document, or a table for a CSV or TSV file.
+    /// view: a rendered markdown document, a rendered HTML page, or a table
+    /// for a CSV or TSV file.
     func kind(forPath path: String, rendersRichView: Bool) async -> FilePreviewKind {
         let ext = (path as NSString).pathExtension.lowercased()
         if rendersRichView && MarkdownWebViewConfiguration.renderableExtensions.contains(ext) {
             return .renderedMarkdown
+        }
+        if rendersRichView && HTMLPreviewConfiguration.renderableExtensions.contains(ext) {
+            return .renderedHTML
         }
         if Self.imageExtensions.contains(ext) { return .image }
         let sniff = sniffsAsText

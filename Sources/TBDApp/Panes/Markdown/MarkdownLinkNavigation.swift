@@ -32,10 +32,11 @@ enum MarkdownWorktreeContainment {
     }
 }
 
-/// The consuming half of `MarkdownNavigationPolicy.openInPane`.
+/// The consuming half of `MarkdownNavigationPolicy.openInPane` and
+/// `HTMLNavigationPolicy.openInPane`.
 ///
-/// `MarkdownWebViewConfiguration.policy` is pure and knows no worktree, so the
-/// most it can say about a `file:` URL is "this is a markdown file". Whether
+/// Both policies are pure and know no worktree, so the most they can say
+/// about a `file:` URL is "this is a document the pane renders". Whether
 /// that file is one this pane may render is a question only the pane can
 /// answer, because only the pane knows its worktree root — so containment is
 /// judged here, against the same symlink-resolved rule `MarkdownLinkResolver`

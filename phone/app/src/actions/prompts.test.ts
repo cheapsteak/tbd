@@ -90,7 +90,7 @@ function harness(answer?: { available: boolean; reason?: string }) {
     },
   };
   const store = createStore({ ...initialState(), sessions: applySnapshot(snapshot(answer)) });
-  const actions: Actions = createActions({ store, client, link: { openLink: () => {} }, entries: backToList(() => actions), now: () => 0 });
+  const actions: Actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: backToList(() => actions), now: () => 0 });
   const last = (method: Method): Sent => {
     const found = sent.filter((s) => s.method === method).at(-1);
     assert.ok(found, `no ${method} was sent`);
@@ -925,7 +925,7 @@ function sendHarness(opts: { chip?: PhoneStatusChip; send?: { available: boolean
   });
   const initial = initialState();
   const store = createStore({ ...initial, sessions, ui: { ...initial.ui, route: { screen: 'session', ref: R } } });
-  const actions: Actions = createActions({ store, client, link: { openLink: () => {} }, entries: backToList(() => actions), now: () => 0 });
+  const actions: Actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: backToList(() => actions), now: () => 0 });
   const state = (): AppState => store.get();
   const sends = (): Sent[] => sent.filter((s) => s.method === 'message.send');
   const own = (r: Readonly<Record<string, string>>, ref: PhoneSessionRef): string | undefined => {

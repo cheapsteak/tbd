@@ -27,6 +27,9 @@
 //   order, resends included. A request sent on a connection that ended before it arrived
 //   never reaches the laptop, as the relay drops it. `links`: every URL the app asked to open. `faults`: every
 //   `AppFrame` fault, each also logged as a console error, which fails the test.
+// - `sendOpen({ id, worktree, terminal })`: the loader passes the app a worktree link the user
+//   opened, as `AppFrame#sendOpen`. `openResults`: every answer the app gave one,
+//   `{ id, result }`, in order.
 // - `emit(event, data)`: the laptop sends an event (`emitEvent` in fake-laptop-app.js).
 // - `setReply(method, reply | (params, state) => reply | null)`, `hold(name)`,
 //   `release(name)`: see fake-laptop-app.js. `state`: what the laptop holds.
@@ -73,6 +76,8 @@ const requests = [];
 const links = [];
 /** @type {string[]} */
 const faults = [];
+/** @type {Array<{ id: number, result: string }>} */
+const openResults = [];
 
 let up = false;
 /** @type {UpSendResult} */
@@ -119,6 +124,7 @@ Object.defineProperty(window, '__host', {
     requests,
     links,
     faults,
+    openResults,
     get state() {
       return laptop.state;
     },
@@ -127,6 +133,7 @@ Object.defineProperty(window, '__host', {
     hold: laptop.hold,
     release: laptop.release,
     setChannel,
+    sendOpen,
     replaceFrame,
     setSendResult,
     sendEnv,
@@ -173,6 +180,7 @@ function startFrame() {
     sendApp,
     onOpenLink: (url) => links.push(url),
     onHistory: (request) => frameHistory?.apply(request),
+    onOpenResult: ({ id, result }) => openResults.push({ id, result }),
     onFault: (reason) => {
       // As the loader's frame does when it fails (`#destroyFrame`), it lets go of the history.
       if (frame === started) {
@@ -205,6 +213,16 @@ function replaceFrame() {
   lastEnvKey = null;
   postEnv();
   setChannel(true);
+}
+
+/**
+ * The loader's `open` to the running frame (`AppFrame#sendOpen`), for a link to `worktree`, and
+ * to its tab `terminal` when that is not null.
+ * @param {{ id: number, worktree: string, terminal: string | null }} request
+ */
+function sendOpen({ id, worktree, terminal }) {
+  if (frame === null) throw new Error('sendOpen: the host has no app frame');
+  frame.sendOpen({ id, worktree, terminal });
 }
 
 /** @param {boolean} next */

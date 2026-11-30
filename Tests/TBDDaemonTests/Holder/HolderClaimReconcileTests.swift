@@ -163,10 +163,10 @@ import Testing
     /// A pending attach whose recipient is not recorded yet names no app, so
     /// no app's sweep can speak for it. It stays pending, for the attach
     /// handler's record or its ready-timeout to settle.
-    @Test func anUnsentPendingAttachIsSkipped() async {
+    @Test func anUnsentPendingAttachIsSkipped() async throws {
         let registry = HolderClaimOwnershipTests.registry()
         let session = UUID()
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: session, generation: 11,
             reader: HolderClaimOwnershipTests.idleReader(for: session), recipient: nil,
             attachSeq: 5)
@@ -184,10 +184,10 @@ import Testing
     /// An attach the app is still waiting on is in its held set. Settling it
     /// into a claim, as a death's pass settles every attach of the dead app,
     /// would refuse its `attach.ready` while the panel is about to read.
-    @Test func aHeldPendingAttachIsNotSettled() async {
+    @Test func aHeldPendingAttachIsNotSettled() async throws {
         let registry = HolderClaimOwnershipTests.registry()
         let session = UUID()
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: session, generation: 11,
             reader: HolderClaimOwnershipTests.idleReader(for: session), recipient: Self.appA,
             attachSeq: 5)
@@ -209,13 +209,13 @@ import Testing
 
     /// With the flag off, the sweep names what it would take back — a claim
     /// and a pending attach alike — and changes nothing.
-    @Test func aReportChangesNothing() async {
+    @Test func aReportChangesNothing() async throws {
         let registry = HolderClaimOwnershipTests.registry()
         let claimed = UUID()
         let vended = UUID()
         await registry.recordViewerClaimForTesting(
             terminalID: claimed, generation: 11, owner: Self.appA, attachSeq: 5)
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: vended, generation: 12,
             reader: HolderClaimOwnershipTests.idleReader(for: vended), recipient: Self.appA,
             attachSeq: 4)
@@ -240,13 +240,13 @@ import Testing
     /// every condition are no longer recorded. Here each take-back fails at
     /// the hand-over — no holder answers — and drops its claim on the way out,
     /// so neither is counted: `takenBack` lists only take-backs that returned.
-    @Test func aCandidateIsNotKept() async {
+    @Test func aCandidateIsNotKept() async throws {
         let registry = HolderClaimOwnershipTests.registry()
         let claimed = UUID()
         let vended = UUID()
         await registry.recordViewerClaimForTesting(
             terminalID: claimed, generation: 11, owner: Self.appA, attachSeq: 5)
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: vended, generation: 12,
             reader: HolderClaimOwnershipTests.idleReader(for: vended), recipient: Self.appA,
             attachSeq: 5)
@@ -345,7 +345,7 @@ import Testing
 
     /// The gate a caller asks before it resolves the app's identity applies
     /// every condition it can from the pid alone.
-    @Test func hasCandidatesAppliesEveryCheapCondition() async {
+    @Test func hasCandidatesAppliesEveryCheapCondition() async throws {
         let pid = Self.appA.pid
 
         let covered = await Self.registryWithOneClaim(owner: Self.appA, attachSeq: 5)
@@ -359,7 +359,7 @@ import Testing
 
         let sent = HolderClaimOwnershipTests.registry()
         let sentSession = UUID()
-        await sent.recordPendingAttachForTesting(
+        try await sent.recordPendingAttachForTesting(
             terminalID: sentSession, generation: 11,
             reader: HolderClaimOwnershipTests.idleReader(for: sentSession), recipient: Self.appA,
             attachSeq: 5)
@@ -369,7 +369,7 @@ import Testing
 
         let unsent = HolderClaimOwnershipTests.registry()
         let unsentSession = UUID()
-        await unsent.recordPendingAttachForTesting(
+        try await unsent.recordPendingAttachForTesting(
             terminalID: unsentSession, generation: 11,
             reader: HolderClaimOwnershipTests.idleReader(for: unsentSession), recipient: nil,
             attachSeq: 5)

@@ -8,8 +8,9 @@ import TestSupport
 import Testing
 
 /// A screen must survive every handover between the two engines. A libghostty viewer is handed
-/// the daemon's SwiftTerm preamble when it attaches, possibly after an earlier life, and on detach
-/// it hands its own screen back for the daemon's SwiftTerm emulator to read.
+/// the SwiftTerm emulator's preamble when it attaches, possibly after an earlier life, and on detach
+/// it hands its own screen back for that emulator to read. (The daemon keeps libghostty-vt by
+/// default; SwiftTerm is its opt-out behind `ghostty_daemon_emulator_enabled`.)
 ///
 /// Three corpus crossings, two at the attach and one at the detach, run every state, the corpus's
 /// and the review's, and compare everything `handoverCompare` reads: the screen and its
@@ -744,7 +745,7 @@ struct HandoverCorpusTests {
 /// Every body runs on a thread the tests own, one at a time: see `onHandoverThread`.
 @Suite(.serialized, .fastPassBounded)
 struct HandoverAttachCorpusTests {
-    /// The daemon's SwiftTerm preamble, read by a fresh libghostty viewer, against the same
+    /// The SwiftTerm emulator's preamble, read by a fresh libghostty viewer, against the same
     /// preamble read by a fresh SwiftTerm one.
     @Test(arguments: HandoverFixtures.names)
     func swiftTermWriterIntoFreshGhosttyMatches(_ name: String) async throws {

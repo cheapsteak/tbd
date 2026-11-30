@@ -142,7 +142,7 @@ import TBDKernel
         let pending = Self.holderRow()
         await registry.recordViewerClaimForTesting(
             terminalID: claimed.id, generation: 1, owner: nil)
-        await registry.recordPendingAttachForTesting(
+        try await registry.recordPendingAttachForTesting(
             terminalID: pending.id, generation: 2,
             reader: HolderReader(
                 sessionID: pending.id, ptyFD: -1, columns: 80, rows: 24,

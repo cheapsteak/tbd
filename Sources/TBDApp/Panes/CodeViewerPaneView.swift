@@ -14,34 +14,34 @@ struct HasRenderableContentKey: PreferenceKey {
 }
 
 /// Files that have a rich view in addition to their highlighted source: a
-/// markdown file renders as a document, and a CSV or TSV file shows as a
-/// table.
+/// markdown file renders as a document, an HTML file as a web page, and a CSV
+/// or TSV file shows as a table.
 ///
-/// The markdown half reads the same set the navigation policy uses to decide
-/// that a link should navigate this pane, so the pane can always render what a
-/// click routes here. The table half reads `DelimitedTextParser.tableExtensions`;
-/// no link routes a table here, because the policy opens only markdown in the
-/// pane.
+/// The document half reads `InPaneDocuments`, the set the navigation policies
+/// use to decide that a link should navigate this pane, so the pane can always
+/// render what a click routes here. The table half reads
+/// `DelimitedTextParser.tableExtensions`; no link routes a table here, because
+/// the policies open only markdown and HTML in the pane.
 private func isRenderableFile(_ path: String) -> Bool {
     let ext = (path as NSString).pathExtension.lowercased()
-    return MarkdownWebViewConfiguration.renderableExtensions.contains(ext)
+    return InPaneDocuments.extensions.contains(ext)
         || DelimitedTextParser.tableExtensions.contains(ext)
 }
 
-/// Decides whether a file's rich view, a rendered markdown document or a
-/// CSV or TSV table, owns the whole code-viewer pane instead of being stacked
-/// inside the pane's `ScrollView`.
+/// Decides whether a file's rich view, a rendered markdown document, a
+/// rendered HTML page or a CSV or TSV table, owns the whole code-viewer pane
+/// instead of being stacked inside the pane's `ScrollView`.
 ///
-/// Both views scroll themselves: the document is a `WKWebView` and the table
-/// an `NSScrollView`, and neither has a height of its own. Inside a
-/// `ScrollView` the vertical proposal is unbounded, so the view resolves to
-/// its ideal height — zero — and the pane paints nothing but its background.
-/// A rich view therefore replaces the `ScrollView` outright and scrolls
-/// internally.
+/// All three views scroll themselves: the document and the page are each a
+/// `WKWebView` and the table an `NSScrollView`, and none has a height of its
+/// own. Inside a `ScrollView` the vertical proposal is unbounded, so the view
+/// resolves to its ideal height — zero — and the pane paints nothing but its
+/// background. A rich view therefore replaces the `ScrollView` outright and
+/// scrolls internally.
 ///
 /// Only a *single* selected file qualifies. A multi-file selection would hit
 /// the same zero-height collapse, and stacking N internally-scrolling views
-/// needs a layout design of its own, so a markdown, CSV or TSV file in a
+/// needs a layout design of its own, so a markdown, HTML, CSV or TSV file in a
 /// multi-file selection shows its highlighted source instead.
 enum RichViewPaneLayout {
     static func usesFullPane(
@@ -97,15 +97,15 @@ struct CodeViewerPaneView: View {
                 // Deliberately OUTSIDE the `.colorScheme(.dark)` forcing below:
                 // that modifier propagates into AppKit-hosted views (SwiftUI
                 // sets the hosted NSView's NSAppearance from it), which would
-                // make the markdown WKWebView resolve `prefers-color-scheme:
-                // dark`, and the table's NSTableView draw in dark colours,
-                // regardless of the user's actual system setting. Leaving this
-                // branch on the ambient appearance lets the rendered document
-                // and the table track light/dark live, the way
-                // `MarkdownWebView` intends.
+                // make the markdown and HTML WKWebViews resolve
+                // `prefers-color-scheme: dark`, and the table's NSTableView
+                // draw in dark colours, regardless of the user's actual system
+                // setting. Leaving this branch on the ambient appearance lets
+                // the rendered document, the page and the table track
+                // light/dark live, the way `MarkdownWebView` intends.
                 //
-                // Both views scroll themselves; wrapping either in the pane's
-                // ScrollView collapses it to zero height. See
+                // All three views scroll themselves; wrapping any of them in
+                // the pane's ScrollView collapses it to zero height. See
                 // `RichViewPaneLayout`.
                 FilePreviewView(
                     filePath: selectedFiles[0],
@@ -129,9 +129,9 @@ struct CodeViewerPaneView: View {
                                     }
                                     // Never a rich view here: a webview or a
                                     // table nested in this ScrollView has no
-                                    // height. A markdown, CSV or TSV file
-                                    // reaches this stack only in source mode
-                                    // or a multi-file selection — see
+                                    // height. A markdown, HTML, CSV or TSV
+                                    // file reaches this stack only in source
+                                    // mode or a multi-file selection — see
                                     // `RichViewPaneLayout`.
                                     FilePreviewView(
                                         filePath: filePath,
@@ -150,8 +150,8 @@ struct CodeViewerPaneView: View {
                 .colorScheme(.dark)
             }
         }
-        // Only a single markdown, CSV or TSV selection has a rich view to
-        // toggle to; a multi-file selection always shows source (see
+        // Only a single markdown, HTML, CSV or TSV selection has a rich view
+        // to toggle to; a multi-file selection always shows source (see
         // `RichViewPaneLayout`).
         .preference(
             key: HasRenderableContentKey.self,
@@ -169,9 +169,9 @@ struct CodeViewerPaneView: View {
         }
     }
 
-    /// A relative link in a rendered markdown document that points at another
-    /// markdown file navigates this pane, the way picking the file in the
-    /// sidebar would.
+    /// A link in a rendered markdown document or HTML page that points at
+    /// another markdown or HTML file navigates this pane, the way picking the
+    /// file in the sidebar would.
     ///
     /// The navigation goes UP rather than into `selectedFiles`: the enclosing
     /// pane owns the path, and `onChange(of: path)` brings the selection along
@@ -216,7 +216,8 @@ struct CodeViewerPaneView: View {
 // MARK: - FilePreviewView
 
 /// Routes a file to its preview, in this order: rendered markdown (when the
-/// pane asks for a rich view) → `RenderedContentView`, a CSV or TSV file that
+/// pane asks for a rich view) → `RenderedContentView`, rendered HTML (when the
+/// pane asks for a rich view) → `RenderedHTMLView`, a CSV or TSV file that
 /// reads as text (when the pane asks for a rich view) →
 /// `DelimitedTablePreview`, images → native NSImage, text →
 /// syntax-highlighted code, audio or video the system can play →
@@ -232,9 +233,9 @@ struct CodeViewerPaneView: View {
 /// the one shown; until then it shows a 1 pt placeholder rather than the
 /// previous file's view. It deliberately does not compare the revision. A
 /// rewrite keeps the previous kind until the new one arrives, so the same
-/// branch, and with it the same `RenderedContentView`, `DelimitedTablePreview`
-/// or `MediaPlayerView`, stays mounted and reloads in place instead of being
-/// rebuilt on every write.
+/// branch, and with it the same `RenderedContentView`, `RenderedHTMLView`,
+/// `DelimitedTablePreview` or `MediaPlayerView`, stays mounted and reloads in
+/// place instead of being rebuilt on every write.
 ///
 /// File-watching plumbing intentionally avoids `@StateObject` /
 /// `ObservableObject` / `@Published` — see the doc-comment on
@@ -245,15 +246,17 @@ struct CodeViewerPaneView: View {
 /// cancel handler. SwiftUI just observes the `revision` Int.
 struct FilePreviewView: View {
     let filePath: String
-    /// Trust boundary for local image inlining in the rendered markdown path.
+    /// Trust boundary for local image inlining in the rendered markdown path,
+    /// and for the files a rendered HTML page may load.
     let worktreePath: String
     let showSourceCode: Bool
     /// Decided by the pane: only the pane knows whether this preview owns the
-    /// full height a rich view needs, the markdown webview or the table. When
-    /// false, a markdown, CSV or TSV file is classified like any other file,
-    /// so a text one shows its highlighted source.
+    /// full height a rich view needs, a webview or the table. When false, a
+    /// markdown, HTML, CSV or TSV file is classified like any other file, so a
+    /// text one shows its highlighted source.
     let rendersRichView: Bool
-    /// Where a repo-local markdown link goes. Only the rendered path raises it.
+    /// Where a link to a repo-local markdown or HTML file goes. Only the
+    /// rendered markdown and HTML views raise it.
     let onOpenFile: (URL) -> Void
     /// True when this is the only file in the pane, so a video or the audio
     /// view sizes itself to the pane's visible area. False in a multi-file
@@ -277,6 +280,13 @@ struct FilePreviewView: View {
                 switch classified.kind {
                 case .renderedMarkdown:
                     RenderedContentView(
+                        filePath: filePath,
+                        worktreePath: worktreePath,
+                        revision: revision,
+                        onOpenFile: onOpenFile
+                    )
+                case .renderedHTML:
+                    RenderedHTMLView(
                         filePath: filePath,
                         worktreePath: worktreePath,
                         revision: revision,
@@ -618,7 +628,7 @@ private func languageForFilename(_ filename: String) -> String? {
         "swift": "swift", "ts": "typescript", "tsx": "typescript", "js": "javascript",
         "jsx": "javascript", "py": "python", "rb": "ruby", "go": "go", "rs": "rust",
         "java": "java", "kt": "kotlin", "cpp": "cpp", "c": "c", "h": "c", "hpp": "cpp",
-        "cs": "csharp", "css": "css", "scss": "scss", "html": "xml", "xml": "xml",
+        "cs": "csharp", "css": "css", "scss": "scss", "html": "xml", "htm": "xml", "xml": "xml",
         "json": "json", "yaml": "yaml", "yml": "yaml", "toml": "ini", "sql": "sql",
         "sh": "bash", "bash": "bash", "zsh": "bash", "md": "markdown",
         "graphql": "graphql", "gql": "graphql",

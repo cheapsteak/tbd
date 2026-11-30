@@ -31,9 +31,8 @@ import TBDKernel
 /// modes — so an attached session has a reader and is not being read. The
 /// honest instrument is `isDraining`, which reads the drain thread's own flag.
 ///
-/// Each test runs once per emulator the daemon can build, chosen through the
-/// registry's flag closure as the daemon chooses it: the handback is fed to
-/// whichever emulator the daemon runs.
+/// Each test runs once per emulator the daemon can build: the handback is fed
+/// to whichever emulator the daemon runs.
 ///
 /// **Tier 3.** A real `TBDHolder`, a real pty, a real job.
 @Suite(.serialized)
@@ -341,10 +340,9 @@ struct HandbackFixture {
             transport: .holder)
     }
 
-    /// `emulator` is what the registry's flag closure answers, so the adoption
-    /// builds that kind; `HolderAppDeathSeizureTests` takes the default except
-    /// where a test is about the libghostty emulator.
-    static func start(command: String, emulator: HolderEmulatorKind = .swiftTerm) async throws -> HandbackFixture {
+    /// `emulator` is the kind the test runs against, which the adoption must
+    /// have built.
+    static func start(command: String, emulator: HolderEmulatorKind = .ghostty) async throws -> HandbackFixture {
         let process = try await HolderProcessFixture.start(
             launch: HolderProcessFixture.launch(command: command))
         // The spawner's handshake connection has to go before anything else can
@@ -353,16 +351,15 @@ struct HandbackFixture {
         let registry = HolderRegistry(
             owner: process.owner,
             environment: HolderProcessFixture.environment(home: process.home),
-            listTerminals: { [] },
-            emulatorKind: { emulator })
+            listTerminals: { [] })
         let row = TBDShared.Terminal(
             id: process.sessionID, worktreeID: UUID(), tmuxWindowID: "", tmuxPaneID: "",
             transport: .holder)
         let fixture = HandbackFixture(
             process: process, registry: registry,
             reader: try await registry.adopt(terminal: row))
-        // The adoption read the flag closure: the reader runs the emulator it
-        // named.
+        // The registry builds every reader with the daemon's one emulator, the
+        // kind the test runs against.
         #expect(fixture.reader.emulatorKind == emulator, "the adopted reader runs \(fixture.reader.emulatorKind)")
         return fixture
     }

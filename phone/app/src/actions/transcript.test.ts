@@ -93,7 +93,7 @@ function harness() {
     },
   };
   const store = createStore(listed());
-  const actions: Actions = createActions({ store, client, link: { openLink: () => {} }, entries: backToList(() => actions), now: () => 0 });
+  const actions: Actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: backToList(() => actions), now: () => 0 });
   const requests = () => sent.map((s): [Method, unknown] => [s.method, s.params]);
   /** The last request sent with `method`. */
   const last = (method: Method): Sent => {
@@ -928,7 +928,7 @@ function wired(): { client: AppClient; posted: Array<Record<string, unknown>>; s
     now: () => 0,
     newID: () => `r${++n}`,
   });
-  actions = createActions({ store, client, link: { openLink: () => {} }, entries: backToList(() => actions!), now: () => 0 });
+  actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: backToList(() => actions!), now: () => 0 });
   return { client, posted, store, actions };
 }
 
