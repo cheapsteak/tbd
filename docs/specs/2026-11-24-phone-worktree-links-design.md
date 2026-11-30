@@ -115,6 +115,11 @@ All of this lives in `phone/loader/`.
   path that takes pairing links today (`takeLinkFromAddress` in `main.js`).
 - It removes the fragment from the address with `history.replaceState` at once, before it acts on
   it, as it does for a pairing link.
+- A link followed while the app runs adds a history entry, and the browser fires `popstate` for
+  it before `hashchange`. The phone site gives that entry the screen of the entry before it, as
+  a push of that screen would, and the `route` message for it names that screen. So the app
+  stays where the user was while the link is passed on (section 4 of
+  [`2026-11-11-phone-loader-history-design.md`](2026-11-11-phone-loader-history-design.md)).
 - It keeps the request in memory: the worktree, the tab or null, a request ID (a counter that the
   page load increases for each request), and the laptops already tried. It never writes the
   request to IndexedDB or to a history entry.
@@ -144,6 +149,13 @@ for the laptop the user picks.
   A tie goes to the first in `sortLaptops` order. When no laptop has connected yet, it shows the
   Laptops screen with the line "Pick the laptop that has this worktree", and the pick keeps the
   request.
+- **A request by `hashchange` while no laptop shows**, on the Laptops screen, the pair screen or
+  the not-paired screen, say: the phone site chooses as on a fresh start, by the rules above and
+  section 3.2. So an unpaired browser on the pair screen shows the not-paired screen, and the
+  Laptops screen gains the line asking to pick.
+- **A request while a pairing is underway**, from the name screen until the paired laptop's
+  connection starts: the phone site holds it and leaves the user in the pairing. No laptop has
+  been chosen for it, so the laptop paired gets it.
 
 ### 3.4 Passing the request to the app
 
@@ -153,6 +165,9 @@ for the laptop the user picks.
   - the app answers `opened` or `cancelled`;
   - a new request arrives;
   - the user switches laptops through the strip's menu or the Laptops screen;
+  - the user pairs another laptop than the one the request is for, through Pair a laptop or a
+    pairing link in Open a link…. A request no laptop has been chosen for yet, such as one that
+    came during the pairing or on the Laptops screen's pick, goes to the laptop paired;
   - the user closes the sheet in section 3.5.
 - Only an answer ends a request on the app's side. The app's `history` messages do not, because
   the app sends `replace` on its own when an event changes the screen.
@@ -172,6 +187,10 @@ the frame:
 
 The phone site draws the sheet because it owns the list of laptops, so app code cannot fake which
 laptops exist. With no other paired laptop, the sheet shows only the line and **Close**.
+
+The sheet closes the strip's laptop menu when it opens. While the sheet that asks about a URL the
+user tapped in the app ("Open link") shows, the missing sheet waits, and shows once that sheet
+closes, if the request is still held then.
 
 ### 3.6 Open a link…
 
@@ -199,18 +218,23 @@ All of this lives in `phone/app/src/`.
     that session.
   - The row is placed, and there is no `terminalID`, or it names no session in the row: open the
     row's first session, as after New.
-  - The row is placed and lists no session (a worktree with only shell tabs): stay on the list and
-    show the toast "<name> has no sessions to open".
+  - The row is placed and lists no session. A worktree just made can list its row before its
+    first session, so the link keeps waiting, and a session that arrives opens as above. When a
+    list that arrives later, in a snapshot or a sessions event, still shows the row with no
+    session (a worktree with only shell tabs): stay where the user is and show the toast
+    "<name> has no sessions to open".
   - No row once the list is complete and current: stay where the user is. Complete means
     `isComplete`, as for a restore. Current means the list came from the latest connection: a
     sessions subscribe has answered since the last channel up, and every event its replay
-    carries has arrived. A list kept from before a channel drop never settles a link as
-    missing, because the laptop may have made the worktree while the phone was away.
+    carries has arrived, an event this build cannot read included. A list kept from before a
+    channel drop never settles a link as missing, because the laptop may have made the worktree
+    while the phone was away.
 - **The answer.** The app sends `{t: 'openResult', id, result}` once for each link open: `opened`
   for the first three cases, `missing` for the last, and `cancelled` as described below. `id`
   echoes the request's.
 - **History.** An open from the list is a `push` by the existing rules, so Back returns to the
-  list. No history rule changes.
+  list. The app's history rules do not change. The one new rule is the phone site's: the entry a
+  link followed under a running app adds takes the screen of the entry before it (section 3.1).
 - **A tap wins.** A navigation the user makes clears `pendingOpen`, as today. When that clears a
   link open, the app answers `cancelled`, so a later frame restart does not send the request again.
   A new link open that replaces a pending one also answers `cancelled` for the one it replaces.
@@ -289,7 +313,11 @@ laptop or on the relay, so no reconciler is needed.
   - the hand-off address, with and without `terminal`, and a bad `terminal` dropped;
   - a saved site used, a bad one refused, **Use the default** clearing it;
   - storage that throws leaves a working page on the default site.
-- **The phone site.** Unit tests for the hand-off and paste parsers. Playwright cases:
+- **The phone site.** Unit tests for the hand-off and paste parsers, and for the entry a link
+  followed under a running app adds: it takes the screen of the entry before it. Unit tests for a
+  request by `hashchange` on the pair screen (the not-paired screen follows), on the Laptops
+  screen (the line asking to pick follows) and on the name screen (it waits), and for the
+  missing sheet closing the strip's menu and waiting for the "Open link" sheet. Playwright cases:
   - a fresh start with a hand-off fragment, one laptop: the app receives `open`;
   - a fragment that arrives by `hashchange` while a laptop shows;
   - the fragment leaves the address before the request is acted on;
@@ -297,11 +325,13 @@ laptop or on the relay, so no reconciler is needed.
   - several laptops: the latest connected is chosen; with none connected, the Laptops screen
     shows the line and the pick keeps the request;
   - `missing`, then the sheet, then a switch, then `open` sent again to the new laptop;
-  - each end condition in section 3.4, and an app `replace` that leaves the request held;
+  - each end condition in section 3.4, pairing another laptop among them, and an app `replace`
+    that leaves the request held;
   - Open a link… with a worktree link, a pairing link and junk.
-- **The app.** Unit tests for each matching case in section 4, a user tap that clears the link
-  open and answers `cancelled`, a second link open that cancels the first, and `host.ts` dropping
-  a malformed `open`.
+- **The app.** Unit tests for each matching case in section 4, a row with no session that waits
+  and then opens the session that comes or settles on a later list, a replay that ends on an
+  event this build cannot read, a user tap that clears the link open and answers `cancelled`, a
+  second link open that cancels the first, and `host.ts` dropping a malformed `open`.
 
 ## 11. Docs
 
