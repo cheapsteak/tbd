@@ -89,7 +89,7 @@ Each file that names a kernel declaration adds `import TBDKernel`, whether the d
 
 ### CI and scripts
 
-- **The SwiftPM #7715 wipe.** `Sources/TBDKernel` joins `WIPE_PATHS` in `scripts/ci/first-party-wipe-needed.sh`. It also joins the matching path list in `test.yml`'s cache-save decision step. `TBDKernel` joins the module loop of the wipe step.
+- **The SwiftPM #7715 wipe.** `TBDKernel` joins the library table (`WIPE_MODULES`) in `scripts/ci/first-party-wipe-needed.sh` as a row built from `Sources/TBDKernel`, and `TBDShared`'s row names it as a dependency. `Sources/TBDKernel` also joins the matching path list in `test.yml`'s cache-save decision step. `TBDKernel` joins the wipe step's module list.
   - Why: it is a first-party library that `TBDShared` depends on. A symbol added to it is the change that #7715 breaks on, and a change to it recompiles every module above it.
   - `first-party-wipe-needed.test.sh` and `cache-save-policy.test.sh` already check that those lists agree.
 - **SwiftLint.** The custom rules that select `Sources` targets by path also cover `Sources/TBDKernel`, so the moved files are linted exactly as before. A rule that excludes `Constants.swift` also excludes `KernelPaths.swift`, because the three paths moved from one to the other.

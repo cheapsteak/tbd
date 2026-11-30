@@ -591,8 +591,10 @@ wiped_modules() {
 # its `path:` argument or SwiftPM's default; the dependencies are the targets it
 # names, a `.product(...)` on one line being an external one and left out. A
 # dependency entry in any other form — `.target(name:)`, `.byName(name:)`, a
-# condition, a `.product(` split over lines — is printed as `?`, so the check
-# below cannot read it as agreement.
+# condition, a `.product(` split over lines — is printed as `?`, and so is a
+# `dependencies:` value that is no list literal opened on its own line — a
+# variable, a concatenation, a list that opens on the next line — so the check
+# below cannot read it as agreement, or as no dependencies at all.
 #
 # It reads a declaration that opens on a line of its own and closes with a `)`
 # at the opener's indentation, which is how this manifest writes every one, and
@@ -642,6 +644,7 @@ manifest_targets() {
       for (i = 1; i <= n; i++) adddep(items[i])
       next
     }
+    kind != "" && /^[ \t]*dependencies:/ { deps = deps " ?"; next }
     kind != "" && name == "" && /^[ \t]*name: "/ {
       name = $0; sub(/^[ \t]*name: "/, "", name); sub(/".*/, "", name); next
     }
@@ -649,6 +652,22 @@ manifest_targets() {
       path = $0; sub(/^[ \t]*path: "/, "", path); sub(/".*/, "", path); next
     }
     END { flush() }
+  ' "${1:-$PACKAGE}"
+}
+
+# Every target name PACKAGE (or the manifest given as $1) declares, one per
+# line, read apart from `manifest_targets` so that a declaration that parser
+# misses still shows here: the `name:` argument that starts a line, or that
+# follows a declaration's opening parenthesis on the same line, anywhere inside
+# the package's `targets:` list. A `.product(name:)` dependency is left out, and
+# a `.target(name:)` or `.byName(name:)` dependency names a target declared
+# anyway.
+declared_targets() {
+  awk '
+    /^[ \t]*targets: \[/ { intargets = 1; next }
+    intargets && /^[ \t]*(\.[A-Za-z]+\([ \t]*)?name:[ \t]*"/ && !/^[ \t]*\.product\(/ {
+      line = $0; sub(/^[^"]*"/, "", line); sub(/".*$/, "", line); print line
+    }
   ' "${1:-$PACKAGE}"
 }
 
@@ -690,13 +709,14 @@ manifest_closure() {
 }
 
 # The modules the Swift files under directory $1 import, one per line, sorted
-# and unique — `import X`, `@testable import X`, `import struct X.Y` and the
-# like all give `X`.
+# and unique — `import X`, `@testable import X`, `internal import X`,
+# `@preconcurrency public import X`, `import struct X.Y` and the like all give
+# `X`.
 imports_under() {
   [ -d "$1" ] || return 0
   grep -rhE --include='*.swift' \
-    '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+' "$1" 2>/dev/null \
-    | sed -E 's/^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*).*/\5/' \
+    '^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+' "$1" 2>/dev/null \
+    | sed -E 's/^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*).*/\7/' \
     | LC_ALL=C sort -u
 }
 
@@ -723,6 +743,8 @@ undeclared_imports() {
 # $3 and the table of the script given as $4.
 #   `unwiped <module>` – a row the wipe step does not list;
 #   `uncompared <module>` – a library the wipe step lists that is no row;
+#   `unread <target>` – a target the manifest declares that the parser did
+#     not read, so no check below can see it;
 #   `unmatched <module>` – a row the manifest declares no library target for,
 #     at the row's directory;
 #   `shared <path>` – a row's directory more than one library target claims;
@@ -755,6 +777,9 @@ table_drift() {
   done
   for name in $modules; do
     is_listed "$name" "$names" || echo "uncompared $name"
+  done
+  for name in $(declared_targets "$manifest"); do
+    is_listed "$name" "$targets" || echo "unread $name"
   done
   while read -r name path deps; do
     [ -n "$name" ] || continue
@@ -823,6 +848,9 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   assert_contains "Package.swift reads TestSupport as a library that is no row" \
     "$(manifest_targets)" "target TestSupport Tests/TestSupport"
   assert_contains "Package.swift reads GhosttyVt as a binary target" "$(manifest_targets)" "binaryTarget GhosttyVt"
+  assert_eq "Package.swift's target names are read apart from the parser, every one of them" \
+    "$(declared_targets | LC_ALL=C sort)" "$(manifest_targets | awk '{ print $2 }' | LC_ALL=C sort)"
+  assert_contains "the separate reader found a library under Tests/" "$(declared_targets)" "DaemonTestSupport"
   assert_eq "the wipe step's module list was read" "$ALL" "$(wiped_modules | tr '\n' ' ' | sed 's/ $//')"
   assert_contains "TBDDaemonLib's imports were read" "$(imports_under "$REPO/Sources/TBDDaemon")" "TBDShared"
   assert_eq "the table, the wipe step, the manifest and the imports agree" "" "$(table_drift)"
@@ -865,13 +893,42 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
     END { print held }
   ' "$PACKAGE" > "$d/missed.swift"
   assert_eq "mutation: a row the manifest parser misses is caught" \
-    "unmatched TBDTerminalSerialization" "$(table_drift "$WORKFLOW" "$d/missed.swift")"
+    "$(printf 'unread TBDTerminalSerialization\nunmatched TBDTerminalSerialization')" \
+    "$(table_drift "$WORKFLOW" "$d/missed.swift")"
+  # MUTATION: the same miss on a library that is no row and sits above one —
+  # TestSupport given a dependency on TBDShared, behind an opener the parser
+  # does not read — which only the separate reader of target names can see.
+  add_dependency "$PACKAGE" TestSupport '                "TBDShared",' | awk '
+    NR > 1 {
+      if ($0 ~ /^[ \t]*name: "TestSupport"/) sub(/\($/, "( // a comment the parser does not expect", held)
+      print held
+    }
+    { held = $0 }
+    END { print held }
+  ' > "$d/hidden.swift"
+  assert_eq "mutation: a library above a row that the parser misses is caught" \
+    "unread TestSupport" "$(table_drift "$WORKFLOW" "$d/hidden.swift")"
+  # MUTATION: a `dependencies:` value that is no list literal, on a row the
+  # table gives no dependencies, which a parser reading it as empty would pass.
+  awk '
+    { print }
+    /^[ \t]*name: "TBDKernel",[ \t]*$/ { print "            dependencies: kernelDependencies," }
+  ' "$PACKAGE" > "$d/variable.swift"
+  assert_eq "mutation: a dependencies: value that is no list is caught" \
+    "unparsed TBDKernel" "$(table_drift "$WORKFLOW" "$d/variable.swift")"
   # MUTATION: a source file importing a first-party module its declared
   # dependencies do not reach — an edge the manifest itself leaves out.
   mkdir -p "$d/root/Sources/TBDGhosttyCore"
   printf 'import Foundation\n@preconcurrency import TBDTerminalSerialization\n' > "$d/root/Sources/TBDGhosttyCore/Bad.swift"
   assert_eq "mutation: an import the manifest does not declare is caught" \
     "undeclared TBDGhosttyCore imports TBDTerminalSerialization" "$(table_drift "$WORKFLOW" "$PACKAGE" "$d/root")"
+  # MUTATION: the same, through imports carrying an access-level modifier.
+  mkdir -p "$d/access/Sources/TBDShared" "$d/access/Sources/TBDGhosttyCore"
+  printf '@preconcurrency internal import TBDDaemonLib\n' > "$d/access/Sources/TBDShared/Bad.swift"
+  printf 'public import TBDTerminalSerialization\n' > "$d/access/Sources/TBDGhosttyCore/Bad.swift"
+  assert_eq "mutation: an undeclared import with an access-level modifier is caught" \
+    "$(printf 'undeclared TBDShared imports TBDDaemonLib\nundeclared TBDGhosttyCore imports TBDTerminalSerialization')" \
+    "$(table_drift "$WORKFLOW" "$PACKAGE" "$d/access")"
   # MUTATION: DaemonTestSupport dropped from the table and the wipe step alike,
   # which no comparison of the rows against each other can see: it is the
   # library above TBDDaemonLib that would keep its archive.

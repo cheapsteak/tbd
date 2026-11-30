@@ -851,7 +851,19 @@ jobs:
           # only, not the fallback prefix, so a change to the wrapper still
           # restores the dependency checkouts by prefix, and, missing the exact
           # key, leaves the save below free to store a fresh entry.
-          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'scripts/swift-safe') }}
+          #
+          # Under `Sources/` and `Tests/` it covers every kind of file a target
+          # compiles: Swift, and the C targets' C, Objective-C, header and
+          # module-map files (`TBDGhosttyShaderTypes`, `CComrakFFI`,
+          # `TestProcessDefaults`). A compile input it leaves out keeps the
+          # old key when a change touches nothing else: the run restores the
+          # entry by an exact hit, rebuilds what changed — wiping the
+          # libraries built from it, whose marker no longer matches — and
+          # skips the save, and every later run does the same until another
+          # hashed file changes. A new kind of compile input there joins the
+          # list. Resources and docs stay out, since a change to them compiles
+          # nothing and needs no entry of its own.
+          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h', 'Sources/**/*.modulemap', 'Tests/**/*.c', 'Tests/**/*.h', 'Tests/**/*.m', 'scripts/swift-safe') }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
 

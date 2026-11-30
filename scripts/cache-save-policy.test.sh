@@ -7,17 +7,17 @@
 # library, the package manifest or `scripts/swift-safe`. Half of that decision
 # is a shell step (`Decide whether this run may save the SwiftPM cache`) and
 # half is the save step's `if:` expression. Get either wrong in the "never save"
-# direction and
-# nothing goes red — every later run simply restores nothing and pays a ~12
-# minute cold build, for as long as it takes someone to notice. Get it wrong in
-# the "always save" direction and the 10 GB store churns main's entry out again.
-# Neither failure has a symptom this repo's suites can see, so the branches are
-# exercised here instead. The same holds for WHEN it saves — right after the
-# build and the marker recording, before any test pass, so that a run cancelled
-# during its tests has still saved — and the step order is pinned here too. So
-# is WHAT the key names: the `test` job's build flags and `scripts/swift-safe`,
-# which adds flags of its own, without which an entry compiled with other flags
-# would be restored and, on an exact hit, never replaced.
+# direction and nothing goes red — every later run simply restores nothing and
+# pays a ~12 minute cold build, for as long as it takes someone to notice. Get it
+# wrong in the "always save" direction and the 10 GB store churns main's entry
+# out again. Neither failure has a symptom this repo's suites can see, so the
+# branches are exercised here instead. The same holds for WHEN it saves — right
+# after the build and the marker recording, before any test pass, so that a run
+# cancelled during its tests has still saved — and the step order is pinned
+# here too. So is WHAT the key names: the `test` job's build flags and
+# `scripts/swift-safe`, which adds flags of its own, without which an entry
+# compiled with other flags would be restored and, on an exact hit, never
+# replaced.
 #
 # NOTHING HERE TOUCHES A REAL REPO, REMOTE OR CACHE, with one deliberate
 # exception noted below. Each case builds a throwaway git repo in a temp dir,
