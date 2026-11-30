@@ -472,41 +472,37 @@ history is the argument against a purpose-built minimal parser: the
 and a `hasPrefix` broke title parsing — the escape-sequence long tail is
 precisely what bites.
 
-The emulator keeps a bounded in-memory scrollback — 5,000 lines, a plain
-constant (`HolderReader.scrollbackLines`), not a flag — and is **not persisted
-to disk**. The constant is a memory decision as much as a history one, and the
-cost follows from SwiftTerm's cell layout rather than from a measurement.
+The emulator is libghostty. It keeps a bounded in-memory scrollback — 5,000
+lines, a plain constant (`HolderReader.scrollbackLines`), not a flag — and is
+**not persisted to disk**. The constant is a memory decision as much as a
+history one. Its cost is measured, in the probe section of
+[the terminal-engine record](../research/2026-10-28-terminal-engine-libghostty.md).
 
-**Storage is 8 bytes per cell.** A `BufferLine` holds a `CellStoragePage`
-(`BufferLine.swift:122`), which owns the row's cells as an
-`UnsafeMutableBufferPointer<PackedCell>` (`CellStorage.swift:811`), and a
-`PackedCell` is a single `UInt64` (`CellStorage.swift:16,31`) packing the
-content tag, the codepoint or grapheme id, a 16-bit style id, the width state
-and a payload id. Everything variable-sized lives in a `CellArena`
-(`CellStorage.swift:284`) shared by every line of one terminal, which interns
-each distinct attribute and grapheme **once** rather than per cell — so a
-heavily coloured screen costs the same per cell as a plain one. `CharData` is
-the read-side interface the arena expands a cell into, not what is stored;
-sizing the budget against it would overstate a session by several times.
+**The grid lives outside `malloc`.** libghostty maps its grid pages itself,
+under VM tag 240 (`VM_MEMORY_APPLICATION_SPECIFIC_1`), so the daemon's `malloc`
+heap does not show a session's scrollback; each emulator held about 0.03 MB
+there. Budget the pages, not the heap.
 
-So a line is `columns × 8` bytes, a fully materialized 120-column 5,000-line
-scrollback is `5,000 × 120 × 8 ≈ 4.8 MB` of cell bytes — call it 5–6 MB with
-the per-line `BufferLine` and `CellStoragePage` objects — and the design
-point's ~150 resident emulators come to roughly 0.8 GB in the worst case.
+**The line cap binds before the byte cap.** A full 5,000-line scrollback took
+about 6 MB at 120 columns and about 12 MB at 200 columns, 11 to 13 bytes per
+cell. libghostty also caps scrollback bytes at lines × 4,096, about 20 MB, and
+the measured widths never reach it. It trims whole pages of about 400 KB, so a
+full scrollback holds between 4,745 and 5,000 rows, never more.
 
-That worst case is a ceiling, not an expectation, for two reasons:
+So the design point's ~150 resident emulators come to roughly 0.9 GB at 120
+columns in the worst case, and about twice that at 200. That worst case is a
+ceiling, not an expectation, for two reasons:
 
-- **Lines are materialized lazily.** The buffer preallocates a
-  `[BufferLine?]` of `scrollback + rows` slots — around 40 KB of pointers —
-  and fills a slot only when a line is written, so a session that has printed
-  a screenful costs a screenful.
+- **Pages are mapped as lines are written.** An empty terminal holds about
+  16 KiB of page memory, so a session that has printed a screenful costs a
+  screenful.
 - **Reaching it takes a filled scrollback.** It needs 5,000 lines of
-  120-column output that nothing has scrolled past; an agent session that goes
-  quiet holds what it printed and no more.
+  output that nothing has scrolled past; an agent session that goes quiet holds
+  what it printed and no more.
 
-The limit and the representation both remain open: if field memory pressure
-says so, the constant comes down or the per-cell representation changes, and
-nothing else in the design depends on either.
+The limit remains open: if field memory pressure says so, the constant comes
+down, and nothing else in the design depends on it. No code checks the
+scrollback's memory against a budget; the line cap is the only bound.
 
 A daemon restart starts the emulator empty; the jiggle on re-adoption makes
 full-screen programs repaint into the fresh emulator, and the durable record
