@@ -33,6 +33,62 @@ test('boot: any damaged record opens the Laptops screen, even beside one good la
   assert.deepEqual(bootRoute({ laptops: [], damaged: [damaged('x')] }), { kind: 'laptops' });
 });
 
+// --- with a worktree link held ---------------------------------------------------------------
+
+/** A stand-in for a LaptopRecord with what the link route reads: a name and the last connection. */
+const record = (/** @type {string} */ id, /** @type {string} */ laptopName, /** @type {number | null} */ lastConnectedAt) =>
+  /** @type {any} */ ({ id, laptopName, lastConnectedAt });
+
+test('boot with a link: no laptops at all shows the not-paired screen', () => {
+  assert.deepEqual(bootRoute({ laptops: [], damaged: [] }, { opening: true }), { kind: 'notPaired' });
+});
+
+test('boot with a link: a damaged record still opens the Laptops screen, with no pick line', () => {
+  assert.deepEqual(bootRoute({ laptops: [], damaged: [damaged('x')] }, { opening: true }), { kind: 'laptops' });
+  assert.deepEqual(bootRoute({ laptops: [record('a', 'acme-mbp', NOW)], damaged: [damaged('x')] }, { opening: true }),
+    { kind: 'laptops' });
+});
+
+test('boot with a link: one laptop connects to it, whether or not it ever connected', () => {
+  for (const only of [record('a', 'acme-mbp', NOW), record('a', 'acme-mbp', null)]) {
+    const route = bootRoute({ laptops: [only], damaged: [] }, { opening: true });
+    assert.equal(route.kind === 'connect' && route.record, only);
+  }
+});
+
+test('boot with a link: several laptops connect to the one that connected last', () => {
+  const mbp = record('k1', 'acme-mbp', NOW - DAY);
+  const mini = record('k2', 'acme-mini', NOW - MINUTE);
+  const studio = record('k3', 'acme-studio', null);
+  for (const laptops of [[mbp, mini, studio], [studio, mini, mbp], [mini, studio, mbp]]) {
+    const route = bootRoute({ laptops, damaged: [] }, { opening: true });
+    assert.equal(route.kind === 'connect' && route.record, mini, laptops.map((r) => r.id).join());
+  }
+});
+
+test('boot with a link: a tie goes to the first in sortLaptops order, whatever order the list is in', () => {
+  const studio = record('k2', 'acme-studio', NOW);
+  const laptopB = record('k9', 'acme-laptop', NOW);
+  const laptopA = record('k1', 'acme-laptop', NOW);
+  const older = record('k0', 'acme-aaa', NOW - MINUTE);
+  for (const laptops of [[studio, laptopB, laptopA, older], [laptopA, laptopB, studio, older], [older, laptopB, studio, laptopA]]) {
+    const route = bootRoute({ laptops, damaged: [] }, { opening: true });
+    assert.equal(route.kind === 'connect' && route.record, laptopA, laptops.map((r) => r.id).join());
+  }
+});
+
+test('boot with a link: several laptops none of which has connected open the Laptops screen with the pick line', () => {
+  const laptops = [record('k1', 'acme-mbp', null), record('k2', 'acme-mini', null)];
+  assert.deepEqual(bootRoute({ laptops, damaged: [] }, { opening: true }), { kind: 'laptops', line: 'pick' });
+});
+
+test('boot without a link is unchanged by the option', () => {
+  const laptops = [record('k1', 'acme-mbp', NOW), record('k2', 'acme-mini', NOW - DAY)];
+  assert.deepEqual(bootRoute({ laptops: [], damaged: [] }, { opening: false }), { kind: 'pair' });
+  assert.deepEqual(bootRoute({ laptops, damaged: [] }, { opening: false }), { kind: 'laptops' });
+  assert.deepEqual(bootRoute({ laptops, damaged: [] }), { kind: 'laptops' });
+});
+
 test('connection states before a frame map to full screens', () => {
   for (const state of /** @type {const} */ (['connecting', 'handshaking', 'loading', 'reconnecting'])) {
     assert.equal(connectionScreen(state), 'connecting', state);

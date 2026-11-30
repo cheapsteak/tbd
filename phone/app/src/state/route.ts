@@ -14,7 +14,7 @@ import { sameRef } from '../protocol/wire.ts';
 import type { PhoneRow, PhoneSession, PhoneSessionRef } from '../protocol/types.ts';
 import { isComplete, rowByID } from './sessionsData.ts';
 import { SESSIONS_ROUTE } from './store.ts';
-import type { PendingOpen, Route, SessionsData } from './store.ts';
+import type { LinkOpen, PendingOpen, Route, SessionsData } from './store.ts';
 
 /** The row that lists `ref`, and its session, or null when no row the layout places does. */
 export function findSession(d: SessionsData, ref: PhoneSessionRef): { row: PhoneRow; session: PhoneSession } | null {
@@ -54,9 +54,43 @@ export function sameRoute(a: Route, b: Route): boolean {
 }
 
 /**
+ * The worktree row a link names (`LinkOpen`), when the layout places it and it has arrived, or
+ * null. It matches the ID whatever the case of its letters: a link carries a UUID as the Mac
+ * writes it, upper case, and a pasted one may be lower case. A remote session's row is never
+ * one, though no link ID could name it anyway.
+ */
+export function linkRow(d: SessionsData, worktreeID: string): PhoneRow | null {
+  const id = foldCase(worktreeID);
+  for (const group of d.layout) {
+    for (const placement of group.rows) {
+      if (foldCase(placement.id) !== id) continue;
+      const row = rowByID(d, placement.id);
+      if (row !== null && row.kind === 'worktree') return row;
+    }
+  }
+  return null;
+}
+
+/** `p` when it is a link open, or null for any other open and for none. */
+export function linkOpen(p: PendingOpen | null): LinkOpen | null {
+  return p !== null && 'link' in p ? p : null;
+}
+
+/**
+ * `id` with its ASCII letters in upper case and nothing else changed, so two IDs that differ
+ * only in the case of a letter are equal. Only ASCII folds: a link's IDs are ASCII, and a full
+ * case map would let another script's letter fold into one.
+ */
+function foldCase(id: string): string {
+  return id.replace(/[a-z]+/g, (letters) => letters.toUpperCase());
+}
+
+/**
  * The session route `p` opens, once the list shows its session; null while it does not.
  * A `{ worktreeID }` open waits for the layout to place that worktree's row and for the row to
  * list a session, and opens the first one: the row can arrive before its first session does.
+ * A link open does too, but opens the local session its `terminalID` names when the row lists
+ * one, and it matches both IDs whatever their case (`linkRow`).
  */
 export function resolvePendingOpen(p: PendingOpen, d: SessionsData): Route | null {
   return pendingOpenTarget(p, d)?.route ?? null;
@@ -75,6 +109,14 @@ export function pendingOpenTarget(p: PendingOpen, d: SessionsData): { route: Rou
   if ('ref' in p) {
     const found = findSession(d, p.ref);
     return found === null ? null : { route: { screen: 'session', ref: p.ref }, row: found.row };
+  }
+  if ('link' in p) {
+    const row = linkRow(d, p.worktreeID);
+    if (row === null) return null;
+    const tab = p.terminalID === null ? null : foldCase(p.terminalID);
+    const named = tab === null ? undefined : row.sessions.find((s) => s.ref.kind === 'local' && foldCase(s.ref.terminalID) === tab);
+    const session = named ?? row.sessions[0];
+    return session === undefined ? null : { route: { screen: 'session', ref: session.ref }, row };
   }
   const row = placedRow(d, p.worktreeID);
   const first = row?.sessions[0];

@@ -154,6 +154,30 @@ test('appPortMessage rebuilds a history request from its known fields', () => {
   }
 });
 
+test('appPortMessage rebuilds an openResult from its known fields', () => {
+  assert.deepEqual(appPortMessage({ t: 'openResult', id: 3, result: 'missing', extra: 1 }), { t: 'openResult', id: 3, result: 'missing' });
+  for (const result of ['opened', 'missing', 'cancelled']) {
+    assert.deepEqual(appPortMessage({ t: 'openResult', id: 0, result }), { t: 'openResult', id: 0, result });
+  }
+  assert.deepEqual(appPortMessage({ t: 'openResult', id: Number.MAX_SAFE_INTEGER, result: 'opened' }),
+    { t: 'openResult', id: Number.MAX_SAFE_INTEGER, result: 'opened' });
+  for (const data of [
+    { t: 'openResult', id: -1, result: 'opened' },
+    { t: 'openResult', id: 1.5, result: 'opened' },
+    { t: 'openResult', id: 2 ** 53, result: 'opened' },
+    { t: 'openResult', id: NaN, result: 'opened' },
+    { t: 'openResult', id: '1', result: 'opened' },
+    { t: 'openResult', id: 1n, result: 'opened' },
+    { t: 'openResult', result: 'opened' },
+    { t: 'openResult', id: 1, result: 'other' },
+    { t: 'openResult', id: 1, result: 'Opened' },
+    { t: 'openResult', id: 1 },
+    { t: 'open', id: 1, worktree: 'W', terminal: null },
+  ]) {
+    assert.equal(appPortMessage(data), null, String(data.id) + ' ' + String(data.result));
+  }
+});
+
 test('the sandbox is exactly allow-scripts', () => assert.equal(FRAME_SANDBOX, 'allow-scripts'));
 
 // --- AppFrame, in a fake DOM with a real MessageChannel, a fake clock and a fake page ----
@@ -165,9 +189,9 @@ const SHA256 = 'a'.repeat(64);
 /**
  * Opens an AppFrame in a fresh fake DOM, destroyed when the test ends. `reply` decides what
  * sendApp returns, or throws, for each body; `page` is the page's visibility. Without
- * `withHistory`, the frame is given no onHistory.
+ * `withHistory`, the frame is given no onHistory, and without `withOpenResult` no onOpenResult.
  */
-function openFrame(t, { reply = () => 'sent', page = fakeVisibility(), withHistory = true } = {}) {
+function openFrame(t, { reply = () => 'sent', page = fakeVisibility(), withHistory = true, withOpenResult = true } = {}) {
   const doc = new FakeDocument();
   const host = doc.createElement('div');
   const clock = new FakeClock();
@@ -175,6 +199,7 @@ function openFrame(t, { reply = () => 'sent', page = fakeVisibility(), withHisto
   const sent = [];
   const links = [];
   const histories = [];
+  const answers = [];
   const frame = new AppFrame({
     host,
     runnerURL: RUNNER_URL,
@@ -187,6 +212,7 @@ function openFrame(t, { reply = () => 'sent', page = fakeVisibility(), withHisto
     onOpenLink: (url) => links.push(url),
     onFault: (reason) => faults.push(reason),
     ...(withHistory ? { onHistory: (request) => histories.push(request) } : {}),
+    ...(withOpenResult ? { onOpenResult: (answer) => answers.push(answer) } : {}),
     visibility: page,
     clock,
   });
@@ -198,7 +224,7 @@ function openFrame(t, { reply = () => 'sent', page = fakeVisibility(), withHisto
   const ready = (fields = {}) => doc.defaultView.message({
     data: { type: 'ready', nonce }, source: frameWindow, origin: 'null', ...fields,
   });
-  return { win: doc.defaultView, host, iframe, frameWindow, clock, page, frame, faults, sent, links, histories, nonce, ready };
+  return { win: doc.defaultView, host, iframe, frameWindow, clock, page, frame, faults, sent, links, histories, answers, nonce, ready };
 }
 
 /**
@@ -465,6 +491,53 @@ test('AppFrame sendRoute posts the route to the app', async (t) => {
   ]);
 });
 
+test('AppFrame sendOpen posts the open request to the app, with only its fields', async (t) => {
+  const f = openFrame(t);
+  const { received } = connect(t, f);
+  f.frame.sendOpen({ id: 1, worktree: 'W1', terminal: 'T1' });
+  f.frame.sendOpen(/** @type {any} */ ({ id: 2, worktree: 'W2', terminal: null, extra: 'dropped' }));
+  await until(() => received.length === 2, 'two opens');
+  assert.deepEqual(received, [
+    { t: 'open', id: 1, worktree: 'W1', terminal: 'T1' },
+    { t: 'open', id: 2, worktree: 'W2', terminal: null },
+  ]);
+});
+
+test('AppFrame sendOpen before the app listens waits on the port, after the route sent before it', async (t) => {
+  const f = openFrame(t);
+  f.frame.sendRoute(null, 0);
+  f.frame.sendOpen({ id: 1, worktree: 'W', terminal: null });
+  const { received } = connect(t, f);
+  await until(() => received.length === 2, 'the route and the open');
+  assert.deepEqual(received, [
+    { t: 'route', state: null, move: 0 },
+    { t: 'open', id: 1, worktree: 'W', terminal: null },
+  ]);
+});
+
+test('AppFrame passes a well-formed openResult to onOpenResult, and drops a malformed one', async (t) => {
+  const f = openFrame(t);
+  const { port } = connect(t, f);
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing', laptop: 'other' });
+  port.postMessage({ t: 'openResult', id: -1, result: 'opened' });
+  port.postMessage({ t: 'openResult', id: 2, result: 'gone' });
+  port.postMessage({ t: 'openResult', id: 3, result: 'cancelled' });
+  port.postMessage({ t: 'app', body: { last: true } });
+  await until(() => f.sent.length === 1, 'the last app body');
+  assert.deepEqual(f.answers, [{ id: 1, result: 'missing' }, { id: 3, result: 'cancelled' }]);
+  assert.deepEqual(f.faults, []);
+});
+
+test('AppFrame without onOpenResult ignores an openResult', async (t) => {
+  const f = openFrame(t, { withOpenResult: false });
+  const { port } = connect(t, f);
+  port.postMessage({ t: 'openResult', id: 1, result: 'opened' });
+  port.postMessage({ t: 'app', body: { last: true } });
+  await until(() => f.sent.length === 1, 'the last app body');
+  assert.deepEqual(f.faults, []);
+  assert.deepEqual(f.host.children, [f.iframe]);
+});
+
 test('AppFrame passes deliver, setChannel and sendEnv to the app', async (t) => {
   const f = openFrame(t);
   const { received } = connect(t, f);
@@ -527,13 +600,16 @@ test('AppFrame destroy removes the frame, its listeners and its timer, and nothi
   f.page.show();
   await f.clock.advance(RUNNER_START_TIMEOUT_MS * 2);
   port.postMessage({ t: 'history', op: 'push', state: 'late', move: 0 });
+  port.postMessage({ t: 'openResult', id: 1, result: 'opened' });
   f.frame.deliver({ late: true });
   f.frame.setChannel(true);
   f.frame.sendRoute('late', 0);
+  f.frame.sendOpen({ id: 1, worktree: 'W', terminal: null });
   await settle();
   assert.deepEqual(f.faults, []);
   assert.deepEqual(f.sent, []);
   assert.deepEqual(f.histories, []);
+  assert.deepEqual(f.answers, []);
   assert.deepEqual(received, []);
   assert.doesNotThrow(() => f.frame.destroy());
 });

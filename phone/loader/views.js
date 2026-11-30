@@ -15,14 +15,38 @@ import { MESSAGES } from './messages.js';
  * Where the loader starts without a pairing link: the pair screen with no laptops, straight to
  * the only laptop, and the Laptops screen for two or more, or whenever a record is damaged
  * (so the damaged row and its Forget can be seen; nothing is deleted on its own).
+ *
+ * With a worktree link held (`opening`), no laptops at all shows the not-paired screen, and two
+ * or more go straight to the one that connected last; a tie goes to the first in `sortLaptops`
+ * order. When none has connected yet, the Laptops screen asks the user to pick (`line: 'pick'`).
  * @param {{ laptops: LaptopRecord[], damaged: DamagedLaptop[] }} list from `listLaptops`
- * @returns {{ kind: 'pair' } | { kind: 'laptops' } | { kind: 'connect', record: LaptopRecord }}
+ * @param {{ opening?: boolean }} [options]
+ * @returns {{ kind: 'pair' } | { kind: 'notPaired' } | { kind: 'laptops', line?: 'pick' }
+ *   | { kind: 'connect', record: LaptopRecord }}
  */
-export function bootRoute({ laptops, damaged }) {
+export function bootRoute({ laptops, damaged }, { opening = false } = {}) {
   if (damaged.length > 0) return { kind: 'laptops' };
-  if (laptops.length === 0) return { kind: 'pair' };
+  if (laptops.length === 0) return opening ? { kind: 'notPaired' } : { kind: 'pair' };
   if (laptops.length === 1) return { kind: 'connect', record: laptops[0] };
-  return { kind: 'laptops' };
+  if (!opening) return { kind: 'laptops' };
+  const latest = latestConnected(laptops);
+  return latest === null ? { kind: 'laptops', line: 'pick' } : { kind: 'connect', record: latest };
+}
+
+/**
+ * The laptop with the latest `lastConnectedAt`, the first in `sortLaptops` order on a tie, or
+ * null when none has connected.
+ * @param {readonly LaptopRecord[]} laptops
+ * @returns {LaptopRecord | null}
+ */
+function latestConnected(laptops) {
+  /** @type {LaptopRecord | null} */
+  let latest = null;
+  for (const record of sortLaptops(laptops)) {
+    if (record.lastConnectedAt === null) continue;
+    if (latest === null || record.lastConnectedAt > /** @type {number} */ (latest.lastConnectedAt)) latest = record;
+  }
+  return latest;
 }
 
 /**

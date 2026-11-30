@@ -7,10 +7,10 @@
 import type { AppEvent } from '../protocol/types.ts';
 import { applyPromptChanged, clearStaleRefusals } from './prompts.ts';
 import { followLayout, followSessionsChanged } from './remoteFilter.ts';
-import { findSession, pendingOpenTarget, resolveRoute, restoreRef, sameRoute } from './route.ts';
+import { findSession, linkRow, pendingOpenTarget, resolveRoute, restoreRef, sameRoute } from './route.ts';
 import { applySessionsChanged, isComplete } from './sessionsData.ts';
 import { nextToast } from './store.ts';
-import type { AppState, PendingOpen, Route, SessionsData, UIState } from './store.ts';
+import type { AppState, LinkAnswer, LinkOpen, PendingOpen, Route, SessionsData, UIState } from './store.ts';
 import { addReceipt, applyTranscriptEvent } from './transcript.ts';
 
 /** The slice functions `applyEvent` calls, as a seam for tests. */
@@ -71,7 +71,8 @@ export function applyEventWith(state: AppState, event: AppEvent, slices: EventSl
  * 2. Then a pending open that the list now shows opens, and is cleared. A `{ worktreeID }`
  *    open with a toast template shows it, `{name}` replaced by the row's name. A restore that a
  *    complete list does not show is cleared too: the history entry that named its session is
- *    stale, and the session must not open later, once the user has moved on.
+ *    stale, and the session must not open later, once the user has moved on. A link open is
+ *    cleared once the list settles it, with its answer in `linkAnswer` (`followLink`).
  *
  * A prompt card's refusal goes once its session's `answer` capability turns from unavailable to
  * available (`clearStaleRefusals`). A new layout, a snapshot's or an event's, settles the filter
@@ -90,7 +91,8 @@ export function applyEventWith(state: AppState, event: AppEvent, slices: EventSl
  */
 export function applySessions(state: AppState, sessions: SessionsData): AppState {
   const ui = sessions.layout === state.sessions.layout ? state.ui : followLayout(state.ui, sessions.layout);
-  return { ...state, sessions, ui: followList(ui, sessions), prompts: clearStaleRefusals(state.prompts, state.sessions, sessions) };
+  const followed = followList(ui, sessions, state.conn.current);
+  return { ...state, sessions, ui: followed, prompts: clearStaleRefusals(state.prompts, state.sessions, sessions) };
 }
 
 /**
@@ -98,14 +100,38 @@ export function applySessions(state: AppState, sessions: SessionsData): AppState
  * can come after the `sessions.changed` that lists what it made.
  */
 export function withPendingOpen(state: AppState, p: PendingOpen): AppState {
-  return { ...state, ui: followList({ ...state.ui, pendingOpen: p }, state.sessions) };
+  return { ...state, ui: followList({ ...state.ui, pendingOpen: p }, state.sessions, state.conn.current) };
 }
 
-function followList(ui: UIState, d: SessionsData): UIState {
+/**
+ * `state` with its list marked as the laptop's current one (`conn.current`), and a link open
+ * that waited settled against it, as the list's own arrival would settle it: the last event a
+ * replay sends may be about a transcript, and leave the list as it was.
+ */
+export function withCurrentList(state: AppState): AppState {
+  if (state.conn.current) return state;
+  const conn = { ...state.conn, current: true };
+  const pending = state.ui.pendingOpen;
+  const ui = pending !== null && 'link' in pending ? followLink(state.ui, pending, state.sessions, true) : state.ui;
+  return { ...state, conn, ui };
+}
+
+/** The toast for a link to a worktree whose row lists no session, such as one with only shell tabs. */
+export function noSessionsText(name: string): string {
+  return `${name} has no sessions to open`;
+}
+
+/**
+ * `ui` with its route kept to `d`, and its pending open opened or dropped when `d` settles it.
+ * `current` says `d` is the laptop's list as of this connection (`conn.current`), not the empty
+ * one the app starts with, nor one kept from before a drop.
+ */
+function followList(ui: UIState, d: SessionsData, current: boolean): UIState {
   // `resolveRoute` keeps the route or goes back to the list, so it leaves no row to mark.
   const next = closeWhileUnlisted(moveTo(ui, resolveRoute(ui.route, d), null), d);
   const pending = next.pendingOpen;
   if (pending === null) return next;
+  if ('link' in pending) return followLink(next, pending, d, current);
   const target = pendingOpenTarget(pending, d);
   if (target === null) return restoreRef(pending) !== null && isComplete(d) ? { ...next, pendingOpen: null } : next;
   const done: UIState = { ...moveTo(next, target.route, target.row.id), pendingOpen: null };
@@ -113,6 +139,34 @@ function followList(ui: UIState, d: SessionsData): UIState {
   const name = target.row.name;
   // A function, so a `$` in the name is not read as a replacement pattern.
   return { ...done, toast: nextToast(done, pending.toast.replaceAll('{name}', () => name)) };
+}
+
+/**
+ * `ui` with link open `p` settled when `d` settles it (`LinkOpen`), or `ui` itself while it
+ * waits. Each way it is settled clears it and gives `linkAnswer` a new answer:
+ * - the row lists a session: it opens, as a `{ worktreeID }` open does, and answers `opened`;
+ * - the row lists none: the screen stays, a toast says so, and it answers `opened`, since the
+ *   link found its worktree;
+ * - the list is complete without the row: the screen stays, and it answers `missing`. Only the
+ *   laptop's current list counts (`current`), so it waits until a subscribe has answered since
+ *   the latest channel up and a replay's events have arrived, and while a row the layout places
+ *   has not arrived, as after a snapshot with `more` set.
+ */
+function followLink(ui: UIState, p: LinkOpen, d: SessionsData, current: boolean): UIState {
+  const target = pendingOpenTarget(p, d);
+  if (target !== null) {
+    return { ...moveTo(ui, target.route, target.row.id), pendingOpen: null, linkAnswer: answer(p, 'opened') };
+  }
+  const row = linkRow(d, p.worktreeID);
+  if (row !== null) {
+    return { ...ui, pendingOpen: null, linkAnswer: answer(p, 'opened'), toast: nextToast(ui, noSessionsText(row.name)) };
+  }
+  if (current && isComplete(d)) return { ...ui, pendingOpen: null, linkAnswer: answer(p, 'missing') };
+  return ui;
+}
+
+function answer(p: LinkOpen, result: LinkAnswer['result']): LinkAnswer {
+  return { requestID: p.requestID, result };
 }
 
 /**

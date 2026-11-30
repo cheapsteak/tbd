@@ -245,12 +245,13 @@ const NO_LINE = Object.freeze({ setLine() {} });
  */
 
 /**
- * The Laptops screen: "Pair a laptop", one row per laptop, and the Home Screen hint.
- * @param {{ rows: LaptopRow[], onPair: () => void }} model
+ * The Laptops screen: "Pair a laptop", one row per laptop, and the Home Screen hint. `line`,
+ * when given, heads the screen: what to pick a laptop for, such as a worktree link.
+ * @param {{ rows: LaptopRow[], onPair: () => void, line?: string | null }} model
  * @returns {{ root: HTMLElement, rows: RowHandle[] }} `rows[i]` updates the status line of
  *   `model.rows[i]` in place; for a row asking to Forget it does nothing
  */
-export function renderLaptops({ rows, onPair }) {
+export function renderLaptops({ rows, onPair, line = null }) {
   const asking = rows.some((row) => row.asking);
   /** @type {RowHandle[]} */
   const handles = [];
@@ -275,6 +276,7 @@ export function renderLaptops({ rows, onPair }) {
   const root = h('div', { class: 'ld', 'data-state': asking ? 'forget-ask' : 'laptops' },
     h('div', { class: 'ld-head' }, h('h1', null, 'Laptops')),
     h('div', { class: 'ld-body' },
+      line === null ? null : h('p', { class: 'pickline', role: 'status' }, line),
       h('button', { class: 'btn pri wide', type: 'button', onClick: onPair }, icon('plus'), 'Pair a laptop'),
       list,
       h('p', { class: 'homehint' }, icon('download'), h('span', null, MESSAGES.homeScreenHint))));
@@ -318,20 +320,26 @@ export function renderPairStart({ error, onCancel, onPaste }) {
 }
 
 /**
- * The paste screen: a field for the pairing link the laptop shows as text.
- * @param {{ error: string | null, value: string, onBack: () => void, onSubmit: (text: string) => void }} model
+ * The paste screen. In `pair` mode (`data-state="paste"`) it takes the pairing link the laptop
+ * shows as text. In `open` mode (`data-state="open-link"`, from the strip's Open a link…) it
+ * takes a worktree link or a pairing link.
+ * @param {{ error: string | null, value: string, onBack: () => void, onSubmit: (text: string) => void,
+ *   mode?: 'pair' | 'open' }} model
  * @returns {{ root: HTMLElement, field: HTMLTextAreaElement }}
  */
-export function renderPaste({ error, value, onBack, onSubmit }) {
+export function renderPaste({ error, value, onBack, onSubmit, mode = 'pair' }) {
+  const open = mode === 'open';
   const field = h('textarea', {
-    id: 'paste-link', class: 'ta', rows: '3', placeholder: 'https://…/#…', value,
+    id: 'paste-link', class: 'ta', rows: '3', placeholder: open ? 'https://…' : 'https://…/#…', value,
     autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
   });
-  const root = h('div', { class: 'ld', 'data-state': 'paste' },
-    nav('Paste link', 'Back', onBack),
+  const root = h('div', { class: 'ld', 'data-state': open ? 'open-link' : 'paste' },
+    nav(open ? 'Open a link' : 'Paste link', 'Back', onBack),
     h('form', { class: 'ld-body', onSubmit: submitValue(field, onSubmit) },
-      h('p', null, 'On the laptop, the pairing sheet shows the same link as text. Copy it there, then paste it here.'),
-      h('label', { class: 'sr', for: 'paste-link' }, 'Pairing link'),
+      h('p', null, open
+        ? 'Paste a worktree link to open that worktree here, or a pairing link to pair a laptop.'
+        : 'On the laptop, the pairing sheet shows the same link as text. Copy it there, then paste it here.'),
+      h('label', { class: 'sr', for: 'paste-link' }, open ? 'Link' : 'Pairing link'),
       field,
       refusal(error),
       h('button', { class: 'btn pri wide', type: 'submit' }, 'Continue')));
@@ -464,6 +472,87 @@ export function renderConnecting({ laptopName }) {
   };
 }
 
+// --- worktree links ---------------------------------------------------------------------
+
+/**
+ * The screen for a worktree link opened in a browser with no paired laptop: why nothing opens,
+ * Copy link, and Pair this browser. Where the clipboard refuses, `showAddress` shows the link
+ * in a read-only field with its text selected, to copy by hand.
+ * @param {{ onCopy: () => void, onPair: () => void }} model
+ * @returns {{ root: HTMLElement, copied: () => void, showAddress: (url: string) => void }}
+ */
+export function renderNotPaired({ onCopy, onPair }) {
+  const copy = h('button', { class: 'btn pri', type: 'button', onClick: onCopy }, MESSAGES.copyLink);
+  const field = h('input', {
+    type: 'text', class: 'ta', hidden: true, 'aria-label': 'Link', autocomplete: 'off', autocapitalize: 'off',
+    spellcheck: 'false',
+  });
+  field.readOnly = true;
+  const root = h('div', { class: 'center st-idle', 'data-state': 'not-paired' },
+    h('div', { class: 'e-ic' }, icon('link')),
+    h('h2', null, MESSAGES.notPaired),
+    h('p', null, MESSAGES.notPairedHelp),
+    h('div', { class: 'acts' },
+      copy,
+      field,
+      h('button', { class: 'btn', type: 'button', onClick: onPair }, MESSAGES.pairThisBrowser)));
+  return {
+    root,
+    copied: () => copy.replaceChildren(MESSAGES.copied),
+    showAddress: (url) => {
+      field.value = url;
+      field.hidden = false;
+      field.focus();
+      field.select();
+    },
+  };
+}
+
+/**
+ * @typedef {object} MissingLaptop
+ * @property {string} name
+ * @property {StatusLine} line Its status, as the strip's menu shows it.
+ * @property {boolean} current The laptop that answered; the sheet leaves it out.
+ * @property {boolean} tried Whether its app already answered that it has no such worktree.
+ * @property {() => void} onPick
+ */
+
+/**
+ * The sheet over the app frame when the laptop has no such worktree: every other paired laptop,
+ * a tried one reading "Not here", and Close. With no other laptop, only the line and Close.
+ * @param {{ laptopName: string, laptops: MissingLaptop[], onClose: () => void }} model
+ * @returns {{ nodes: HTMLElement[], first: HTMLButtonElement, rows: RowHandle[] }} `first` is
+ *   the first button, to focus; `rows[i]` updates the status line of `model.laptops[i]` in
+ *   place, and does nothing for the current laptop or a tried one
+ */
+export function renderMissingSheet({ laptopName, laptops, onClose }) {
+  /** @type {HTMLButtonElement[]} */
+  const items = [];
+  /** @type {RowHandle[]} */
+  const rows = [];
+  for (const laptop of laptops) {
+    if (laptop.current) {
+      rows.push(NO_LINE);
+      continue;
+    }
+    const status = statusSmall(laptop.tried ? { dot: null, text: MESSAGES.notHere } : laptop.line);
+    rows.push(laptop.tried ? NO_LINE : status.handle);
+    items.push(h('button', { class: 'ldi', type: 'button', onClick: laptop.onPick },
+      icon('laptop'), h('span', null, laptop.name, status.node)));
+  }
+  const close = h('button', { class: 'btn wide', type: 'button', onClick: onClose }, MESSAGES.close);
+  const sheet = h('div', {
+    class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'missing-title', 'data-state': 'missing',
+    onKeyDown: ignoreHeldKey,
+  },
+  h('div', { class: 'grab' }),
+  h('p', { class: 'sh-title', id: 'missing-title' }, MESSAGES.noSuchWorktree(laptopName)),
+  items.length === 0 ? null : h('div', { class: 'group' }, items),
+  close);
+  const scrim = h('div', { class: 'scrim', 'aria-hidden': 'true', onClick: onClose });
+  return { nodes: [scrim, sheet], first: items[0] ?? close, rows };
+}
+
 // --- header strip -----------------------------------------------------------------------
 
 /**
@@ -496,14 +585,15 @@ export function renderStrip({ laptopName, reconnecting, expanded, onToggle }) {
 
 /**
  * The strip's laptop menu, drawn by the loader over the app frame: every paired laptop with
- * its status and a check on the current one, then "Pair a laptop" and "Manage laptops".
- * The first node is a transparent layer under the menu that takes any tap outside it,
- * including one over the app frame, and calls `onDismiss`.
- * @param {{ laptops: MenuLaptop[], onPair: () => void, onManage: () => void, onDismiss: () => void }} model
+ * its status and a check on the current one, then "Pair a laptop", "Open a link…" and
+ * "Manage laptops". The first node is a transparent layer under the menu that takes any tap
+ * outside it, including one over the app frame, and calls `onDismiss`.
+ * @param {{ laptops: MenuLaptop[], onPair: () => void, onOpenLink: () => void, onManage: () => void,
+ *   onDismiss: () => void }} model
  * @returns {{ nodes: HTMLElement[], items: HTMLButtonElement[], rows: RowHandle[] }} `items` in
  *   focus order; `rows[i]` updates the status line of `model.laptops[i]` in place
  */
-export function renderMenu({ laptops, onPair, onManage, onDismiss }) {
+export function renderMenu({ laptops, onPair, onOpenLink, onManage, onDismiss }) {
   /** @type {HTMLButtonElement[]} */
   const items = [];
   /** @type {RowHandle[]} */
@@ -517,13 +607,15 @@ export function renderMenu({ laptops, onPair, onManage, onDismiss }) {
   }
   const pair = h('button', { class: 'ldi act', type: 'button', role: 'menuitem', onClick: onPair },
     icon('plus'), h('span', null, 'Pair a laptop'));
+  const openLink = h('button', { class: 'ldi act', type: 'button', role: 'menuitem', onClick: onOpenLink },
+    icon('link'), h('span', null, MESSAGES.openALink));
   const manage = h('button', { class: 'ldi act', type: 'button', role: 'menuitem', onClick: onManage },
     icon('laptop'), h('span', null, 'Manage laptops'));
-  const all = [...items, pair, manage];
+  const all = [...items, pair, openLink, manage];
   const drop = h('div', {
     class: 'lapdrop', role: 'menu', 'aria-label': 'Laptops', 'data-state': 'lapmenu',
     onKeyDown: (/** @type {KeyboardEvent} */ event) => moveFocus(event, all),
-  }, items, h('div', { class: 'ldsep', role: 'separator' }), pair, manage);
+  }, items, h('div', { class: 'ldsep', role: 'separator' }), pair, openLink, manage);
   const catcher = h('div', { class: 'lapcatch', 'aria-hidden': 'true', onClick: onDismiss });
   return { nodes: [catcher, drop], items: all, rows };
 }

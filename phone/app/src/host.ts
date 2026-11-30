@@ -2,12 +2,16 @@
  * The bundle's contract with the loader. The runner (`phone/loader/runner.js`) gives the bundle
  * one handle, `globalThis.tbdHost`, and the bundle talks to the loader only over its port:
  * `AppFrame` in `phone/loader/frame.js` is the other end. Every message in is rebuilt from its
- * known fields here, and only three shapes ever go out.
+ * known fields here, and only four shapes ever go out.
  *
  * The loader keeps the browser's history for the app (`phone/loader/history.js`). The app asks
  * it to add or rewrite an entry, or to go back, with a `history` message, and the loader names
  * the entry the browser is on with a `route` message. The app never touches the History API
  * itself.
+ *
+ * The loader passes on a worktree link the user opened with an `open` message, and the app
+ * answers each one once with an `openResult` message
+ * (docs/specs/2026-11-24-phone-worktree-links-design.md).
  */
 
 import type { HostEnv } from './env.ts';
@@ -42,7 +46,23 @@ export type LoaderMessage =
   | { t: 'channel'; up: boolean }
   | { t: 'env'; env: HostEnv }
   | { t: 'sendFailed'; reason: 'offline' | 'tooLarge' }
-  | { t: 'route'; state: string | null; move: number };
+  | { t: 'route'; state: string | null; move: number }
+  | { t: 'open'; id: number; worktree: string; terminal: string | null };
+
+/**
+ * How a link open ended, which the app tells the loader (`HostLink.sendOpenResult`):
+ * - `opened`: the list showed the worktree, and the app opened it, or found no session in it to
+ *   open;
+ * - `missing`: the complete list has no such worktree;
+ * - `cancelled`: the user moved elsewhere first, or a newer link open took its place.
+ */
+export type OpenResult = 'opened' | 'missing' | 'cancelled';
+
+/**
+ * A worktree or tab ID a link may carry, as every hop checks it: the link page, the loader and
+ * the app (docs/specs/2026-11-24-phone-worktree-links-design.md, section 1).
+ */
+const LINK_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
  * What the app asks of the loader's history (`HostLink.postHistory`):
@@ -90,7 +110,13 @@ export function decodeLoaderMessage(data: unknown): LoaderMessage | null {
     case 'route': {
       const { state, move } = data;
       const stateOK = state === null || (typeof state === 'string' && state.length <= MAX_ROUTE_STATE_LENGTH);
-      return stateOK && isMove(move) ? { t: 'route', state, move } : null;
+      return stateOK && isCount(move) ? { t: 'route', state, move } : null;
+    }
+    case 'open': {
+      const { id, worktree, terminal } = data;
+      if (!isCount(id) || !isLinkID(worktree)) return null;
+      if (terminal !== null && !isLinkID(terminal)) return null;
+      return { t: 'open', id, worktree, terminal };
     }
     default:
       return null;
@@ -108,11 +134,16 @@ export interface HostHandlers {
    * `move` is the loader's move count, which the app's next history request carries.
    */
   onRoute(state: string | null, move: number): void;
+  /**
+   * The user opened a worktree link: open worktree `worktree`, on tab `terminal` when it is not
+   * null. `id` is the request's, which the answer echoes (`HostLink.sendOpenResult`).
+   */
+  onOpen(id: number, worktree: string, terminal: string | null): void;
 }
 
 /**
  * The app's end of the loader port. It turns loader messages into handler calls and posts the
- * only three messages the loader accepts from the app (`appPortMessage` in `frame.js`).
+ * only four messages the loader accepts from the app (`appPortMessage` in `frame.js`).
  */
 export class HostLink {
   readonly #port: MessagePort;
@@ -133,6 +164,7 @@ export class HostLink {
         case 'env': handlers.onEnv(message.env); break;
         case 'sendFailed': handlers.onSendFailed(message.reason); break;
         case 'route': handlers.onRoute(message.state, message.move); break;
+        case 'open': handlers.onOpen(message.id, message.worktree, message.terminal); break;
       }
     });
     port.start();
@@ -166,6 +198,11 @@ export class HostLink {
       ? { t: 'history', op: 'back', move }
       : { t: 'history', op: request.op, state: request.state, move });
   }
+
+  /** Tells the loader how link open `id` ended (`OpenResult`). The app sends it once for each `open`. */
+  sendOpenResult(id: number, result: OpenResult): void {
+    this.#port.postMessage({ t: 'openResult', id, result });
+  }
 }
 
 /**
@@ -194,9 +231,14 @@ function numbers<K extends string>(value: unknown, keys: readonly K[]): Record<K
   return out;
 }
 
-/** A move count: a non-negative safe integer. */
-function isMove(value: unknown): value is number {
+/** A move count, or a link open's request ID: a non-negative safe integer. */
+function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** A worktree or tab ID a link may carry (`LINK_ID`). */
+function isLinkID(value: unknown): value is string {
+  return typeof value === 'string' && LINK_ID.test(value);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
