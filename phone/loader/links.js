@@ -71,11 +71,22 @@ export function isLinkID(value) {
  *   without a `#open=` fragment, and `href` itself otherwise.
  */
 export function takeOpenFragment(href) {
-  const hashAt = href.indexOf('#');
-  if (hashAt === -1 || !href.startsWith(OPEN_FRAGMENT, hashAt)) {
+  if (!hasOpenFragment(href)) {
     return { request: null, cleanURL: href };
   }
+  const hashAt = href.indexOf('#');
   return { request: openTargetOf(href.slice(hashAt + 1)), cleanURL: href.slice(0, hashAt) };
+}
+
+/**
+ * Whether the page's address carries a hand-off fragment: one that starts with `#open=`,
+ * whether or not its IDs pass the rule.
+ * @param {string} href the page's `location.href`
+ * @returns {boolean}
+ */
+export function hasOpenFragment(href) {
+  const hashAt = href.indexOf('#');
+  return hashAt !== -1 && href.startsWith(OPEN_FRAGMENT, hashAt);
 }
 
 /**

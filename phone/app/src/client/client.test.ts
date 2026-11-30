@@ -28,6 +28,8 @@ interface Harness {
   c: AppClient;
   posted: Body[];
   events: AppEvent[];
+  /** The `seq` of each event the client took but could not read (`onSkipped`). */
+  skipped: number[];
   calls: string[];
   /** The client's clock, in milliseconds. */
   clock: { now: number };
@@ -48,6 +50,7 @@ interface Harness {
 function harness(options: Partial<ClientOptions> & { whenUp?: (c: AppClient) => void } = {}): Harness {
   const posted: Body[] = [];
   const events: AppEvent[] = [];
+  const skipped: number[] = [];
   const calls: string[] = [];
   const clock = { now: 0 };
   let n = 0;
@@ -55,6 +58,7 @@ function harness(options: Partial<ClientOptions> & { whenUp?: (c: AppClient) => 
   const c: AppClient = new AppClient({
     post: (body) => { posted.push(body); },
     onEvent: (event) => { events.push(event); },
+    onSkipped: (seq) => { skipped.push(seq); },
     onUp: () => { calls.push('up'); whenUp?.(c); },
     onDown: () => { calls.push('down'); },
     now: () => clock.now,
@@ -63,7 +67,7 @@ function harness(options: Partial<ClientOptions> & { whenUp?: (c: AppClient) => 
   });
   const app = (body: Body): void => c.handle({ t: 'app', body });
   return {
-    c, posted, events, calls, clock, app,
+    c, posted, events, skipped, calls, clock, app,
     reply: (request, result) => app({ kind: 'reply', requestID: request?.requestID, result }),
     fail: (request, code, message) => app({ kind: 'reply', requestID: request?.requestID, error: { code, message } }),
     up: () => c.handle({ t: 'channel', up: true }),
@@ -436,7 +440,7 @@ test('the default request ID is a lowercase version 4 UUID, new each time', () =
   }
   assert.equal(ids.size, 1_000);
   const posted: Body[] = [];
-  const c = new AppClient({ post: (b) => { posted.push(b); }, onEvent() {}, onUp() {}, onDown() {} });
+  const c = new AppClient({ post: (b) => { posted.push(b); }, onEvent() {}, onSkipped() {}, onUp() {}, onDown() {} });
   c.handle({ t: 'channel', up: true });
   track(c.request('profiles.list', {}));
   assert.match(posted[0]!.requestID, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -762,6 +766,27 @@ test('an event whose data does not decode takes its seq and is not handed on', (
   event(h, 1);
   event(h, 2);
   assert.deepEqual(h.events.map((e) => e.seq), [2]);
+});
+
+test('an event this build cannot read, by its name or its data, takes its seq and goes to onSkipped, once', () => {
+  const h = harness({ whenUp: subscribe });
+  h.up();
+  // Before the subscribe reply, nothing is taken, so nothing is skipped either.
+  h.app({ kind: 'event', event: 'no.such.event', seq: 1, data: {} });
+  h.reply(last(h, 'sessions.subscribe'), snapshot('s1', 10));
+  h.app({ kind: 'event', event: 'no.such.event', seq: 11, data: {} });
+  h.app({ kind: 'event', event: 'sessions.changed', seq: 12, data: { rows: 'not a list', removedRowIDs: [] } });
+  // A repeat, and an event with no seq to take.
+  h.app({ kind: 'event', event: 'no.such.event', seq: 12, data: {} });
+  h.app({ kind: 'event', event: 'no.such.event', seq: 'thirteen', data: {} });
+  h.app({ kind: 'event', event: 'no.such.event', data: {} });
+  assert.deepEqual(h.skipped, [11, 12]);
+  assert.deepEqual(h.events, []);
+  assert.equal(h.c.lastSeq, 12);
+  event(h, 12);
+  event(h, 13);
+  assert.deepEqual(h.events.map((e) => e.seq), [13]);
+  assert.deepEqual(h.skipped, [11, 12]);
 });
 
 test('a subscribe that fails leaves the numbering as it was and events dropped', async () => {

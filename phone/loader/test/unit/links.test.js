@@ -6,8 +6,9 @@ import { createInitiator, phonePrologue } from '../../channel/noise.js';
 import { PairingLinkError, base64urlDecode, base64urlEncode, parsePairingLink } from '../../channel/pairingLink.js';
 import { LOADER_VERSION } from '../../constants.js';
 import {
-  deviceNameFromUserAgent, handOffURL, isLinkID, isRoomID, linkErrorMessage, normalizeDeviceName, openLinkErrorMessage,
-  readPairingLink, readWorktreeLink, relayPresenceURL, relaySocketURL, takeOpenFragment, takePairingFragment,
+  deviceNameFromUserAgent, handOffURL, hasOpenFragment, isLinkID, isRoomID, linkErrorMessage, normalizeDeviceName,
+  openLinkErrorMessage, readPairingLink, readWorktreeLink, relayPresenceURL, relaySocketURL, takeOpenFragment,
+  takePairingFragment,
 } from '../../links.js';
 import { createFakeRelay } from '../support/fake-relay.js';
 import { fakeSocketFactory } from '../support/fake-websocket.js';
@@ -146,6 +147,11 @@ test('any other fragment, or none, is no hand-off and stays', () => {
     'https://p.example/#OPEN=W', 'https://p.example/#x=1&open=W', 'https://p.example/?open=W',
   ]) {
     assert.deepEqual(takeOpenFragment(href), { request: null, cleanURL: href }, href);
+    assert.equal(hasOpenFragment(href), false, href);
+  }
+  // A hand-off fragment counts whether or not its IDs pass the rule.
+  for (const href of ['https://p.example/#open=W', 'https://p.example/#open=a%3Cb', 'https://acme.example/tbd/?x=1#open=']) {
+    assert.equal(hasOpenFragment(href), true, href);
   }
 });
 

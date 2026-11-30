@@ -17,8 +17,8 @@ import { AppFrame, readEnv } from './frame.js';
 import { PageHistory, windowHistory } from './history.js';
 import { unwrapPhoneKeyPair } from './keys.js';
 import {
-  deviceNameFromUserAgent, handOffURL, linkErrorMessage, normalizeDeviceName, openLinkErrorMessage, readPairingLink,
-  readWorktreeLink, takeOpenFragment, takePairingFragment,
+  deviceNameFromUserAgent, handOffURL, hasOpenFragment, linkErrorMessage, normalizeDeviceName, openLinkErrorMessage,
+  readPairingLink, readWorktreeLink, takeOpenFragment, takePairingFragment,
 } from './links.js';
 import { MESSAGES } from './messages.js';
 import { OpenRequests } from './openRequest.js';
@@ -135,7 +135,7 @@ export async function boot(options) {
  * A pairing link's entry is left with no state: the page removes the app frame before it acts
  * on the link. A hand-off fragment's entry keeps its state, because the app frame stays: under
  * a running app, the `popstate` that came with the link has already made the entry this
- * laptop's (history.js).
+ * laptop's, with the screen of the entry before it (history.js).
  * @param {Window} win
  * @returns {AddressLink | null} the link, or null when the address holds none to act on
  */
@@ -276,9 +276,19 @@ class LoaderPage {
   #openLaptop = null;
   /** Bumped by each missing-worktree sheet asked for, so a store read that ends late is dropped. */
   #missingAsk = 0;
+  /**
+   * @type {number | null} The ID of the held worktree link whose missing-worktree sheet waits for
+   *   the link sheet to close, or null.
+   */
+  #missingAfterLink = null;
 
   /** @type {import('./pairing.js').PairingRun | null} */
   #pairing = null;
+  /**
+   * Set from the name screen until the paired laptop's connection starts or the pairing ends
+   * another way (`#leave` clears it): a worktree link that arrives meanwhile waits for that laptop.
+   */
+  #pairingUnderway = false;
 
   /** @param {BootOptions} options */
   constructor(options) {
@@ -295,7 +305,13 @@ class LoaderPage {
     this.#probe = element(this.#doc, 'safe-probe');
     this.#visibility = documentVisibility(this.#doc);
     // Made with the page, so it counts every browser move, including those while no frame runs.
-    this.#history = new PageHistory({ port: windowHistory(this.#win) });
+    // A worktree link followed under a running app moves the browser to an entry whose address
+    // still holds the link's fragment: its `popstate` comes before the `hashchange` that takes
+    // the fragment out.
+    this.#history = new PageHistory({
+      port: windowHistory(this.#win),
+      isLinkEntry: () => hasOpenFragment(this.#win.location.href),
+    });
 
     this.#doc.addEventListener('visibilitychange', () => {
       if (this.#doc.visibilityState === 'visible') this.#resume();
@@ -335,14 +351,18 @@ class LoaderPage {
   /**
    * A worktree link, already taken out of the page's address. It replaces any link held. When
    * a laptop shows, the link is for that laptop, and goes to its app at once if the app runs.
-   * Otherwise it waits: before the store is open, the route picks the laptop; on the pairing or
-   * Laptops screens, the laptop the user connects to gets it. Once the store is lost it is
-   * dropped.
+   * When none shows, the page routes again as a fresh start with a link does (`#route`): from
+   * the Laptops screen, the pair screen or the not-paired screen, say. Two cases only hold it:
+   * before the store is open, since the start routes then, and while a pairing is underway (the
+   * name and code screens), so the user is never taken out of it, and the laptop paired gets
+   * the link. Once the store is lost it is dropped.
    * @param {OpenTarget} target
    */
   openWorktree(target) {
     if (this.#dead) return;
-    this.#beginOpen(target, this.#current);
+    const laptop = this.#current;
+    this.#beginOpen(target, laptop);
+    if (laptop === null && this.#store !== null && !this.#pairingUnderway) this.#route();
   }
 
   /**
@@ -395,6 +415,7 @@ class LoaderPage {
   #leave() {
     this.#stopConnection();
     this.#cancelPairing();
+    this.#pairingUnderway = false;
     this.#current = null;
     this.#renderStrip();
     return this.#epoch;
@@ -664,6 +685,7 @@ class LoaderPage {
    */
   #showName(link, value, error) {
     this.#leave();
+    this.#pairingUnderway = true;
     const { root, field } = renderName({
       laptopName: link.fields.name,
       value,
@@ -697,6 +719,7 @@ class LoaderPage {
    */
   async #pair(link, phoneName) {
     const epoch = this.#leave();
+    this.#pairingUnderway = true;
     const laptopName = link.fields.name;
     const onCancel = () => this.#goLaptops();
     this.#mount(renderCode({ laptopName, phoneName, code: null, onCancel }));
@@ -718,6 +741,7 @@ class LoaderPage {
     } catch (error) {
       if (this.#pairing !== run || epoch !== this.#epoch) return;
       this.#pairing = null;
+      this.#pairingUnderway = false;
       const reason = error instanceof PairingError ? error.reason : 'invalid';
       this.#showPairFailure(reason, link, phoneName);
       return;
@@ -747,6 +771,10 @@ class LoaderPage {
       return;
     }
     if (epoch !== this.#epoch) return;
+    // A worktree link held for another laptop ends here, as a switch to another laptop does:
+    // through Pair a laptop or a pairing link in Open a link…, the user moved to a new one. A
+    // link no laptop has been chosen for, such as one that came during the pairing, goes to it.
+    if (this.#openLaptop !== null && this.#openLaptop !== record.id) this.#endOpen();
     // The laptop's device link joins the new room just after `paired`, so a `peer-absent`
     // right away reads as connecting for a while, not offline.
     this.#connect(record, { pair: result.pair, absentGraceMs: PAIRED_GRACE_MS });
@@ -1306,6 +1334,9 @@ class LoaderPage {
    * strip's menu shows it, and "Not here" on one that already answered so. A tap on a laptop
    * switches to it and keeps the link; Close, the scrim and Escape end the link. A store read
    * that fails still shows the sheet, with no laptops.
+   *
+   * It closes an open strip menu. While the link sheet asks about a URL the user tapped in the
+   * app, it waits, and shows once that sheet closes, if the link is still held then.
    */
   async #showMissingSheet() {
     const frame = this.#frame;
@@ -1324,6 +1355,11 @@ class LoaderPage {
     }
     const now = this.#opens.held();
     if (ask !== this.#missingAsk || this.#frame !== frame || now === null || now.id !== held.id) return;
+    if (this.#sheet?.kind === 'link') {
+      this.#missingAfterLink = now.id;
+      return;
+    }
+    this.#closeMenu(false);
     const shown = this.#current ?? current;
     const at = this.#clock.now();
     const { nodes, first, rows } = renderMissingSheet({
@@ -1471,11 +1507,21 @@ class LoaderPage {
       },
       onCancel: () => this.#closeSheet(),
     });
-    this.#openSheet('link', nodes, { dismiss: () => this.#closeSheet() });
+    this.#openSheet('link', nodes, { dismiss: () => this.#closeSheet(), leave: () => this.#afterLinkSheet() });
     // Without scrolling: a URL near the length cap runs past the sheet's height, and scrolling
     // Open into view would carry the title, the scheme and the host off the top. The sheet
     // stays at its top, so the URL reads from its start, and Open is a scroll away.
     open.focus({ preventScroll: true });
+  }
+
+  /**
+   * The link sheet closed, however it closed: a missing-worktree sheet that waited for it shows
+   * now, while its worktree link is still the one held and the app still runs.
+   */
+  #afterLinkSheet() {
+    const id = this.#missingAfterLink;
+    this.#missingAfterLink = null;
+    if (id !== null && this.#opens.held()?.id === id) this.#showMissingSheet();
   }
 
   /**

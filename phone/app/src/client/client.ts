@@ -61,6 +61,8 @@
  * `seq` taken is a repeat and is dropped. The subscribe reply sets the numbering: a snapshot
  * starts a stream whose later events are above the reply's `seq`, and a replay keeps the
  * numbering as it was, because the missed events follow it with `seq` at or below the reply's.
+ * An event this build cannot read, by its name or by its data, takes its `seq` all the same,
+ * and goes to `onSkipped` in place of `onEvent`.
  */
 
 import type { LoaderMessage } from '../host.ts';
@@ -151,6 +153,13 @@ export interface ClientOptions {
   /** One event from the laptop, decoded, in order, each `seq` once. */
   onEvent(event: AppEvent): void;
   /**
+   * The `seq` of an event the client took but cannot read: its name is one this build does not
+   * know, or its data does not decode. It never reaches `onEvent`, but it holds its place in the
+   * order, each `seq` once, so a caller waiting for a `seq`, such as the last one a replay owes,
+   * hears of it here.
+   */
+  onSkipped(seq: number): void;
+  /**
    * The channel to the laptop came up. Called on every change to up, before anything held is
    * posted again, so the requests it makes go out first.
    */
@@ -233,6 +242,7 @@ type EventEnvelope = Extract<Envelope, { kind: 'event' }>;
 export class AppClient {
   readonly #post: (body: Record<string, unknown>) => void;
   readonly #onEvent: (event: AppEvent) => void;
+  readonly #onSkipped: (seq: number) => void;
   readonly #onUp: () => void;
   readonly #onDown: () => void;
   readonly #now: () => number;
@@ -259,6 +269,7 @@ export class AppClient {
   constructor(options: ClientOptions) {
     this.#post = options.post;
     this.#onEvent = options.onEvent;
+    this.#onSkipped = options.onSkipped;
     this.#onUp = options.onUp;
     this.#onDown = options.onDown;
     this.#now = options.now ?? elapsedClock();
@@ -584,7 +595,9 @@ export class AppClient {
     try {
       envelope = decodeEnvelope(body);
     } catch {
-      this.#unreadableReply(body);
+      const seq = unreadableEventSeq(body);
+      if (seq === null) this.#unreadableReply(body);
+      else this.#unreadableEvent(seq);
       return;
     }
     if (envelope.kind === 'reply') this.#reply(envelope);
@@ -701,20 +714,49 @@ export class AppClient {
   }
 
   /**
-   * One event: dropped before this connection's subscribe reply, and dropped as a repeat at or
-   * below the last `seq` taken. Otherwise its `seq` is taken, and its data, decoded by its
-   * name, handed on. An event whose data does not decode is taken and not handed on.
+   * One event: its `seq` taken (`#take`), and its data, decoded by its name, handed on. An
+   * event whose data does not decode is taken and goes to `onSkipped`.
    */
   #event(event: EventEnvelope): void {
-    if (this.#awaitingSubscribe) return;
-    if (this.#lastSeq !== null && event.seq <= this.#lastSeq) return;
-    this.#lastSeq = event.seq;
+    if (!this.#take(event.seq)) return;
     let data: unknown;
     try {
       data = decodeEventData(event.event, event.data);
     } catch {
+      this.#onSkipped(event.seq);
       return;
     }
     this.#onEvent({ event: event.event, seq: event.seq, data } as AppEvent);
   }
+
+  /**
+   * An event whose envelope does not decode, such as one whose name this build does not know:
+   * its `seq` taken (`#take`), and reported to `onSkipped`.
+   */
+  #unreadableEvent(seq: number): void {
+    if (this.#take(seq)) this.#onSkipped(seq);
+  }
+
+  /**
+   * Takes an event's `seq` as the last on the stream, and says whether it did. An event before
+   * this connection's subscribe reply is dropped, and so is a repeat at or below the last `seq`
+   * taken.
+   */
+  #take(seq: number): boolean {
+    if (this.#awaitingSubscribe) return false;
+    if (this.#lastSeq !== null && seq <= this.#lastSeq) return false;
+    this.#lastSeq = seq;
+    return true;
+  }
+}
+
+/**
+ * The `seq` of a body that says it is an event but whose envelope does not decode, such as one
+ * whose name this build does not know: its own `kind` is `event`, and its own `seq` a safe
+ * integer, as `decodeEnvelope` reads them. Null for any other body.
+ */
+function unreadableEventSeq(body: Record<string, unknown>): number | null {
+  if (!Object.hasOwn(body, 'kind') || body.kind !== 'event' || !Object.hasOwn(body, 'seq')) return null;
+  const seq = body.seq;
+  return typeof seq === 'number' && Number.isSafeInteger(seq) ? seq : null;
 }
