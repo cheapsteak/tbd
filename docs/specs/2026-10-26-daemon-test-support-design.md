@@ -80,7 +80,7 @@ These say where a moved helper or test lives, or why a target depends on the dae
 
 ## Out of scope
 
-- **The SwiftPM #7715 clean-up** in `test.yml` treats `DaemonTestSupport` as it treats `TestSupport`, which it does not clean. Whether test-support targets join that list is a separate decision.
+- **The SwiftPM #7715 clean-up** in `test.yml` is not part of this design. It cleans `DaemonTestSupport` when `Tests/DaemonTestSupport` changes and whenever it cleans a library `DaemonTestSupport` depends on, because a library above a re-emitted module can keep objects that still reference a symbol the new module no longer has. It does not clean `TestSupport`, which sits above none of the libraries it cleans.
 
 ## Rejected alternatives
 
