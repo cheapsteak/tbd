@@ -72,7 +72,10 @@ does not reload the page; the viewer watches only the file it shows.
   files inside the pane's worktree. When the file is not inside the worktree,
   or the pane has no worktree, it may load files from its own folder and below
   only. Containment is judged by the rule markdown already uses
-  (`MarkdownWorktreeContainment`: symlinks resolved on both sides).
+  (`MarkdownWorktreeContainment`: symlinks resolved on both sides). "Its own
+  folder" is the folder that really holds the file, with symlinks resolved:
+  WebKit grants read access by real path, and a symlink in the worktree that
+  points outside must not grant the outside page the worktree.
 - **Reading other files' contents:** not allowed. WebKit's default stops a
   `file:` page from fetching other `file:` URLs, and treats each file as its
   own origin, so a script cannot read a framed file's text or a loaded image's
@@ -106,8 +109,8 @@ the page load as they would in a browser, within the limits above.
 5. **Everything else:** blocked. This includes `about:`, `data:`,
    `javascript:` and `blob:` in the main frame, and every other scheme.
 
-Rules 2, 3 and 4 also need **user activation**: a real mouse click or key
-press in the web view within the last second. Without it the navigation is
+Rules 2, 3 and 4 also need **user activation**: a real mouse click (left or
+middle button) or key press in the web view within the last second. Without it the navigation is
 blocked. A script can call `link.click()` or set `location.href`, and WebKit
 then reports a link activation, so the navigation type alone proves nothing.
 The input event comes from AppKit, which a script cannot reach.
@@ -138,7 +141,7 @@ the pane stays the same as the set the pane can render.
     message handlers; no URL scheme handlers; scripts may not open windows by
     themselves; all media needs a user action to play.
   - **Read-access root:** the worktree root when the file is inside it,
-    otherwise the file's own folder.
+    otherwise the real folder that holds the file, symlinks resolved.
   - **Policy:** a pure function from the navigation's URL, the shown file's
     URL, whether the main frame is navigating, and whether user activation is
     present, to one of `allowInPlace`, `openInPane`, `openExternally`,
@@ -147,10 +150,12 @@ the pane stays the same as the set the pane can render.
   - **What it does:** records the time of the last mouse down, mouse up or key
     down that AppKit delivers to the web view, and says whether one happened
     within the last second.
-  - **How:** an `NSEvent` local monitor, filtered to events in the web view's
-    window that land in the web view (a mouse event inside its bounds, a key
-    event while it holds first responder). It is removed when the view goes
-    away.
+  - **How:** a `WKWebView` subclass overrides `mouseDown`, `mouseUp`,
+    `otherMouseDown`, `otherMouseUp` and `keyDown`, stamps the time, and calls
+    `super`. AppKit delivers those events to the web view itself, and only
+    after a real input event, so a script cannot cause one. If a WebKit change
+    ever routed them to an inner view instead, gated navigations would all be
+    blocked: the failure is closed, and the live check catches it.
   - **Time:** read from an injected clock, per the repo's clock rule, so a
     test can step past the one-second window.
 - **`HTMLPreviewWebView`**
@@ -209,8 +214,9 @@ Unit tests use Swift Testing and run through `scripts/test.sh`.
     blocked in the main frame, with activation
   - a subframe navigation is allowed in place
 - **Read-access root:** a file inside the worktree gets the worktree root; a
-  file outside it, a file reached through a symlink that leads outside, and a
-  pane with no worktree each get the file's own folder.
+  file outside it and a pane with no worktree each get the file's own folder;
+  a file reached through a symlink that leads outside gets the real folder the
+  link points into.
 - **Configuration:** scripts on, non-persistent store, no automatic windows,
   all media needs a user action.
 - **User activation tracker:** active right after an input event, inactive
