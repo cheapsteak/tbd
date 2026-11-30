@@ -20,8 +20,10 @@
 #   scripts/ci/first-party-wipe-needed.sh --list-paths
 #       Print the library table below, one `<module> <source path>
 #       [<dependency> ...]` line per library, or the compared paths, one per
-#       line in marker order. They exist for the harnesses that hold this
-#       script against `Package.swift` and `.github/workflows/test.yml`.
+#       line in marker order. The cache-save decision step in
+#       `.github/workflows/test.yml` diffs the paths `--list-paths` prints, and
+#       the harnesses read both listings to hold this script against
+#       `Package.swift` and that workflow.
 #
 # ---------------------------------------------------------------------------
 # WHAT IT IS FOR
@@ -210,10 +212,10 @@ WIPE_MODULES=(
 # The compared paths are the table's source directories followed by these, in
 # that order, one marker line each. The cache-save decision step in
 # `.github/workflows/test.yml` ("Decide whether this run may save the SwiftPM
-# cache") diffs the same set of paths to decide whether a pull request has
-# earned its own cache entry. The two lists MUST stay identical — they are one
-# question asked twice — and `scripts/cache-save-policy.test.sh` reads this
-# list through `--list-paths` and reddens if they drift.
+# cache") reads them through `--list-paths` and diffs them to decide whether a
+# pull request has earned its own cache entry, so a row added here gates that
+# decision too; `scripts/cache-save-policy.test.sh` fails when the step gates
+# on any other list.
 SHARED_PATHS=(
   Package.swift
   Package.resolved

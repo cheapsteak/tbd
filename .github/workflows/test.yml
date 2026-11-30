@@ -366,12 +366,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/sweep-foreign-worktrees.test.sh
 
-      # It extracts two pieces of THIS file — the cache-save decision step's
-      # shell and the save step's `if:` — and drives the first against fixture
-      # repos. It is here rather than in the `test` job because a wrong answer
-      # there has no red symptom anywhere else: too few saves leaves every later
-      # run paying a cold build, too many churns main's entry out of a 10 GB
-      # store, and neither shows up in a suite.
+      # It extracts pieces of THIS file — the cache-save decision step's shell,
+      # the restore step's key and the save step's `if:` — and drives the first
+      # against fixture repos, each carrying a copy of the #7715 wipe script
+      # the step reads its paths from. It is here rather than in the `test` job
+      # because a wrong answer there has no red symptom anywhere else: too few
+      # saves leaves every later run paying a cold build, too many churns
+      # main's entry out of a 10 GB store, and neither shows up in a suite.
       - name: Test the SwiftPM cache-save policy
         if: ${{ !cancelled() }}
         run: bash scripts/cache-save-policy.test.sh
@@ -709,38 +710,47 @@ jobs:
             decide false "origin/$BASE_REF absent"
             exit 0
           fi
-          # The first-party libraries whose interface changes cascade into every
-          # downstream module, plus what every library is built from: the
+          # The paths are the ones the #7715 wipe compares, printed by the script
+          # that compares them: the source directory of every first-party
+          # library the wipe can remove, whose interface changes cascade into
+          # every module above it, then what every library is built from — the
           # package manifests and `scripts/swift-safe`, which adds flags to
-          # every compile command, so that a change to it recompiles every
-          # module as a manifest change does. This list is the same
-          # set of paths `scripts/ci/first-party-wipe-needed.sh --list-paths`
-          # prints, and the two MUST stay identical — both answer "did a
-          # first-party library move?" and a run that answers them differently
-          # is answering one of them wrongly. `scripts/cache-save-policy.test.sh`
-          # reddens if they drift, and the wipe script carries the matching note.
+          # every compile command, so a change to it recompiles every module as
+          # a manifest change does. The wipe asks the question this step asks —
+          # did a first-party library move? — so the two read one list and
+          # cannot answer it differently.
+          # Every source directory on it is a library the wipe removes when it
+          # changes, along with every library above it, and each sits under
+          # TBDDaemonLib, TBDApp or the daemon's test targets, so a change
+          # confined to one re-emits that library and recompiles everything
+          # above it. `scripts/cache-save-policy.test.sh` fails when this step
+          # gates on any other list.
           #
-          # `Sources/TBDDaemon` is where the TBDDaemonLib *library* lives:
-          # `Package.swift` declares that target with `path: "Sources/TBDDaemon"`,
-          # the `TBDDaemon` executable target beside it being `main.swift` alone.
-          # There is no `Sources/TBDDaemonLib` directory, and naming one here
-          # would be silent: a pathspec absent from both sides of a `git diff`
-          # exits 0, so every PR touching the library would score as not touching
-          # it and never save the cache this decision exists to grant it.
-          # Every source directory here is a library the #7715 wipe removes when
-          # it changes, along with every library on that list that depends on
-          # it, and each of them sits under TBDDaemonLib, TBDApp or the daemon's
-          # test targets. So a change confined to any of them re-emits that
-          # library and recompiles everything above it.
-          #
+          # A listing that fails or names nothing cannot be told apart from
+          # "this PR changed nothing" either, so it answers false and warns,
+          # as an absent base ref does. Each path the listing prints resolves
+          # in this repository: the wipe script's harness checks that, and the
+          # wipe itself answers every library when one does not resolve. That
+          # matters because a pathspec absent from both sides of a `git diff`
+          # exits 0, so a path that named nothing would score every PR touching
+          # it as not touching it.
+          if ! listed="$(bash scripts/ci/first-party-wipe-needed.sh --list-paths)" || [ -z "$listed" ]; then
+            echo "::warning::scripts/ci/first-party-wipe-needed.sh --list-paths named no paths, so this run cannot tell whether it touched a first-party library; it will not save a cache."
+            decide false "the wipe script listed no paths"
+            exit 0
+          fi
+          paths=()
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then paths+=("$path"); fi
+          done <<<"$listed"
+          echo "Comparing against origin/$BASE_REF: ${paths[*]}"
           # Three-dot: what this PR changed since it forked, not everything that
           # has landed on the base since.
           status=0
-          git diff --quiet "origin/$BASE_REF...HEAD" -- \
-            Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Tests/DaemonTestSupport Package.swift Package.resolved scripts/swift-safe || status=$?
+          git diff --quiet "origin/$BASE_REF...HEAD" -- "${paths[@]}" || status=$?
           case "$status" in
-            0) decide false "no first-party library, package-manifest or swift-safe change" ;;
-            1) decide true "touched a first-party library, the package manifest or swift-safe" ;;
+            0) decide false "no change to a path the #7715 wipe compares" ;;
+            1) decide true "touched a path the #7715 wipe compares" ;;
             *) echo "::warning::git diff against origin/$BASE_REF failed ($status); this run will not save a cache."
                decide false "git diff failed" ;;
           esac
