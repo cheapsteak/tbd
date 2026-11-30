@@ -1,0 +1,95 @@
+name: Memory probe (throwaway)
+
+# A one-off probe of the daemon's holder emulators' memory. It runs only on
+# pushes to its own throwaway branch, which is never merged, and runs only the
+# HolderEmulatorMemoryProbe suite, so no other suite shares the process-wide
+# malloc and VM figures. The toolchain, cache and build setup are copied from
+# the `test` job in test.yml.
+on:
+  push:
+    branches: [tbd/st-c-mem-probe]
+
+concurrency:
+  group: memprobe-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  memprobe:
+    runs-on: macos-26
+    timeout-minutes: 110
+    env:
+      TBD_SWIFT_JOBS: "3"
+      CI_SWIFTPM_FLAGS: "--disable-index-store -Xswiftc -gline-tables-only"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore source mtimes from git commit times
+        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
+
+      - name: Select Xcode 26.6 (Swift 6.3.3)
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+
+      - name: Capture Swift toolchain version
+        run: echo "SWIFT_VERSION=$(xcrun swift --version | head -1)" >> $GITHUB_ENV
+
+      - name: Record runner CPU width and memory
+        run: 'echo "runner cores: $(sysctl -n hw.ncpu) memsize: $(sysctl -n hw.memsize)"'
+
+      # Restore only: this branch never saves a cache.
+      - name: Restore SwiftPM build artifacts and dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
+
+      - name: Repair the restored SwiftPM workspace if it is damaged
+        run: bash scripts/repair-spm-workspace.sh
+
+      - name: Force-rebuild first-party libraries (workaround SPM #7715)
+        run: |
+          decision="$(bash scripts/ci/first-party-wipe-needed.sh .build/tbd-first-party-fingerprint || echo wipe)"
+          rm -f .build/tbd-first-party-fingerprint
+          if [ "$decision" = "skip" ]; then
+            echo "Keeping the restored first-party artifacts."
+            exit 0
+          fi
+          for module in TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes; do
+            rm -rf .build/*/debug/"$module".build .build/*/debug/Modules/"$module".swiftmodule 2>/dev/null || true
+          done
+
+      - name: Build (every target, including the test targets)
+        timeout-minutes: 45
+        run: |
+          read -r -a swiftpm_flags <<< "${CI_SWIFTPM_FLAGS:?must be set}"
+          scripts/swift-safe build --build-tests -j "$TBD_SWIFT_JOBS" "${swiftpm_flags[@]}"
+
+      - name: Memory probe
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          read -r -a swiftpm_flags <<< "${CI_SWIFTPM_FLAGS:?must be set}"
+          scripts/test.sh --no-fingerprint --skip-build "${swiftpm_flags[@]}" \
+            --filter HolderEmulatorMemoryProbe --no-parallel 2>&1 | tee /tmp/memprobe.log
+
+      - name: Collect MEMPROBE lines
+        if: always()
+        run: |
+          grep -o 'MEMPROBE .*' /tmp/memprobe.log > /tmp/memprobe-lines.txt || true
+          wc -l /tmp/memprobe-lines.txt
+          cat /tmp/memprobe-lines.txt
+
+      - name: Upload the probe output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memprobe
+          path: |
+            /tmp/memprobe.log
+            /tmp/memprobe-lines.txt
+          if-no-files-found: warn
