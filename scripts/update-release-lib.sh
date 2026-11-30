@@ -25,16 +25,16 @@ RELEASE_ALREADY_CURRENT=6
 
 # What the release workflow publishes, and what is still built here. Together
 # they are RUNTIME_PRODUCTS (scripts/restart-bundle-lib.sh); the harness checks
-# that. TBDApp stays local for one reason: SwiftPM's generated
-# `Bundle.module` accessor looks for a resource bundle at the app bundle's
-# root (Bundle.main.bundleURL), then at an absolute build path baked in at
-# compile time, and assemble_app_bundle stages the bundles in
-# Contents/Resources. An installed app therefore resolves its own resources,
-# and Highlightr's, only through the build path — which exists on the machine
-# that compiled it and nowhere else, so a CI-built TBDApp would stop on its
-# first resource lookup. The executables here have no such problem: each is
-# its own Bundle.main, and its bundles sit beside it. Bringing TBDApp into the
-# asset needs the resource lookups made relocatable first.
+# that. TBDApp is built here. Its resource lookups do not tie it to the
+# machine that compiled it: SwiftPM's generated `Bundle.module` accessor looks
+# only at the app bundle's root (Bundle.main.bundleURL) and at an absolute
+# build path baked in at compile time, while assemble_app_bundle stages the
+# bundles in Contents/Resources, so TBD's code reads its own resources through
+# AppResources and Highlightr's through the fork Package.swift pins, both of
+# which search Contents/Resources. A test pins `Bundle.module` out of Sources/.
+# The executables have no such constraint: each is its own Bundle.main, and
+# its bundles sit beside it. Publishing TBDApp in the asset is a separate
+# change.
 # shellcheck disable=SC2034 # read by update.sh and scripts/ci/package-release.sh
 RELEASE_PRODUCTS=(TBDDaemon TBDCLI TBDHolder TBDPeerHelper)
 # shellcheck disable=SC2034 # read by update.sh
