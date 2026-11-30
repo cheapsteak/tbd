@@ -16,6 +16,7 @@ import type {
   SessionsSubscribeResult,
 } from '../protocol/types.ts';
 import { refKey } from '../protocol/wire.ts';
+import { EMPTY_ROW_WAIT_MS } from '../state/events.ts';
 import { pendingValues, TAKEN_WAIT_MS } from '../state/remoteFilter.ts';
 import { encodeRoute } from '../state/routeState.ts';
 import { applySnapshot } from '../state/sessionsData.ts';
@@ -1149,12 +1150,43 @@ test('a link to a row with no session waits for the next list; when that still s
   h.actions.onOpen(4, WT, null);
   assert.equal(h.state().ui.toast, null);
   assert.deepEqual(h.openResults, []);
+  assert.deepEqual(h.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS]);
   h.actions.onEvent(changed([row('W1', [OTHER], 'renamed')]));
   assert.equal(h.state().ui.route, SESSIONS_ROUTE);
   assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
   assert.deepEqual(h.calls, []);
   assert.deepEqual(h.entryCalls, []);
   assert.deepEqual(h.openResults, [[4, 'opened']]);
+  // The wait that runs out after it does nothing more.
+  h.waits[0]!.run();
+  assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(h.openResults, [[4, 'opened']]);
+});
+
+test('a link to a row with only shell tabs on an idle laptop settles once the wait runs out, with no event', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(4, WT, null);
+  assert.deepEqual(h.openResults, []);
+  assert.deepEqual(h.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS]);
+  h.waits[0]!.run();
+  assert.equal(h.state().ui.route, SESSIONS_ROUTE);
+  assert.equal(h.state().ui.pendingOpen, null);
+  assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.entryCalls, []);
+  assert.deepEqual(h.openResults, [[4, 'opened']]);
+  assert.equal(h.waits.length, 1, 'no second wait');
+  // A link before the first snapshot starts its wait when the list comes.
+  const early = harness();
+  early.actions.onRoute(null);
+  early.actions.onOpen(7, WT, null);
+  early.actions.onChannelUp();
+  assert.deepEqual(early.waits, []);
+  early.sent[0]!.resolve(snapshot([row(WT, [], 'fix-login')]));
+  await flush();
+  assert.deepEqual(early.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS]);
+  early.waits[0]!.run();
+  assert.deepEqual(early.openResults, [[7, 'opened']]);
 });
 
 test('a link to a worktree whose row comes before its first session opens that session when it comes', async () => {
@@ -1167,6 +1199,56 @@ test('a link to a worktree whose row comes before its first session opens that s
   assert.deepEqual(h.calls, [['openTranscript', R]]);
   assert.deepEqual(h.entryCalls, [['push', shows(R)]]);
   assert.deepEqual(h.openResults, [[5, 'opened']]);
+  // The wait, run out after the session came, does nothing.
+  h.waits[0]!.run();
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.openResults, [[5, 'opened']]);
+});
+
+test('the wait for a linked row\'s first session ends with the link: a cancel, a newer link, or a channel drop leaves it doing nothing', async () => {
+  // A tap cancels the link; its wait, run out later, toasts nothing and answers nothing more.
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(6, WT, null);
+  h.actions.openSession(OTHER);
+  assert.deepEqual(h.openResults, [[6, 'cancelled']]);
+  h.waits[0]!.run();
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.state().ui.route, shows(OTHER));
+  assert.deepEqual(h.openResults, [[6, 'cancelled']]);
+
+  // A newer link to the same row takes the place of the first, with a wait of its own.
+  const h2 = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h2.actions.onOpen(1, WT, null);
+  h2.actions.onOpen(2, WT, null);
+  assert.deepEqual(h2.openResults, [[1, 'cancelled']]);
+  assert.equal(h2.waits.length, 2);
+  h2.waits[0]!.run();
+  assert.equal(h2.state().ui.toast, null);
+  assert.deepEqual(h2.openResults, [[1, 'cancelled']]);
+  h2.waits[1]!.run();
+  assert.deepEqual(h2.openResults, [[1, 'cancelled'], [2, 'opened']]);
+
+  // A drop: the wait that runs out meanwhile does nothing. The list current again starts a new
+  // one, and the old one stays spent even once the list is current.
+  const h3 = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h3.client.stream = 's1';
+  h3.client.lastSeq = 10;
+  h3.actions.onOpen(3, WT, null);
+  h3.actions.onChannelDown();
+  h3.waits[0]!.run();
+  assert.equal(h3.state().ui.toast, null);
+  assert.deepEqual(h3.openResults, []);
+  h3.actions.onChannelUp();
+  h3.sent[1]!.resolve({ stream: 's1', seq: 10, replayed: true, omittedRows: 0, more: false });
+  await flush();
+  assert.equal(h3.state().conn.current, true);
+  assert.deepEqual(h3.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS, EMPTY_ROW_WAIT_MS]);
+  h3.waits[0]!.run();
+  assert.deepEqual(h3.openResults, []);
+  h3.waits[1]!.run();
+  assert.deepEqual(h3.openResults, [[3, 'opened']]);
+  assert.equal(h3.state().ui.toast?.text, 'fix-login has no sessions to open');
 });
 
 test('a link open the complete list does not show answers missing and leaves the user where they are', async () => {

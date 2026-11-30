@@ -6,7 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AppEvent, PhoneRow, PhoneSession, PhoneSessionRef, PromptChangedData, SessionsChangedData } from '../protocol/types.ts';
-import { applyEvent, applyEventWith, applySessions, noSessionsText, withCurrentList, withPendingOpen } from './events.ts';
+import {
+  applyEvent, applyEventWith, applySessions, emptyRowWait, noSessionsText, withCurrentList, withEmptyRowWaited, withPendingOpen,
+} from './events.ts';
 import type { EventSlices } from './events.ts';
 import { applyPromptChanged, cardKey, refuseAnswer } from './prompts.ts';
 import { applySnapshot } from './sessionsData.ts';
@@ -275,6 +277,49 @@ test('a link to a row that lists no session waits for a later list, and when tha
   assert.deepEqual(s3.ui.menu, { name: 'model' });
   assert.equal(s3.ui.toast?.text, 'fix-login has no sessions to open');
   assert.equal(noSessionsText("fix-$&-$1"), "fix-$&-$1 has no sessions to open");
+});
+
+test('a link to a row with no session settles once its wait runs out, and only for the open that waits, on a current list', () => {
+  const s0 = subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  const s1 = withPendingOpen(s0, link(WT, null, 2));
+  assert.equal(emptyRowWait(s1), 2);
+  // Nothing settles for another open, for the open before its row was seen empty, or on a list no longer current.
+  assert.equal(withEmptyRowWaited(s1, 3), s1);
+  const unseen = { ...s0, ui: { ...s0.ui, pendingOpen: link(WT, null, 2) } };
+  assert.equal(emptyRowWait(unseen), null);
+  assert.equal(withEmptyRowWaited(unseen, 2), unseen);
+  const dropped = { ...s1, conn: { ...s1.conn, up: false, current: false } };
+  assert.equal(emptyRowWait(dropped), null);
+  assert.equal(withEmptyRowWaited(dropped, 2), dropped);
+  assert.equal(withEmptyRowWaited(s0, 2), s0);
+  const s2 = withEmptyRowWaited(s1, 2);
+  assert.equal(s2.ui.route, SESSIONS_ROUTE);
+  assert.equal(s2.ui.pendingOpen, null);
+  assert.deepEqual(s2.ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(s2.ui.linkAnswer, { requestID: 2, result: 'opened' });
+  assert.equal(emptyRowWait(s2), null);
+  // A session that came first opens when the wait runs out too.
+  const s3 = withEmptyRowWaited({ ...s1, sessions: applySnapshot({
+    stream: 's1', seq: 3, replayed: false, omittedRows: 0, more: false, rows: [row(WT, [R], 'fix-login')],
+    layout: [{ id: 'repo:R1', kind: 'repo', name: 'acme', rows: [{ id: WT, depth: 0 }] }],
+  }) }, 2);
+  assert.deepEqual(s3.ui.route, { screen: 'session', ref: R });
+  assert.deepEqual(s3.ui.linkAnswer, { requestID: 2, result: 'opened' });
+});
+
+test('a row a list kept from before a drop shows with no session is not seen empty until the list is current', () => {
+  const kept = subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  const stale = { ...kept, conn: { ...kept.conn, up: false, current: false } };
+  const s1 = withPendingOpen(stale, link(WT, null, 5));
+  assert.deepEqual(s1.ui.pendingOpen, link(WT, null, 5));
+  assert.equal(emptyRowWait(s1), null);
+  // An event the replay brings that still shows it empty does not settle it either.
+  const s2 = applyEvent(s1, changed([row('W1', [OTHER], 'renamed')]));
+  assert.deepEqual(s2.ui.pendingOpen, link(WT, null, 5));
+  assert.equal(s2.ui.toast, null);
+  const s3 = withCurrentList(s2);
+  assert.deepEqual(s3.ui.pendingOpen, { ...link(WT, null, 5), seenEmpty: true });
+  assert.equal(emptyRowWait(s3), 5);
 });
 
 test('a link to a row whose first session has not come yet opens that session when it comes, with no toast', () => {

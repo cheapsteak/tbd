@@ -49,8 +49,9 @@ export type MenuState = { name: 'account'; askProfileID: string | null } | { nam
  *   `actions/shell.ts`). It waits for the worktree's row, and opens the tab `terminalID` names
  *   when the row lists it, and the row's first session otherwise. A row that lists no session
  *   may be a worktree just made, whose first session is still on its way, so it waits on, with
- *   `seenEmpty` set; when a list that arrives later still shows the row with no session, as
- *   for a worktree with only shell tabs, it opens nothing and toasts so. Once the list is
+ *   `seenEmpty` set; when a list that arrives later still shows the row with no session, or
+ *   `EMPTY_ROW_WAIT_MS` passes with none, as for a worktree with only shell tabs, it opens
+ *   nothing and toasts so (`followLink` in `events.ts`). Once the list is
  *   complete without the row, it is dropped as `missing`. Either way the list's answer goes in
  *   `linkAnswer`. It matches IDs whatever the case of their letters, since a link may carry a
  *   UUID in either case.
@@ -67,7 +68,7 @@ export type PendingOpen = { ref: PhoneSessionRef; restore?: true } | { worktreeI
 
 /**
  * A worktree link the user opened, waiting for the list (`PendingOpen`). `seenEmpty` is set
- * once the list has shown its row with no session.
+ * once the laptop's current list has shown its row with no session.
  */
 export type LinkOpen = { worktreeID: string; terminalID: string | null; link: true; requestID: number; seenEmpty?: true };
 

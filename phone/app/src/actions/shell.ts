@@ -22,7 +22,9 @@
 
 import { AppError } from '../client/client.ts';
 import type { AppEvent, PhoneSessionRef, SessionsSubscribeParams, SessionsSubscribeResult } from '../protocol/types.ts';
-import { applyEvent, applySessions, withCurrentList, withPendingOpen } from '../state/events.ts';
+import {
+  applyEvent, applySessions, EMPTY_ROW_WAIT_MS, emptyRowWait, withCurrentList, withEmptyRowWaited, withPendingOpen,
+} from '../state/events.ts';
 import { shownFilterOn, TAKEN_WAIT_MS, tapExpired, tapFailed, tapTaken, withTap } from '../state/remoteFilter.ts';
 import { findSession, linkOpen, restoreRef, sameRoute } from '../state/route.ts';
 import { decodeRoute } from '../state/routeState.ts';
@@ -78,6 +80,29 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
     const after = store.get();
     followRoute(before, after);
     answerLinks(before, after);
+    waitOnEmptyRow(before, after);
+  }
+
+  /**
+   * Bumped by each wait for a linked row's first session (`waitOnEmptyRow`) and by each channel
+   * drop, so a wait that ran out after a newer one began, or after a drop, does nothing.
+   */
+  let emptyRowWaits = 0;
+
+  /**
+   * Starts the wait for the first session of a row that a link open names (`EMPTY_ROW_WAIT_MS`),
+   * when the update from `before` to `after` began one: the laptop's current list shows the row
+   * with no session, and did not before, for this open. When it runs out, the open settles as a
+   * worktree with none (`withEmptyRowWaited`), unless it has ended, or the wait is stale.
+   */
+  function waitOnEmptyRow(before: AppState, after: AppState): void {
+    const requestID = emptyRowWait(after);
+    if (requestID === null || emptyRowWait(before) === requestID) return;
+    emptyRowWaits += 1;
+    const wait = emptyRowWaits;
+    runAfter(EMPTY_ROW_WAIT_MS, () => {
+      if (wait === emptyRowWaits) updateAndFollowRoute((s) => withEmptyRowWaited(s, requestID));
+    });
   }
 
   /** `updateAndFollowRoute`'s transcript and history entry, for the move from `before` to `after`. */
@@ -233,6 +258,7 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
     /** The channel went down. The list stays on screen, and is no longer current (`conn.current`). */
     onChannelDown(): void {
       catchUpSeq = null;
+      emptyRowWaits += 1;
       setConn({ up: false, current: false });
     },
 
