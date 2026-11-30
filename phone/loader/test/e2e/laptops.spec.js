@@ -137,7 +137,7 @@ test('a status check never knocks another tab off', async ({ context, page, serv
   expect(server.relay.stats.phoneJoins.get(room)).toBe(joins);
 });
 
-test('the strip menu lists every paired laptop with its status and a check on the current one, plus Pair a laptop and Manage laptops', async ({ page, server }) => {
+test('the strip menu lists every paired laptop with its status and a check on the current one, plus Pair a laptop, Open a link… and Manage laptops', async ({ page, server }) => {
   await pairTwo(page, server);
   const menu = await openStripMenu(page);
   await expect(stripButton(page)).toHaveAttribute('aria-expanded', 'true');
@@ -151,7 +151,7 @@ test('the strip menu lists every paired laptop with its status and a check on th
   await expect(items.nth(1).locator('.tick')).toHaveCount(1);
   await expect(items.nth(0).locator('small')).toHaveText('Online');
   await expect(items.nth(1).locator('small')).toHaveText('Online');
-  await expect(menu.getByRole('menuitem')).toHaveText(['Pair a laptop', 'Manage laptops']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Pair a laptop', 'Open a link…', 'Manage laptops']);
 
   await menu.getByRole('menuitem', { name: 'Manage laptops' }).click();
   await expect(page.locator('[data-state="laptops"]')).toBeVisible();

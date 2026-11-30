@@ -6,8 +6,8 @@ import { createInitiator, phonePrologue } from '../../channel/noise.js';
 import { PairingLinkError, base64urlDecode, base64urlEncode, parsePairingLink } from '../../channel/pairingLink.js';
 import { LOADER_VERSION } from '../../constants.js';
 import {
-  deviceNameFromUserAgent, handOffURL, isLinkID, isRoomID, linkErrorMessage, normalizeDeviceName, readPairingLink,
-  readWorktreeLink, relayPresenceURL, relaySocketURL, takeOpenFragment, takePairingFragment,
+  deviceNameFromUserAgent, handOffURL, isLinkID, isRoomID, linkErrorMessage, normalizeDeviceName, openLinkErrorMessage,
+  readPairingLink, readWorktreeLink, relayPresenceURL, relaySocketURL, takeOpenFragment, takePairingFragment,
 } from '../../links.js';
 import { createFakeRelay } from '../support/fake-relay.js';
 import { fakeSocketFactory } from '../support/fake-websocket.js';
@@ -178,6 +178,22 @@ test('the hand-off address keeps the site\'s path, and reads back as the same ta
     assert.deepEqual(takeOpenFragment(url).request, target);
     assert.deepEqual(readWorktreeLink(url), target);
   }
+});
+
+test('Open a link… says a pairing link\'s own error, and That isn\'t a TBD link. for anything else', () => {
+  /** @param {any} code */
+  const m = (code) => openLinkErrorMessage(new PairingLinkError(code));
+  assert.equal(m('missingFragment'), "That isn't a TBD link.");
+  assert.equal(m('badBase64'), 'This pairing link is damaged. Make a new one on the laptop.');
+  assert.equal(m('expired'), 'The pairing code expired');
+  assert.equal(m('unsupportedVersion'), 'Reload this page');
+  assert.equal(openLinkErrorMessage(new TypeError('x')), "That isn't a TBD link.");
+  // What the paste screen meets: junk, and a pairing link already past its expiry.
+  for (const [text, message] of [['junk', "That isn't a TBD link."], ['https://acme.example/#about', "That isn't a TBD link."]]) {
+    assert.throws(() => readPairingLink(text, NOW), (error) => openLinkErrorMessage(error) === message, text);
+  }
+  const expired = file.loaderURL + '#p=' + base64urlEncode(encode({ ...V1.link, exp: file.now - 3600 }));
+  assert.throws(() => readPairingLink(expired, NOW), (error) => openLinkErrorMessage(error) === 'The pairing code expired');
 });
 
 test('room IDs', () => {
