@@ -14,10 +14,12 @@
 # branches are exercised here instead. The same holds for WHEN it saves — right
 # after the build and the marker recording, before any test pass, so that a run
 # cancelled during its tests has still saved — and the step order is pinned
-# here too. So is WHAT the key names: the `test` job's build flags and
-# `scripts/swift-safe`, which adds flags of its own, without which an entry
-# compiled with other flags would be restored and, on an exact hit, never
-# replaced.
+# here too. So is WHAT the key names: the `test` job's build flags,
+# `scripts/swift-safe`, which adds flags of its own, every kind of compile input,
+# and every file in each directory the #7715 wipe compares. Without the flags an
+# entry compiled with other ones would be restored and, on an exact hit, never
+# replaced; without a compared directory a change to a file in it would move the
+# wipe's marker under an unchanged key, and every run would wipe again.
 #
 # NOTHING HERE TOUCHES A REAL REPO, REMOTE OR CACHE, with one deliberate
 # exception noted below. Each case builds a throwaway git repo in a temp dir,
@@ -667,6 +669,73 @@ test_the_cache_key_carries_the_build_flags() {
   sed "s/, 'scripts\/swift-safe') }}\$/) }}/" "$WORKFLOW" > "$d/wrapper.yml"
   assert_eq "mutation: a key whose source hash leaves out scripts/swift-safe is caught" "key lacks swift-safe" \
     "$(key_verdict "$d/wrapper.yml")"
+}
+
+# The patterns for the kinds of file a target compiles, which the key's `-src-`
+# hash must keep, one per line.
+COMPILE_INPUT_PATTERNS="Package.swift
+Sources/**/*.swift
+Tests/**/*.swift
+Sources/**/*.c
+Sources/**/*.h
+Sources/**/*.modulemap
+Tests/**/*.c
+Tests/**/*.h
+Tests/**/*.m
+scripts/swift-safe"
+
+# One `lacks '<pattern>'` line for each pattern the key's `-src-` hash is
+# missing, or nothing: every compile-input pattern above, and `'<dir>/**'` for
+# each source directory in the wipe script's table. Reads WORKFLOW, or the
+# workflow file given as $1, and the real wipe script, or the copy given as $2.
+key_coverage_gaps() {
+  local wf="${1:-$WORKFLOW}" script="${2:-$WIPE_SCRIPT}" key src pattern module dir rest
+  key="$(restore_keys "$wf" | sed -n 's/^key //p')"
+  if [[ "$key" != *-src-* ]]; then echo "no -src- hash"; return; fi
+  src="${key#*-src-}"
+  while IFS= read -r pattern; do
+    [[ "$src" == *"'$pattern'"* ]] || echo "lacks '$pattern'"
+  done <<<"$COMPILE_INPUT_PATTERNS"
+  # shellcheck disable=SC2034 # module and rest are read only to skip them
+  while read -r module dir rest; do
+    [[ -n "$dir" ]] || continue
+    [[ "$src" == *"'$dir/**'"* ]] || echo "lacks '$dir/**'"
+  done <<<"$(bash "$script" --list-modules)"
+}
+
+# The wipe's marker compares git tree ids, so every file in a compared
+# directory counts, whatever its kind: a migration, the phone bundle, a
+# `CLAUDE.md`. A file there that the key does not hash changes the marker under
+# an unchanged key — the run restores the old entry by an exact hit, wipes, and
+# skips the save, and so does every run after it. The compile-input patterns
+# matter the same way for every other directory. Neither failure goes red.
+test_the_cache_key_hashes_every_compared_directory_and_compile_input() {
+  local d pattern module dir rest
+  assert_contains "the wipe script lists its table, DaemonTestSupport's directory among it" \
+    "$(bash "$WIPE_SCRIPT" --list-modules)" "Tests/DaemonTestSupport"
+  assert_eq "the key hashes every compile input and every compared directory" "" "$(key_coverage_gaps)"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  # MUTATION: each compile-input pattern dropped from the key in turn.
+  while IFS= read -r pattern; do
+    replace_text "$WORKFLOW" "'$pattern'" "" "          key: " > "$d/pattern.yml"
+    assert_eq "mutation: a key without '$pattern' is caught" "lacks '$pattern'" "$(key_coverage_gaps "$d/pattern.yml")"
+  done <<<"$COMPILE_INPUT_PATTERNS"
+  # MUTATION: each compared directory dropped from the key in turn.
+  # shellcheck disable=SC2034 # module and rest are read only to skip them
+  while read -r module dir rest; do
+    [[ -n "$dir" ]] || continue
+    replace_text "$WORKFLOW" "'$dir/**', " "" "          key: " > "$d/dir.yml"
+    assert_eq "mutation: a key without '$dir/**' is caught" "lacks '$dir/**'" "$(key_coverage_gaps "$d/dir.yml")"
+  done <<<"$(bash "$WIPE_SCRIPT" --list-modules)"
+  # MUTATION: a row added to the wipe script's table and not to the key, which
+  # only a check that reads the table, not a list of its own, can see.
+  awk '{ print } /^WIPE_MODULES=\($/ { print "  \"TBDAppIcon               Sources/TBDAppIcon\"" }' \
+    "$WIPE_SCRIPT" > "$d/script.sh"
+  assert_contains "mutation: the mutated table really has the row" \
+    "$(bash "$d/script.sh" --list-modules)" "TBDAppIcon Sources/TBDAppIcon"
+  assert_eq "mutation: a table row the key does not hash is caught" "lacks 'Sources/TBDAppIcon/**'" \
+    "$(key_coverage_gaps "$WORKFLOW" "$d/script.sh")"
 }
 
 # --- run ---------------------------------------------------------------------

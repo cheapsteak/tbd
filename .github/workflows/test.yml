@@ -867,13 +867,30 @@ jobs:
           # module-map files (`TBDGhosttyShaderTypes`, `CComrakFFI`,
           # `TestProcessDefaults`). A compile input it leaves out keeps the
           # old key when a change touches nothing else: the run restores the
-          # entry by an exact hit, rebuilds what changed — wiping the
-          # libraries built from it, whose marker no longer matches — and
-          # skips the save, and every later run does the same until another
-          # hashed file changes. A new kind of compile input there joins the
-          # list. Resources and docs stay out, since a change to them compiles
-          # nothing and needs no entry of its own.
-          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h', 'Sources/**/*.modulemap', 'Tests/**/*.c', 'Tests/**/*.h', 'Tests/**/*.m', 'scripts/swift-safe') }}
+          # entry by an exact hit, rebuilds what changed and skips the save,
+          # and every later run does the same until another hashed file
+          # changes. A new kind of compile input there joins the list.
+          #
+          # It also covers every file, of any kind, in each source directory
+          # the #7715 wipe below compares — the directories of the table in
+          # `scripts/ci/first-party-wipe-needed.sh`, one `'<dir>/**'` each.
+          # The wipe's marker records each directory's git tree id, so a
+          # migration, the committed phone bundle or a `CLAUDE.md` there moves
+          # the marker as surely as a Swift file does. Left out of the key,
+          # such a change keeps the old one: the run restores the entry by an
+          # exact hit, wipes the libraries built from that directory because
+          # the marker no longer matches, and skips the save, and every later
+          # run restores that entry and wipes them again. Of the 400 commits to
+          # main from 2026-10-07 to 2026-11-30, 5 changed such a file and
+          # nothing else the key hashes: three the phone bundle,
+          # `Sources/TBDDaemon/Resources/phone-app/app.js`, and two
+          # `Sources/TBDDaemon/CLAUDE.md`. `scripts/cache-save-policy.test.sh`
+          # fails when a directory of that table, or one of the compile-input
+          # patterns above, is missing here. Only files outside those
+          # directories that compile into nothing — resources and docs
+          # elsewhere — stay out of the key, since a change to one neither
+          # compiles anything nor moves the marker.
+          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h', 'Sources/**/*.modulemap', 'Tests/**/*.c', 'Tests/**/*.h', 'Tests/**/*.m', 'Sources/TBDKernel/**', 'Sources/TBDShared/**', 'Sources/TBDDaemon/**', 'Sources/TBDTerminalSerialization/**', 'Sources/TBDGhosttyCore/**', 'Sources/TBDGhosttyTerminal/**', 'Sources/TBDGhosttyShaderTypes/**', 'Tests/DaemonTestSupport/**', 'scripts/swift-safe') }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
 

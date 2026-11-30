@@ -172,6 +172,12 @@ set -uo pipefail
 # `Package.swift`, and every external product is pinned in `Package.resolved`.
 # The harness fails on any other kind.
 #
+# Each source directory also needs a `'<dir>/**'` pattern in the `-src-` hash of
+# the cache key in `.github/workflows/test.yml`: the marker compares every file
+# in the directory, so a file the key does not hash would change the marker
+# under an unchanged key. `scripts/cache-save-policy.test.sh` fails on a
+# directory the key leaves out.
+#
 # `Sources/TBDDaemon` does not name the `TBDDaemon` target: it is where the
 # TBDDaemonLib *library* lives (`path: "Sources/TBDDaemon"` in `Package.swift`),
 # the `TBDDaemon` executable target beside it being `main.swift` alone, so a
