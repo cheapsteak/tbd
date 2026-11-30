@@ -75,6 +75,25 @@ struct FilePreviewKindTests {
         #expect(source == .text)
     }
 
+    @Test("html renders only when asked, in any case")
+    func htmlRendersOnlyWhenAsked() async {
+        let c = classifier(sniff: true)
+        for name in ["a.html", "B.HTM", "c.htm"] {
+            let rendered = await c.kind(forPath: "/x/\(name)", rendersRichView: true)
+            #expect(rendered == .renderedHTML, "\(name)")
+            let source = await c.kind(forPath: "/x/\(name)", rendersRichView: false)
+            #expect(source == .text, "\(name)")
+        }
+    }
+
+    @Test("rendered html is decided by extension alone, with no text sniff")
+    func htmlRendersWithoutSniff() async {
+        // Like markdown: the classifier never reads the file to call it HTML.
+        let c = classifier(sniff: false)
+        let k = await c.kind(forPath: "/x/page.html", rendersRichView: true)
+        #expect(k == .renderedHTML)
+    }
+
     @Test("csv and tsv files that read as text are tables when a rich view is asked for")
     func csvAndTsvAreTablesWhenRendered() async {
         let c = classifier(sniff: true)
