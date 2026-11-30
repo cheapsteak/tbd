@@ -7,9 +7,10 @@
 // the runner loads again for every frame and a page from before the history code can start a
 // frame on a newer runner.
 //
-// From the app: `app` bodies for the laptop, `openLink`, and `history` requests for the
-// page's history entries (history.js). To the app: `app` bodies from the laptop, `channel`,
-// `env`, `sendFailed`, and `route`, the screen of the entry the browser is on.
+// From the app: `app` bodies for the laptop, `openLink`, `history` requests for the page's
+// history entries (history.js), and `openResult`, the answer to an `open`. To the app: `app`
+// bodies from the laptop, `channel`, `env`, `sendFailed`, `route`, the screen of the entry the
+// browser is on, and `open`, a worktree link to open.
 
 import { RUNNER_START_TIMEOUT_MS } from './constants.js';
 import { startVisibleTimer, systemClock } from './clock.js';
@@ -23,6 +24,11 @@ import { isObject, isPlainRecord } from './objects.js';
 /** @typedef {import('./history.js').HistoryRequest} HistoryRequest */
 
 /** @typedef {'navigated' | 'hash' | 'script' | 'timeout'} FaultReason */
+/** @typedef {'opened' | 'missing' | 'cancelled'} OpenResult */
+/**
+ * A worktree link for the app to open. `id` ties the app's `openResult` to it.
+ * @typedef {{ id: number, worktree: string, terminal: string | null }} OpenRequest
+ */
 /** @typedef {{top: number, right: number, bottom: number, left: number}} Insets */
 
 /**
@@ -36,6 +42,8 @@ import { isObject, isPlainRecord } from './objects.js';
  * @property {(url: string) => void} onOpenLink Gets a URL that passed `openableURL`.
  * @property {(request: HistoryRequest) => void} [onHistory] Gets each well-formed `history`
  *   request from the app. Without it, they are dropped.
+ * @property {(answer: { id: number, result: OpenResult }) => void} [onOpenResult] Gets each
+ *   well-formed `openResult` from the app. Without it, they are dropped.
  * @property {(reason: FaultReason) => void} onFault Called at most once. The frame is already
  *   destroyed when it is called.
  * @property {Visibility} visibility The page's visibility. Only time while the page is visible
@@ -50,6 +58,9 @@ export const FRAME_SANDBOX = 'allow-scripts';
 const NONCE_BYTES = 16;
 const MAX_OPENABLE_URL_LENGTH = 2_048;
 
+/** @type {ReadonlySet<unknown>} */
+const OPEN_RESULTS = new Set(['opened', 'missing', 'cancelled']);
+
 /** @type {ReadonlySet<string>} */
 const RUNNER_FAULTS = new Set(['hash', 'script']);
 
@@ -60,6 +71,7 @@ export class AppFrame {
   #sendApp;
   #onOpenLink;
   #onHistory;
+  #onOpenResult;
   #onFault;
   #text;
   #sha256;
@@ -82,11 +94,13 @@ export class AppFrame {
 
   /** @param {AppFrameOptions} options */
   constructor({
-    host, runnerURL, text, sha256, sendApp, onOpenLink, onHistory = () => {}, onFault, visibility, clock = systemClock,
+    host, runnerURL, text, sha256, sendApp, onOpenLink, onHistory = () => {}, onOpenResult = () => {}, onFault, visibility,
+    clock = systemClock,
   }) {
     this.#sendApp = sendApp;
     this.#onOpenLink = onOpenLink;
     this.#onHistory = onHistory;
+    this.#onOpenResult = onOpenResult;
     this.#onFault = onFault;
     this.#text = text;
     this.#sha256 = sha256;
@@ -161,6 +175,16 @@ export class AppFrame {
    */
   sendRoute(state, move) {
     this.#post({ t: 'route', state, move });
+  }
+
+  /**
+   * Asks the app to open a worktree, and the tab in it when `terminal` names one. The app
+   * answers with `openResult` and the same `id`. Like `route`, it waits on the port until the
+   * app listens.
+   * @param {OpenRequest} request
+   */
+  sendOpen({ id, worktree, terminal }) {
+    this.#post({ t: 'open', id, worktree, terminal });
   }
 
   /** Removes the frame and every listener. Idempotent; no callback fires afterwards. */
@@ -259,6 +283,8 @@ export class AppFrame {
       if (result !== 'sent') this.#post({ t: 'sendFailed', reason: result });
     } else if (message.t === 'history') {
       this.#onHistory(message.request);
+    } else if (message.t === 'openResult') {
+      this.#onOpenResult({ id: message.id, result: message.result });
     } else {
       const url = openableURL(message.url);
       if (url !== null) this.#onOpenLink(url);
@@ -337,11 +363,12 @@ export function openableURL(value) {
 
 /**
  * The app-to-loader messages, rebuilt from only their known fields: `{t:'app', body}` with
- * a plain-object body, `{t:'openLink', url}` with a string url, or a `history` request as
- * `historyRequest` rebuilds it. Anything else is null.
+ * a plain-object body, `{t:'openLink', url}` with a string url, a `history` request as
+ * `historyRequest` rebuilds it, or `{t:'openResult', id, result}` with a non-negative safe
+ * integer `id` and a known `result`. Anything else is null.
  * @param {unknown} data
  * @returns {{t: 'app', body: object} | {t: 'openLink', url: string}
- *   | {t: 'history', request: HistoryRequest} | null}
+ *   | {t: 'history', request: HistoryRequest} | {t: 'openResult', id: number, result: OpenResult} | null}
  */
 export function appPortMessage(data) {
   if (!isObject(data)) return null;
@@ -355,6 +382,11 @@ export function appPortMessage(data) {
   if (data.t === 'history') {
     const request = historyRequest(data);
     return request === null ? null : { t: 'history', request };
+  }
+  if (data.t === 'openResult') {
+    const { id, result } = data;
+    if (!Number.isSafeInteger(id) || /** @type {number} */ (id) < 0 || !OPEN_RESULTS.has(result)) return null;
+    return { t: 'openResult', id: /** @type {number} */ (id), result: /** @type {OpenResult} */ (result) };
   }
   return null;
 }

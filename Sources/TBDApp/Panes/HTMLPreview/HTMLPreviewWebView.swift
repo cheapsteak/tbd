@@ -66,27 +66,27 @@ final class ActivationTrackingWebView: WKWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        userActivation.recordMouseDown()
+        userActivation.recordMouseDown(button: event.buttonNumber)
         super.mouseDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
-        userActivation.recordMouseUp()
+        userActivation.recordMouseUp(button: event.buttonNumber)
         super.mouseUp(with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
-        userActivation.recordMouseDown()
+        userActivation.recordMouseDown(button: event.buttonNumber)
         super.otherMouseDown(with: event)
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        userActivation.recordMouseUp()
+        userActivation.recordMouseUp(button: event.buttonNumber)
         super.otherMouseUp(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
-        userActivation.recordKeyDown()
+        userActivation.recordKeyDown(isRepeat: event.isARepeat)
         super.keyDown(with: event)
     }
 }
@@ -221,6 +221,10 @@ struct HTMLPreviewWebView: NSViewRepresentable {
                 let target = HTMLPreviewConfiguration.loadTarget(
                     forFile: URL(fileURLWithPath: filePath, isDirectory: false),
                     worktreeRoot: worktreePath)
+                // SwiftUI keeps this web view when the path changes, so an
+                // input event aimed at the old file must not let the new
+                // file's scripts leave the pane.
+                userActivation.consume()
                 shownPath = filePath
                 loadTarget = target
                 pendingScroll = nil

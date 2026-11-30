@@ -124,6 +124,7 @@ svg.i{width:1em;height:1em;flex:none;fill:none;stroke:currentColor;stroke-width:
 .ld-body p{margin:0;color:var(--muted);line-height:1.45}
 .ld-body p.lead{color:var(--fg);font-weight:600;text-align:center}
 .ld-body p.c{text-align:center}
+.ld-body p.pickline{color:var(--fg);font-weight:600}
 .lap{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;background:var(--pane);border-radius:10px;overflow:hidden}
 .lap li{display:flex;align-items:center}
 .lap li + li{border-top:1px solid var(--sep)}

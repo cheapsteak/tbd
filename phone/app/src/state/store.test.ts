@@ -9,7 +9,7 @@ import { emptyTranscript } from './transcript.ts';
 
 test('the initial state', () => {
   const s = initialState();
-  assert.deepEqual(s.conn, { up: false, subscribed: false, error: null });
+  assert.deepEqual(s.conn, { up: false, subscribed: false, error: null, current: false });
   assert.equal(s.env, null);
   assert.equal(s.ui.route, SESSIONS_ROUTE);
   assert.deepEqual(s.ui.route, { screen: 'sessions' });

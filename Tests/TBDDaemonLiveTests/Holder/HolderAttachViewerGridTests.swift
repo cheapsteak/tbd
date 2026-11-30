@@ -16,8 +16,7 @@ import Testing
 /// and the daemon reshapes the session to it, emulator and tty both, before it
 /// writes the snapshot.
 ///
-/// Each test runs once per emulator the daemon can build, chosen through the
-/// registry's flag closure as the daemon chooses it.
+/// Each test runs once per emulator the daemon can build.
 ///
 /// **Tier 3.** A real `TBDHolder`, a real pty, and a real job.
 @Suite(.serialized)
@@ -69,11 +68,9 @@ struct HolderAttachViewerGridTests {
     /// The control that makes the test above discriminate: with no grid named,
     /// the session keeps its size and its snapshot misplaces the cursor in a
     /// taller viewer, which is the defect: the cursor lands at the old height,
-    /// under some line other than the last.
-    ///
-    /// Where the history lands is the SwiftTerm writer's, which fills the
-    /// taller viewer to its bottom; the libghostty writer's formatter decides
-    /// that for itself, so that one assertion is the SwiftTerm emulator's.
+    /// under some line other than the last. Where the history lands in the
+    /// taller viewer is the libghostty writer's formatter's to decide, so the
+    /// control asserts only on the cursor.
     @Test(arguments: HolderEmulatorKind.allCases)
     func anAttachNamingNoGridLeavesTheSessionAtItsSize(emulator: HolderEmulatorKind) async throws {
         let fixture = try await GridFixture.start(command: Self.numberedJob, emulator: emulator)
@@ -91,12 +88,6 @@ struct HolderAttachViewerGridTests {
         let replay = CursorReplay(columns: Self.viewer.columns, rows: Self.viewer.rows)
         replay.feed(vend.snapshotPreamble)
         let cursor = replay.cursorRow
-        if emulator == .swiftTerm {
-            let bottomLine = replay.line(Self.viewer.rows - 2)
-            #expect(
-                bottomLine == Self.lastLine,
-                "the history should fill the taller viewer to its bottom: \(bottomLine.debugDescription)")
-        }
         #expect(
             cursor == Self.launched.rows - 1,
             "a snapshot written at \(Self.launched.rows) rows put the cursor on row \(cursor)")
@@ -129,8 +120,7 @@ private struct GridFixture {
         let registry = HolderRegistry(
             owner: process.owner,
             environment: HolderProcessFixture.environment(home: process.home),
-            listTerminals: { [] },
-            emulatorKind: { emulator })
+            listTerminals: { [] })
         let fixture = GridFixture(
             process: process,
             registry: registry,
@@ -138,8 +128,8 @@ private struct GridFixture {
                 terminal: TBDShared.Terminal(
                     id: process.sessionID, worktreeID: UUID(), tmuxWindowID: "",
                     tmuxPaneID: "", transport: .holder)))
-        // The adoption read the flag closure: the reader runs the emulator it
-        // named.
+        // The registry builds every reader with the daemon's one emulator, the
+        // kind the test runs against.
         #expect(fixture.reader.emulatorKind == emulator, "the adopted reader runs \(fixture.reader.emulatorKind)")
         return fixture
     }

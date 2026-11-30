@@ -13,10 +13,9 @@ import TBDShared
 /// a report. Reports the child writes reach the tap's `deliver` with their
 /// payload intact.
 ///
-/// Every test runs against both emulators. The SwiftTerm emulator answers
-/// inside its parse; the libghostty emulator answers once the parse's lock has
-/// dropped, still before the feed returns, with libghostty's own probe answer
-/// swapped for TBD's and each report rebuilt in TBD's wire form.
+/// The libghostty emulator answers once the parse's lock has dropped, still
+/// before the feed returns, with libghostty's own probe answer swapped for
+/// TBD's and each report rebuilt in TBD's wire form.
 ///
 /// Driven against a real `HolderReader` over a socketpair, never started:
 /// `feedChildOutputForTesting` feeds the same emulator the drain loop feeds, on
@@ -129,8 +128,7 @@ import TBDShared
     }
 
     /// The libghostty emulator mutes a preamble's whole parse, so a query a
-    /// replayed screen happens to carry draws no reply either. The SwiftTerm
-    /// emulator silences only OSC 7501 there.
+    /// replayed screen happens to carry draws no reply either.
     @Test func aLibghosttyPreambleDrawsNoReplyAtAll() async throws {
         let harness = try Harness(emulator: .ghostty)
         defer { harness.tearDown() }
@@ -172,7 +170,7 @@ import TBDShared
         private let box: DeliveryBox
         private let ours: Int32
 
-        init(tap: Bool = true, emulator: HolderEmulatorKind = .swiftTerm) throws {
+        init(tap: Bool = true, emulator: HolderEmulatorKind = .ghostty) throws {
             var pair: [Int32] = [-1, -1]
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
             ours = pair[1]
@@ -184,7 +182,7 @@ import TBDShared
                 ? HolderProgramStatusTap(deliver: { payload in box.append(payload) })
                 : nil
             // The reader owns `pair[0]` and closes it in its `deinit`.
-            reader = HolderReader(
+            reader = try HolderReader(
                 sessionID: UUID(),
                 ptyFD: pair[0],
                 columns: 80,

@@ -61,7 +61,7 @@ struct SessionStatesRPCTests {
             processTableReader: processTableReader)
         if let touches {
             touches.install(on: router)
-            router.holderRegistry = touches.registryDouble(launch: holder)
+            router.holderRegistry = await touches.registryDouble(launch: holder)
         }
 
         let repo = try await db.repos.create(

@@ -201,8 +201,11 @@ All of this lives in `phone/app/src/`.
     row's first session, as after New.
   - The row is placed and lists no session (a worktree with only shell tabs): stay on the list and
     show the toast "<name> has no sessions to open".
-  - No row once the list is complete (`isComplete`, the rule a restore uses): stay where the user
-    is.
+  - No row once the list is complete and current: stay where the user is. Complete means
+    `isComplete`, as for a restore. Current means the list came from the latest connection: a
+    sessions subscribe has answered since the last channel up, and every event its replay
+    carries has arrived. A list kept from before a channel drop never settles a link as
+    missing, because the laptop may have made the worktree while the phone was away.
 - **The answer.** The app sends `{t: 'openResult', id, result}` once for each link open: `opened`
   for the first three cases, `missing` for the last, and `cancelled` as described below. `id`
   echoes the request's.

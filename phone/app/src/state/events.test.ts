@@ -1,16 +1,17 @@
 // Tests events.ts: each event reaches its slice, the route follows the list, pending opens
-// open with their toast, a new list clears the prompt refusals that answers turning back on
-// outdate, and prompt.changed receipts reach the transcript through addReceipt.
+// open with their toast, a link open is settled with its answer, a new list clears the prompt
+// refusals that answers turning back on outdate, and prompt.changed receipts reach the
+// transcript through addReceipt.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AppEvent, PhoneRow, PhoneSession, PhoneSessionRef, PromptChangedData, SessionsChangedData } from '../protocol/types.ts';
-import { applyEvent, applyEventWith, applySessions, withPendingOpen } from './events.ts';
+import { applyEvent, applyEventWith, applySessions, noSessionsText, withCurrentList, withPendingOpen } from './events.ts';
 import type { EventSlices } from './events.ts';
 import { applyPromptChanged, cardKey, refuseAnswer } from './prompts.ts';
 import { applySnapshot } from './sessionsData.ts';
 import { initialState, SESSIONS_ROUTE } from './store.ts';
-import type { AppState, UIState } from './store.ts';
+import type { AppState, LinkOpen, UIState } from './store.ts';
 import { addReceipt, applyTranscriptEvent } from './transcript.ts';
 import type { TranscriptState } from './transcript.ts';
 
@@ -222,6 +223,138 @@ test('a restore opens as a { ref } open does, and a complete list without its se
   assert.equal(opened.ui.lastRowID, 'W3');
   assert.equal(opened.ui.pendingOpen, null);
   assert.equal(opened.ui.toast, null);
+});
+
+// A link open: settled by the laptop's list, with its answer in `linkAnswer`.
+
+/** `stateWith`, after the first subscribe has answered, so the list is the laptop's. */
+function subscribedWith(rows: PhoneRow[], ui: Partial<UIState> = {}): AppState {
+  const s = stateWith(rows, ui);
+  return { ...s, conn: { up: true, subscribed: true, error: null, current: true } };
+}
+
+function link(worktreeID: string, terminalID: string | null = null, requestID = 1): LinkOpen {
+  return { worktreeID, terminalID, link: true, requestID };
+}
+
+test('a link open the list shows opens its session, marks its row, and answers opened', () => {
+  const s0 = subscribedWith([row('W1', [OTHER]), row(WT, [R2, R], 'fix-login')], { menu: { name: 'model' } });
+  const s1 = withPendingOpen(s0, link(WT, 'T-R', 3));
+  assert.deepEqual(s1.ui.route, { screen: 'session', ref: R });
+  assert.equal(s1.ui.lastRowID, WT);
+  assert.equal(s1.ui.pendingOpen, null);
+  assert.equal(s1.ui.menu, null);
+  assert.deepEqual(s1.ui.linkAnswer, { requestID: 3, result: 'opened' });
+  // A link open toasts nothing when it opens.
+  assert.equal(s1.ui.toast, null);
+  // It opens the first session when its tab is not in the row, whatever the IDs' case.
+  const s2 = withPendingOpen(s0, link(WT.toLowerCase(), 't-unknown', 4));
+  assert.deepEqual(s2.ui.route, { screen: 'session', ref: R2 });
+  assert.deepEqual(s2.ui.linkAnswer, { requestID: 4, result: 'opened' });
+});
+
+test('a link to a row that lists no session stays on the screen, toasts, and answers opened', () => {
+  const s0 = subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')], { toast: { id: 4, text: 'older' } });
+  const s1 = withPendingOpen(s0, link(WT, null, 2));
+  assert.equal(s1.ui.route, SESSIONS_ROUTE);
+  assert.equal(s1.ui.pendingOpen, null);
+  assert.deepEqual(s1.ui.toast, { id: 5, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(s1.ui.linkAnswer, { requestID: 2, result: 'opened' });
+  // A session that shows stays, and its menu with it.
+  const route = { screen: 'session', ref: OTHER } as const;
+  const s2 = withPendingOpen(subscribedWith([row('W1', [OTHER]), row(WT, [], 'fix-login')], { route, menu: { name: 'model' } }), link(WT));
+  assert.equal(s2.ui.route, route);
+  assert.deepEqual(s2.ui.menu, { name: 'model' });
+  assert.equal(s2.ui.toast?.text, 'fix-login has no sessions to open');
+  assert.equal(noSessionsText("fix-$&-$1"), "fix-$&-$1 has no sessions to open");
+});
+
+test('a link open waits for the first subscribe: the empty list the app starts with settles nothing', () => {
+  const s0 = withPendingOpen(initialState(), link(WT, null, 5));
+  assert.deepEqual(s0.ui.pendingOpen, link(WT, null, 5));
+  assert.equal(s0.ui.linkAnswer, null);
+  const snapshot = (rows: PhoneRow[]) => applySnapshot({
+    stream: 's1', seq: 1, replayed: false, omittedRows: 0, more: false, rows,
+    layout: [{ id: 'repo:R1', kind: 'repo', name: 'acme', rows: rows.map((r) => ({ id: r.id, depth: 0 })) }],
+  });
+  // As `subscribed` in actions/shell.ts does: the subscribe has answered when its list arrives.
+  const answered = { ...s0, conn: { up: true, subscribed: true, error: null, current: true } };
+  const s1 = applySessions(answered, snapshot([row(WT, [R])]));
+  assert.deepEqual(s1.ui.route, { screen: 'session', ref: R });
+  assert.deepEqual(s1.ui.linkAnswer, { requestID: 5, result: 'opened' });
+  const s2 = applySessions(answered, snapshot([row('W1', [OTHER])]));
+  assert.equal(s2.ui.route, SESSIONS_ROUTE);
+  assert.equal(s2.ui.pendingOpen, null);
+  assert.deepEqual(s2.ui.linkAnswer, { requestID: 5, result: 'missing' });
+});
+
+test('a link open waits through a paged list, and opens its row when it arrives on a later page', () => {
+  const s0 = subscribedWith([row('W1', [OTHER])]);
+  // A snapshot with `more` set: W2 and WT follow as sessions.changed.
+  const partial = applySessions(s0, applySnapshot({
+    stream: 's2', seq: 1, replayed: false, omittedRows: 0, more: true, rows: [row('W1', [OTHER])],
+    layout: [{ id: 'repo:R1', kind: 'repo', name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: 'W2', depth: 0 }, { id: WT, depth: 0 }] }],
+  }));
+  const s1 = withPendingOpen(partial, link(WT, 'T-R', 6));
+  assert.deepEqual(s1.ui.pendingOpen, link(WT, 'T-R', 6));
+  assert.equal(s1.ui.linkAnswer, null);
+  const s2 = applyEvent(s1, changed([row('W2', [R2])]));
+  assert.deepEqual(s2.ui.pendingOpen, link(WT, 'T-R', 6), 'a row is still on its way');
+  assert.equal(s2.ui.linkAnswer, null);
+  const s3 = applyEvent(s2, changed([row(WT, [OTHER, R])]));
+  assert.deepEqual(s3.ui.route, { screen: 'session', ref: R });
+  assert.deepEqual(s3.ui.linkAnswer, { requestID: 6, result: 'opened' });
+  // The same pages without the row: missing once the last one arrives, and not before.
+  const s4 = applyEvent(s2, changed([], [], ['W1', 'W2']));
+  assert.equal(s4.ui.pendingOpen, null);
+  assert.deepEqual(s4.ui.linkAnswer, { requestID: 6, result: 'missing' });
+});
+
+test('a link open the complete list does not show answers missing and leaves the screen as it is', () => {
+  const route = { screen: 'session', ref: OTHER } as const;
+  const s0 = subscribedWith([row('W1', [OTHER])], { route, menu: { name: 'model' } });
+  const s1 = withPendingOpen(s0, link(WT, null, 7));
+  assert.equal(s1.ui.route, route);
+  assert.deepEqual(s1.ui.menu, { name: 'model' });
+  assert.equal(s1.ui.pendingOpen, null);
+  assert.equal(s1.ui.toast, null);
+  assert.deepEqual(s1.ui.linkAnswer, { requestID: 7, result: 'missing' });
+  // Each answer is a new object, so the same answer twice is told twice.
+  const s2 = withPendingOpen(s1, link(WT, null, 8));
+  assert.deepEqual(s2.ui.linkAnswer, { requestID: 8, result: 'missing' });
+  assert.notEqual(s2.ui.linkAnswer, s1.ui.linkAnswer);
+});
+
+test('a list kept from before a drop settles no missing until it is marked current', () => {
+  // Subscribed, then the channel dropped: the list stays, and is no longer current.
+  const kept = subscribedWith([row('W1', [OTHER])]);
+  const stale = { ...kept, conn: { ...kept.conn, up: false, current: false } };
+  const s1 = withPendingOpen(stale, link(WT, null, 10));
+  assert.deepEqual(s1.ui.pendingOpen, link(WT, null, 10));
+  assert.equal(s1.ui.linkAnswer, null);
+  // An event that leaves the list complete without the row settles nothing while it is stale.
+  const s2 = applyEvent(s1, changed([row('W1', [OTHER], 'renamed')]));
+  assert.deepEqual(s2.ui.pendingOpen, link(WT, null, 10));
+  // Once current, the same list answers missing.
+  const s3 = withCurrentList(s2);
+  assert.equal(s3.conn.current, true);
+  assert.equal(s3.ui.pendingOpen, null);
+  assert.deepEqual(s3.ui.linkAnswer, { requestID: 10, result: 'missing' });
+  // A list already current is left as it is, and so is the UI with no link open.
+  assert.equal(withCurrentList(s3), s3);
+  const s4 = withCurrentList(stale);
+  assert.equal(s4.ui, stale.ui);
+  assert.equal(s4.conn.current, true);
+});
+
+test('a link open for the session that shows keeps the route and answers opened', () => {
+  const route = { screen: 'session', ref: R } as const;
+  const s0 = subscribedWith([row(WT, [R2, R])], { route, menu: { name: 'model' } });
+  const s1 = withPendingOpen(s0, link(WT, 'T-R', 9));
+  assert.equal(s1.ui.route, route);
+  assert.deepEqual(s1.ui.menu, { name: 'model' });
+  assert.equal(s1.ui.pendingOpen, null);
+  assert.deepEqual(s1.ui.linkAnswer, { requestID: 9, result: 'opened' });
 });
 
 test("a new list clears a prompt card's refusal once its session's answers turn back on", () => {

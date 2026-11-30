@@ -56,5 +56,9 @@ enum RetiredColumns {
         // The tmux control-mode opt-in, added by the frozen `v45_config_control_mode`
         // as `BOOLEAN DEFAULT 0`. Control mode is gone.
         RetiredColumn(table: "config", column: "control_mode_enabled", epoch: 9),
+        // The daemon emulator's soak flag, added by
+        // `20261113231818_config_ghostty_daemon_emulator` as `INTEGER` with no
+        // default. The daemon always runs libghostty-vt.
+        RetiredColumn(table: "config", column: "ghostty_daemon_emulator_enabled", epoch: 10),
     ]
 }
