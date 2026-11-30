@@ -727,10 +727,10 @@ public struct ConfigStore: Sendable {
         }
     }
 
-    /// Persist the daemon's libghostty emulator gate. Off is the shipped
+    /// Persist the daemon's libghostty emulator gate. On is the shipped
     /// default. Writing either value is an explicit gesture that leaves the
     /// column non-NULL forever after, so an operator who turns the emulator off
-    /// keeps it off when the shipped default graduates. The holder registry
+    /// keeps it off whatever the shipped default is. The holder registry
     /// reads it when it builds a reader, so a running session keeps the
     /// emulator it was built with.
     public func setGhosttyDaemonEmulator(_ enabled: Bool) async throws {

@@ -148,7 +148,7 @@ struct DaemonFlagSettingsTests {
         let decoded = try JSONDecoder().decode(
             DaemonCapabilitiesResult.self, from: Data(#"{"controlModeEnabled":false}"#.utf8))
         #expect(decoded.ghosttyDaemonEmulatorEnabled == Config.ghosttyDaemonEmulatorDefault)
-        #expect(Config.ghosttyDaemonEmulatorDefault == false, "the flag ships off while it soaks")
+        #expect(Config.ghosttyDaemonEmulatorDefault == true, "the flag ships on")
     }
 
     /// The toggle reads the daemon's capabilities, never `UserDefaults`: before

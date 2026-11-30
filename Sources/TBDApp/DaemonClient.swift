@@ -1313,7 +1313,7 @@ actor DaemonClient {
         )
     }
 
-    /// Persist the daemon's libghostty emulator flag (default OFF). The daemon
+    /// Persist the daemon's libghostty emulator flag (default ON). The daemon
     /// reads it when it builds a session's reader, so new sessions take a change
     /// at once and every session takes it at the next daemon start; sending
     /// either value is an explicit gesture that survives a later change to the

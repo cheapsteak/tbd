@@ -158,7 +158,7 @@ enum HolderEmulatorKind: CaseIterable, Sendable {
     /// A headless SwiftTerm `Terminal`: `SwiftTermHolderEmulator`.
     case swiftTerm
     /// A libghostty-vt terminal: `GhosttyHolderEmulator`. Chosen by the
-    /// `ghostty_daemon_emulator_enabled` flag, default off.
+    /// `ghostty_daemon_emulator_enabled` flag, default on.
     case ghostty
 
     /// The kind the daemon's libghostty emulator flag picks:

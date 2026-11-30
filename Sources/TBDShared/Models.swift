@@ -1941,7 +1941,8 @@ public struct Config: Codable, Sendable, Equatable {
     /// Resolved as `phone_control_enabled ?? Config.phoneControlEnabledDefault`.
     public var phoneControlEnabled: Bool = Config.phoneControlEnabledDefault
     /// The daemon's libghostty emulator: parse each holder-backed session's
-    /// output with libghostty-vt instead of a headless SwiftTerm. Resolved as
+    /// output with libghostty-vt instead of a headless SwiftTerm. On unless
+    /// the user turned it off. Resolved as
     /// `ghostty_daemon_emulator_enabled ?? Config.ghosttyDaemonEmulatorDefault`.
     /// Read when a session's reader is built, so new sessions take a change at
     /// once and every session takes it at the next daemon start.
@@ -2106,10 +2107,10 @@ public struct Config: Codable, Sendable, Equatable {
     /// is a change to this constant.
     public static let phoneControlEnabledDefault = false
     /// The shipped default for `ghosttyDaemonEmulatorEnabled`, and the single
-    /// place it lives. Ships off; the backing column has no SQL default, so
-    /// graduation is a change to this constant, reaching everyone who never
-    /// chose and keeping every explicit choice.
-    public static let ghosttyDaemonEmulatorDefault = false
+    /// place it lives. Ships on. The backing column has no SQL default, so a
+    /// change to this constant reaches everyone who never chose and keeps
+    /// every explicit choice.
+    public static let ghosttyDaemonEmulatorDefault = true
     /// The loader's public URL: the Pages site of the `tbd-phone` org (spec
     /// section 11). It keeps the trailing slash, as the loader URL field's
     /// placeholder and the pairing link tests do; `PhoneURLValidation.loader`
