@@ -139,13 +139,15 @@
       var manual = document.getElementById('manual');
       var link = document.getElementById('link');
       // No phone can open tbd://, so a phone gets the phone path below
-      // instead. This is the test deviceNameFromUserAgent in
-      // phone/loader/links.js uses, copied because this page cannot load the
-      // phone site's modules. iPadOS Safari asks for desktop sites with a Mac
-      // user agent; only touch tells it apart.
+      // instead. iPadOS Safari asks for desktop sites with a Mac user agent;
+      // only touch tells it apart. An Android tablet asking for desktop sites
+      // sends a Linux user agent with no Android in it, and TBD runs only on
+      // macOS, so Linux with touch counts as a phone too. Apart from that Linux
+      // case, this is the test deviceNameFromUserAgent in phone/loader/links.js
+      // uses, copied because this page cannot load the phone site's modules.
       var ua = navigator.userAgent;
       var isPhone = /\b(iPhone|iPad|Android)\b/.test(ua) ||
-        (/\bMacintosh\b/.test(ua) && navigator.maxTouchPoints > 1);
+        (/\b(Macintosh|Linux)\b/.test(ua) && navigator.maxTouchPoints > 1);
 
       console.log('[tbd-open] script start; worktree param:', JSON.stringify(raw));
 
@@ -393,8 +395,15 @@
       //
       // The site is the default unless a person typed another one in the
       // fold-out. Nothing in a link can choose it, so this page is not an open
-      // redirect. Every localStorage call sits in try/catch: when storage
-      // throws, the page uses the default and hides the fold-out.
+      // redirect. Both hold only while no untrusted script runs on
+      // https://cheapsteak.github.io: every GitHub Pages site of that account
+      // shares this origin, and so this localStorage, and a script on any of
+      // them could set the key and point the button at any https:// address.
+      //
+      // Every localStorage call sits in try/catch. When reading or removing
+      // throws, the page uses the default and hides the fold-out. When only
+      // saving throws, the fold-out stays open and says why, and the button
+      // keeps the site it had.
       function offerPhoneSite() {
         var DEFAULT_SITE = 'https://tbd-phone.github.io/';
         var SITE_KEY = 'tbd-open.phoneSite';
@@ -461,12 +470,17 @@
           error.textContent = '';
           try {
             window.localStorage.setItem(SITE_KEY, checked.href);
-            savedSite = checked.href;
-            input.value = checked.href;
-            fold.open = false;
           } catch (e) {
-            storageFailed(e);
+            // Reading worked, so the fold-out is showing; say why nothing was
+            // kept rather than hide it. The button keeps the site it had.
+            console.log('[tbd-open] phone: could not save the phone site:', String(e));
+            error.textContent = "This browser won't keep a phone site.";
+            error.hidden = false;
+            return;
           }
+          savedSite = checked.href;
+          input.value = checked.href;
+          fold.open = false;
           render();
         });
 
@@ -483,24 +497,28 @@
 
         // Copies this page's address. Where the clipboard refuses, the address
         // shows in a read-only field with its text selected, to copy by hand.
+        // The field is shown and selected here, during the tap: iOS Safari
+        // ignores a focus() that a tap did not start, so doing it once the
+        // clipboard refuses would leave nothing selected. It hides again when
+        // the clipboard takes the address.
         copy.addEventListener('click', function () {
           var address = location.href;
-          function showField() {
-            copyNote.textContent = '';
-            copyField.value = address;
-            copyField.hidden = false;
-            copyField.focus();
-            copyField.select();
-            copyField.setSelectionRange(0, address.length);
-          }
+          copyNote.textContent = '';
+          copyField.value = address;
+          copyField.hidden = false;
+          copyField.focus();
+          copyField.select();
+          copyField.setSelectionRange(0, address.length);
           try {
             navigator.clipboard.writeText(address).then(function () {
               copyField.hidden = true;
               copyNote.textContent = 'Link copied.';
-            }, showField);
+            }, function (e) {
+              console.log('[tbd-open] phone: the clipboard refused the link:', String(e));
+            });
           } catch (e) {
-            // No clipboard API here at all.
-            showField();
+            // No clipboard API here at all; the field stays.
+            console.log('[tbd-open] phone: no clipboard here:', String(e));
           }
         });
 

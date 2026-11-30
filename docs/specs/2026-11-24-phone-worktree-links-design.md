@@ -60,9 +60,14 @@ it in the list by hand.
 `docs/open/index.html` gains a phone path. On every other device it behaves as it does today.
 
 - **The phone check.** The page treats a device as a phone when its user agent names `iPhone`,
-  `iPad` or `Android`, or names `Macintosh` while `navigator.maxTouchPoints > 1` (an iPad asking
-  for desktop sites). This is the test `deviceNameFromUserAgent` in `phone/loader/links.js` uses.
-  The page copies it, because it cannot load the phone site's modules.
+  `iPad` or `Android`, or names `Macintosh` or `Linux` while `navigator.maxTouchPoints > 1`.
+  - `Macintosh` with touch is an iPad asking for desktop sites.
+  - `Linux` with touch is an Android tablet asking for desktop sites, whose user agent names
+    `X11; Linux` and not `Android`. TBD runs only on macOS, so no Linux device opens `tbd://`,
+    and a Linux touchscreen laptop loses nothing by getting the phone path.
+  - Apart from the `Linux` case, this is the test `deviceNameFromUserAgent` in
+    `phone/loader/links.js` uses. The page copies it, because it cannot load the phone site's
+    modules.
 - **No `tbd://`.** On a phone the page does not call `location.replace` with the `tbd://` address,
   and it hides the **Open in TBD** button and the Mac install hint.
 - **What a phone sees:**
@@ -70,7 +75,9 @@ it in the list by hand.
   - **Open on this phone**, the main button: a plain link, in the same tab, to the hand-off
     address (section 2);
   - **Copy link**, which copies this page's address. When `navigator.clipboard.writeText` fails,
-    the page shows the address in a read-only field with its text selected;
+    the page shows the address in a read-only field with its text selected. The page shows and
+    selects the field during the tap, because iOS Safari ignores a `focus()` that a tap did not
+    start, and hides it again once the clipboard takes the address;
   - one help line: "Paired in the Home Screen app, or in another app's browser? Copy the link,
     open TBD where you paired, then use Open a link… in the laptop menu."
 - **Use another phone site.** A fold-out holds one field.
@@ -82,10 +89,12 @@ it in the list by hand.
     removes the key.
   - With no saved site, or a saved value that no longer passes the check, the button goes to
     `https://tbd-phone.github.io/`.
-  - Every read and write of `localStorage` sits in `try`/`catch`. When storage throws, the page
-    uses the default site and hides the fold-out.
-  - Only a person typing in the field sets the key. A link cannot choose the phone site, so the
-    page is not an open redirect.
+  - Every read and write of `localStorage` sits in `try`/`catch`. When reading or removing the key
+    throws, the page uses the default site and hides the fold-out. When reading works and saving
+    throws, the fold-out stays open with the line "This browser won't keep a phone site.", and the
+    button keeps the site it had.
+  - Only a person typing in the field sets the key, given the condition in section 7. A link cannot
+    choose the phone site, so the page is not an open redirect.
 - **The worktree and tab rule.** The page keeps today's rule. `worktree` must match
   `^[A-Za-z0-9_-]{1,128}$`, or the page shows its error and offers nothing. A `terminal` that fails
   the same pattern is dropped, and the worktree is kept.
@@ -283,8 +292,13 @@ dropped whole.
 - **Strict checks at every hop.** The link page, the phone site and the app each check the IDs
   against the pattern, and the app also checks them against its own list.
 - **Nothing reaches a server, nothing is stored.** The request travels in the fragment and lives
-  in memory. The one stored value is the link page's `tbd-open.phoneSite`, which only a person
-  typing can set.
+  in memory. The one stored value is the link page's `tbd-open.phoneSite`.
+- **Only a person typing sets the phone site, while no untrusted script shares the origin.** The
+  link page writes `tbd-open.phoneSite` only from its own field. Any script running on
+  `https://cheapsteak.github.io` can write it too: every GitHub Pages site of that account shares
+  that one origin, and so its `localStorage`. So the claim holds only while no untrusted script
+  runs on any of those sites. One that did could point the phone button at any `https://`
+  address.
 - **No HTML from input.** The new screens and the sheet build their text with text nodes, as the
   phone site's `h()` helper does.
 - **Review.** Changes to `phone/loader/` already need code-owner review.
@@ -316,7 +330,12 @@ laptop or on the relay, so no reconciler is needed.
   - a desktop still logs it and shows **Open in TBD**;
   - the hand-off address, with and without `terminal`, and a bad `terminal` dropped;
   - a saved site used, a bad one refused, **Use the default** clearing it;
-  - storage that throws leaves a working page on the default site.
+  - storage that throws leaves a working page on the default site, and storage that reads but
+    will not save keeps the fold-out open with its reason;
+  - Copy link shows its field selected during the tap, and hides it once the clipboard takes the
+    address;
+  - on the desktop profile, a Mac or Linux user agent with touch gets the phone path, and without
+    touch keeps the desktop path.
 - **The phone site.** Unit tests for the hand-off and paste parsers, and for the entry a link
   followed under a running app adds: it takes the screen of the entry before it. Unit tests for a
   request by `hashchange` on the pair screen (the not-paired screen follows), on the Laptops
