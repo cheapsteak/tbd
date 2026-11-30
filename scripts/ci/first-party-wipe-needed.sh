@@ -44,7 +44,7 @@
 # TBDShared, TBDDaemonLib and TBDTerminalSerialization, and 13.6 minutes (27
 # runs) when it also removed the three libghostty libraries — libraries that
 # change could not have made stale, whose removal recompiles TBDApp and
-# TBDAppTests, about 500 files.
+# TBDAppTests, about 960 Swift files between them.
 #
 # The bug's precondition is that a library's inputs differ from the inputs its
 # cached artifacts were built from. When they are identical, the archive and the
@@ -176,7 +176,9 @@ set -uo pipefail
 # the cache key in `.github/workflows/test.yml`: the marker compares every file
 # in the directory, so a file the key does not hash would change the marker
 # under an unchanged key. `scripts/cache-save-policy.test.sh` fails on a
-# directory the key leaves out.
+# directory the key leaves out. The key hashes file contents, not names or
+# modes, so a pure rename or a mode change there can still move the marker
+# under an unchanged key; the comment on the key says what that costs.
 #
 # `Sources/TBDDaemon` does not name the `TBDDaemon` target: it is where the
 # TBDDaemonLib *library* lives (`path: "Sources/TBDDaemon"` in `Package.swift`),
@@ -207,10 +209,10 @@ set -uo pipefail
 # TBDCLI, TBDHolder, TBDPeerHelper and the TBDDaemon executable sit above rows
 # with the exposure a library there has, and so does every test target. They
 # stay out because a row is also removed on every change to its own sources —
-# TBDApp as a row would recompile it and TBDAppTests, about 500 files, on every
-# change to the app — and because the cache-save decision diffs these
-# directories, so every pull request touching one would save an entry of its
-# own. The wipe has never removed them.
+# TBDApp as a row would recompile it and TBDAppTests, about 960 Swift files
+# between them, on every change to the app — and because the cache-save
+# decision diffs these directories, so every pull request touching one would
+# save an entry of its own. The wipe has never removed them.
 WIPE_MODULES=(
   "TBDKernel                Sources/TBDKernel"
   "TBDShared                Sources/TBDShared                TBDKernel"
@@ -233,8 +235,10 @@ WIPE_MODULES=(
 # `.github/workflows/test.yml` ("Decide whether this run may save the SwiftPM
 # cache") reads them through `--list-paths` and diffs them to decide whether a
 # pull request has earned its own cache entry, so a row added here gates that
-# decision too; `scripts/cache-save-policy.test.sh` fails when the step gates
-# on any other list.
+# decision too. `scripts/cache-save-policy.test.sh` fails when the step diffs a
+# list typed into it in place of this one, or diffs with no pathspec at all. A
+# path added beside the listed ones is caught only when one of its cases
+# changes a file under that path.
 SHARED_PATHS=(
   Package.swift
   Package.resolved
