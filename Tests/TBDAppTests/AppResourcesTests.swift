@@ -30,8 +30,9 @@ import Testing
         #expect(css.pathComponents.contains(AppResources.bundleName))
         #expect(AppResources.url(forResource: "markdown-stylesheets", withExtension: "md") != nil)
         let iconsDirectory = css.deletingLastPathComponent().appendingPathComponent("Icons")
-        let anIcon = try #require(FileManager.default.contentsOfDirectory(atPath: iconsDirectory.path)
-            .first { $0.hasSuffix(".svg") })
+        let firstSVG = try FileManager.default.contentsOfDirectory(atPath: iconsDirectory.path)
+            .first { $0.hasSuffix(".svg") }
+        let anIcon = try #require(firstSVG)
         let iconName = String(anIcon.dropLast(".svg".count))
         #expect(AppResources.url(forResource: iconName, withExtension: "svg", subdirectory: "Icons") != nil)
     }
