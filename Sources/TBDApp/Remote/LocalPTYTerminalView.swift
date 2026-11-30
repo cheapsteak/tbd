@@ -65,25 +65,31 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let coordinator = context.coordinator
-        let engine = TerminalEngineFactory.make(
+        let engine: any TerminalEngine
+        switch TerminalEngineFactory.make(
             font: appearance.font,
             appearance: appearance,
             configuration: TerminalEngineConfiguration(
                 // Unlike `TerminalPanelView`, this view installs no scroll
-                // monitor of its own, so SwiftTerm's native mouse reporting is
-                // the ONLY path that can deliver wheel events to the child app
-                // at all. The far side decides whether an event actually gets
-                // consumed there; SwiftTerm still falls back to local
-                // scrollback scrolling whenever the app hasn't requested mouse
-                // mode. Clicks are handled natively too — `TBDTerminalView`'s
-                // shared click-passthrough monitor stands down whenever
-                // `allowMouseReporting` is true (see
-                // `handleClickPassthrough`), so this doesn't double-forward.
+                // monitor of its own, so the engine's native mouse reporting
+                // is the ONLY path that can deliver wheel events to the child
+                // app at all. The far side decides whether an event actually
+                // gets consumed there; the engine still scrolls its own
+                // scrollback whenever the app hasn't requested mouse mode.
+                // Clicks reach the app the same way, through the view's own
+                // mouse handling.
                 allowMouseReporting: true,
                 // Option-drag selects locally instead of reaching the app, as
                 // Shift-drag already does — the iTerm2 convention, matching
                 // the holder panels in `TerminalPanelView`.
-                optionBypassesMouseReporting: true))
+                optionBypassesMouseReporting: true)) {
+        case .success(let made):
+            engine = made
+        case .failure(let unavailable):
+            // No engine, so no child: `start` never runs, and `cleanup` finds
+            // no process to end.
+            return unavailable.placard()
+        }
         engine.delegate = coordinator
         coordinator.engine = engine
         coordinator.onExit = onExit

@@ -5,9 +5,9 @@ import Foundation
 /// run a terminal see it.
 ///
 /// `TerminalPanelRepresentable`'s coordinator and `LocalPTYTerminalView`'s talk
-/// to this protocol, never to SwiftTerm directly, so a second emulator can stand
-/// behind them without either coordinator changing. The design and the reasons
-/// for each part are in `docs/specs/2026-11-07-libghostty-terminal-engine-design.md`.
+/// to this protocol, never to libghostty directly. `GhosttyEngine` is the one
+/// engine. The design and the reasons for each part are in
+/// `docs/specs/2026-11-07-libghostty-terminal-engine-design.md`.
 ///
 /// ## Threads
 ///
@@ -29,8 +29,7 @@ import Foundation
 ///   Claude Code settles the protocol off when DA1's reply arrives first.
 @MainActor
 protocol TerminalEngine: AnyObject, Sendable {
-    /// Which emulator this is. `SwiftTermEngine`, the factory's fallback,
-    /// reports the kind it stands in for; to tell it apart, check the type.
+    /// Which emulator this is.
     var kind: TerminalEngineKind { get }
     /// What SwiftUI embeds, what focus targets, and what the scroll monitor
     /// hit-tests. The engine owns it.
@@ -74,7 +73,7 @@ protocol TerminalEngine: AnyObject, Sendable {
     /// Runs `body` with the model locked. One hold for every read a caller
     /// needs from one observation; see `TerminalScreenReader`.
     ///
-    /// Main-actor, because SwiftTerm's `withTerminal` is.
+    /// Main-actor, like everything on the engine but `feed(_:)`.
     func withScreen<T>(_ body: (any TerminalScreenReader) throws -> T) rethrows -> T
 
     // MARK: Handback
@@ -82,11 +81,12 @@ protocol TerminalEngine: AnyObject, Sendable {
     /// The VT text that recreates this terminal's screen, history and modes in
     /// another emulator, written when a viewer hands its session back.
     ///
-    /// Async because SwiftTerm's handback first sends the terminal a DECRQM
-    /// probe and waits a main-queue turn for its replies.
+    /// Async so an engine may wait on the terminal while it writes; libghostty
+    /// reads everything it needs at once.
     func handbackPreamble(maxScrollbackLines: Int) async -> Data
-    /// Whether `handbackPreamble` is collecting its probe's replies right now.
-    /// While it is, `engine(_:send:)` is not called.
+    /// Whether `handbackPreamble` is collecting replies from the terminal right
+    /// now. While it is, `engine(_:send:)` is not called. Never true on
+    /// libghostty, whose handback asks the terminal nothing.
     var isCollectingHandbackReplies: Bool { get }
 
     // MARK: Geometry (main thread)
@@ -120,11 +120,8 @@ protocol TerminalEngine: AnyObject, Sendable {
     var latencyTap: TerminalLatencyTap? { get set }
     /// Called as each frame begins drawing.
     var onDrawStart: (@MainActor () -> Void)? { get set }
-    /// Called when a frame has been presented, as each emulator can say it,
-    /// and the two say different things. SwiftTerm: its Core Graphics draw
-    /// has returned, the app's last work on the frame. libghostty: Metal has
-    /// reported the drawable presented, a frame or so later and closer to the
-    /// glass. Compare the two engines with the latency tap and the commit
-    /// probe, which stamp the same points in both, not with this.
+    /// Called when Metal has reported a frame's drawable presented, a frame or
+    /// so after the app's last work on it and closer to the glass. The commit
+    /// probe's paint span ends earlier, when the frame is encoded.
     var onFramePresented: (@MainActor () -> Void)? { get set }
 }

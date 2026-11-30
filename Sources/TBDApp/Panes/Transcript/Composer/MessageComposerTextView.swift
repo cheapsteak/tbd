@@ -37,8 +37,7 @@ struct ComposerCommand: Equatable {
 ///
 /// **The paste override reads the pasteboard itself** and does not add image
 /// types to the view's readable types, so `NSTextView`'s default pipeline never
-/// inserts an inline attachment — the same shape `TBDTerminalView.paste(_:)`
-/// already uses.
+/// inserts an inline attachment.
 ///
 /// SwiftUI's `TextEditor` is rejected because Apple documents neither whether its
 /// key handler runs before insertion nor its behavior during composition, and it

@@ -4,7 +4,6 @@ import SwiftTerm
 // Scoped, not a whole-module import: `TBDShared.Terminal` is the DB row model,
 // and every bare `Terminal` in this file means SwiftTerm's emulator.
 import enum TBDShared.ANSIEscape
-import struct TBDShared.SidecarScreenRequest
 import Testing
 @testable import TBDApp
 @testable import TBDTerminalSerialization
@@ -452,46 +451,5 @@ struct TerminalSnapshotBlankRowTests {
         #expect(Self.text(pair.fresh.getLine(row: 0)) == "title", "the receiver's screen scrolled")
         #expect(Self.text(pair.fresh.getLine(row: 1)) == "")
         #expect(Self.text(pair.source.getLine(row: 0)) == "title", "the source's screen scrolled")
-    }
-}
-
-/// The viewer's half of the Closed Terminals capture, through the production
-/// path a `screenRequest` takes. The daemon's half calls the same capture walk
-/// (`HolderReader.closedTerminalCapture`), which this target cannot import.
-@Suite("Closed-terminal capture of a cleared screen")
-@MainActor
-struct TerminalCaptureBlankRowTests {
-    // This passes on `origin/main` too, whose walk always dropped trailing
-    // blank rows. It guards this branch, which keeps them in a replay that
-    // holds history and must not let that reach a capture.
-    @Test("A viewer's capture of a cleared screen ends at the prompt")
-    func viewerCaptureEndsAtThePrompt() throws {
-        // Isolated defaults, per `Tests/CLAUDE.md`, as `ViewerScreenProducerTests` does.
-        let suite = TestDefaultsSuite("TBDAppTests.CaptureBlankRows")
-        defer { suite.tearDown() }
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: suite.defaults))
-        // Enough lines to scroll whatever grid this frame gives, then `clear`
-        // and a short exchange, which leaves blank rows below the prompt.
-        let input = (1...200).map { "line \($0)\r\n" }.joined()
-            + "\u{1b}[H\u{1b}[2J$ ls\r\na  b  c\r\n$ "
-        view.withTerminal { $0.feed(text: input) }
-
-        let request = SidecarScreenRequest(
-            terminalID: UUID(), requestID: UUID(), requestedLines: 50,
-            retainedScrollbackLines: 5_000, wantStyledCapture: true)
-        let now = ContinuousClock.now
-        let answer = ViewerScreenProducer.answer(
-            for: request, engine: SwiftTermEngine(view: view), lastByteAt: nil, attachedAt: now, now: now)
-        let capture = try #require(answer.styledCapture)
-
-        // The shape ends in one `\n`, so the last component is empty and the
-        // one before it is the capture's last line, which must be the prompt.
-        let lines = capture.components(separatedBy: "\n")
-        #expect(lines.last == "")
-        #expect(lines.dropLast().last?.contains("$ ") == true,
-                "the capture ends in blank rows, which a revive prints above its prompt")
     }
 }

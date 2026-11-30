@@ -245,7 +245,7 @@ extension AppState {
     ///    displayed — a warm background attach, or every remote pane while a
     ///    local worktree is showing — drops its connection now and reconnects
     ///    only when it is next shown: the replacement child spawns from
-    ///    `TBDTerminalView.onReady`, which fires from `layout()` the first
+    ///    the terminal view's `onReady`, which fires from `layout()` the first
     ///    time the view has non-zero bounds, and an `NSTabViewController`
     ///    genuinely detaches an unselected tab's content view (`window ==
     ///    nil`) — both in `RemoteAttachPager`, between remote panes, and in

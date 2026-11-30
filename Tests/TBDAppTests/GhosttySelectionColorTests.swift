@@ -34,7 +34,7 @@ struct GhosttySelectionColorTests {
     @Test("Switching to a light theme gives an open libghostty terminal that theme's selection colour",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func switchingThemesReachesAnOpenTerminal() async throws {
-        let fixture = EngineUnderTest(kind: .ghostty, label: "GhosttySelectionColor.Switch")
+        let fixture = try EngineUnderTest(kind: .ghostty, label: "GhosttySelectionColor.Switch")
         defer { fixture.tearDown() }
         let engine = try #require(fixture.engine as? GhosttyEngine,
                                   "the factory built \(type(of: fixture.engine)), not libghostty")

@@ -258,17 +258,16 @@ struct ContentView: View {
 /// class of bug once — see `WorktreePager`'s doc comment and
 /// `docs/superpowers/specs/research-2026-05-06-zstack-event-leak.md`.
 /// `.opacity(0)` leaves the underlying AppKit view fully attached to the
-/// window (`window != nil`, `isHidden == false`), so `TBDTerminalView`'s
-/// shared click-passthrough `NSEvent` monitor — which decides whether to
-/// fire based on `window != nil` plus a raw geometric bounds check, not
-/// SwiftUI's hit-testing/opacity — would keep matching a merely-invisible
-/// remote terminal that happens to share the exact same screen rect as
-/// whatever IS visible on top of it, forwarding clicks meant for the
-/// worktree page into the hidden remote session's pty. `NSTabViewController`
-/// tab-switching genuinely detaches the non-selected tab's content view
-/// (`window == nil`), which is the actual invariant `TBDTerminalView`'s
-/// monitor teardown already depends on for local worktree terminals (see
-/// the `tv.window != nil` guards in `TerminalPanelView`).
+/// window (`window != nil`, `isHidden == false`), so an app-wide `NSEvent`
+/// monitor — which decides whether to fire based on `window != nil` plus a
+/// raw geometric bounds check, not SwiftUI's hit-testing/opacity — would keep
+/// matching a merely-invisible remote terminal that happens to share the
+/// exact same screen rect as whatever IS visible on top of it, forwarding
+/// events meant for the worktree page into the hidden remote session's pty.
+/// `NSTabViewController` tab-switching genuinely detaches the non-selected
+/// tab's content view (`window == nil`), which is the actual invariant the
+/// terminal monitors already depend on for local worktree terminals (see the
+/// `tv.window != nil` guards in `TerminalPanelView`).
 ///
 /// Each tab's content is a small internally-reactive wrapper — it reads
 /// `@Environment`/`@AppStorage` state itself rather than being handed a

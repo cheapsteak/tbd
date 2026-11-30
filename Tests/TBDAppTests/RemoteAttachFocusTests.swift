@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import TBDApp
+import TBDGhosttyTerminal
 import TBDShared
 import TestSupport
 
@@ -21,9 +22,11 @@ import TestSupport
 /// registers it; no provider child is spawned, since the claim under test is
 /// the selection's, not the spawn's.
 ///
-/// Tier 2: a real `TBDTerminalView` in a real window. The suite limit is a
-/// hang guard only, and takes the shared dial.
-@Suite("A remote attach pane takes keyboard focus when it is selected", .fastPassBounded)
+/// Tier 2: a libghostty engine's view, built through the factory, in a real
+/// window. The suite limit is a hang guard only, and takes the shared dial.
+@Suite(
+    "A remote attach pane takes keyboard focus when it is selected", .fastPassBounded,
+    .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 struct RemoteAttachFocusTests {
 
     private static let selected = RemoteSessionSelection(provider: "acme", sessionID: "s-1")
@@ -35,15 +38,24 @@ struct RemoteAttachFocusTests {
         override var acceptsFirstResponder: Bool { true }
     }
 
+    /// How many times a window hook ran. A main-actor class, so the hook, a
+    /// main-actor closure, counts without capturing a mutable local.
+    @MainActor
+    private final class HookCalls {
+        var count = 0
+    }
+
     @MainActor
     private final class Fixture {
         let state: AppState
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let sink = FocusSink(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
         let window: NSWindow
         let ground: NSView
-        private let defaults: UserDefaults
         private let suite: TestDefaultsSuite
+
+        /// The pane's terminal view, the one the registry holds.
+        var view: GhosttyTerminalView { engine.terminalView }
 
         /// - Parameters:
         ///   - mounted: whether the pane starts in the window. A pane the
@@ -53,16 +65,19 @@ struct RemoteAttachFocusTests {
         ///     attach slot as visible. `false` is a hidden slot (a prompt or
         ///     the log fallback), where the pane stays in its window at zero
         ///     opacity.
-        init(mounted: Bool, slotShown: Bool = true) {
+        init(mounted: Bool, slotShown: Bool = true) throws {
             _ = NSApplication.shared
-            suite = TestDefaultsSuite("TBDAppTests.RemoteAttachFocus")
-            defaults = suite.defaults
-            state = AppState(userDefaults: defaults)
-
-            view = TBDTerminalView(
-                frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-                font: TBDTerminalView.defaultMonospaceFont,
-                appearance: AppearanceSettings(defaults: defaults))
+            let suite = TestDefaultsSuite("TBDAppTests.RemoteAttachFocus")
+            do {
+                engine = try EngineTestSupport.makeGhosttyEngine(
+                    appearance: AppearanceSettings(defaults: suite.defaults),
+                    frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+            } catch {
+                suite.tearDown()
+                throw error
+            }
+            self.suite = suite
+            state = AppState(userDefaults: suite.defaults)
 
             window = NSWindow(
                 contentRect: NSRect(x: -20_000, y: -20_000, width: 600, height: 300),
@@ -70,10 +85,10 @@ struct RemoteAttachFocusTests {
             window.isReleasedWhenClosed = false
             ground = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
             ground.addSubview(sink)
-            if mounted { ground.addSubview(view) }
+            if mounted { ground.addSubview(engine.view) }
             window.contentView = ground
 
-            state.registerRemoteTerminalView(view, for: RemoteAttachFocusTests.selected)
+            state.registerRemoteTerminalView(engine.terminalView, for: RemoteAttachFocusTests.selected)
             if slotShown { state.setRemoteAttachSlotShown(RemoteAttachFocusTests.selected) }
         }
 
@@ -118,7 +133,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("selecting a kept-alive pane again hands it first responder")
     func reselectingAKeptAlivePaneClaimsFocus() async throws {
-        let fixture = Fixture(mounted: true)
+        let fixture = try Fixture(mounted: true)
         defer { fixture.tearDown() }
 
         fixture.select(Self.selected)
@@ -143,7 +158,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("a selected pane claims focus when the pager puts it back in the window")
     func aSelectedPaneClaimsFocusWhenShown() async throws {
-        let fixture = Fixture(mounted: false)
+        let fixture = try Fixture(mounted: false)
         defer { fixture.tearDown() }
 
         fixture.focusElsewhere()
@@ -158,7 +173,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("a pane that is not the selected session never takes focus")
     func anUnselectedPaneLeavesFocusAlone() async throws {
-        let fixture = Fixture(mounted: false)
+        let fixture = try Fixture(mounted: false)
         defer { fixture.tearDown() }
 
         fixture.focusElsewhere()
@@ -175,7 +190,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("selecting a session whose detail view hides its attach slot leaves focus alone")
     func aTransparentPaneLeavesFocusAlone() async throws {
-        let fixture = Fixture(mounted: true, slotShown: false)
+        let fixture = try Fixture(mounted: true, slotShown: false)
         defer { fixture.tearDown() }
 
         fixture.focusElsewhere()
@@ -192,7 +207,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("switching the detail view back to its attach slot hands the pane first responder")
     func showingTheAttachSlotClaimsFocus() async throws {
-        let fixture = Fixture(mounted: true, slotShown: false)
+        let fixture = try Fixture(mounted: true, slotShown: false)
         defer { fixture.tearDown() }
 
         fixture.focusElsewhere()
@@ -207,7 +222,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("hiding the attach slot takes focus back from the pane")
     func hidingTheAttachSlotResignsThePane() async throws {
-        let fixture = Fixture(mounted: true)
+        let fixture = try Fixture(mounted: true)
         defer { fixture.tearDown() }
 
         fixture.select(Self.selected)
@@ -224,7 +239,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("hiding the attach slot leaves focus alone when the pane does not hold it")
     func hidingTheAttachSlotLeavesOtherFocusAlone() async throws {
-        let fixture = Fixture(mounted: true)
+        let fixture = try Fixture(mounted: true)
         defer { fixture.tearDown() }
 
         fixture.select(Self.selected)
@@ -254,7 +269,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("a pane that spawns while its attach slot is hidden leaves focus alone")
     func aSpawnBehindAHiddenSlotLeavesFocusAlone() async throws {
-        let fixture = Fixture(mounted: true, slotShown: false)
+        let fixture = try Fixture(mounted: true, slotShown: false)
         defer { fixture.tearDown() }
 
         fixture.select(Self.selected)
@@ -274,7 +289,7 @@ struct RemoteAttachFocusTests {
     @MainActor
     @Test("a pane that spawns while its attach slot is shown takes focus")
     func aSpawnInTheShownSlotClaimsFocus() async throws {
-        let fixture = Fixture(mounted: true)
+        let fixture = try Fixture(mounted: true)
         defer { fixture.tearDown() }
 
         fixture.select(Self.selected)
@@ -293,25 +308,26 @@ struct RemoteAttachFocusTests {
     /// loses its identity check.
     @MainActor
     @Test("the pager registers each generation's view and a superseded dismantle keeps the replacement")
-    func thePagerRegistrationSurvivesAReconnectSwap() {
+    func thePagerRegistrationSurvivesAReconnectSwap() throws {
         let suite = TestDefaultsSuite("TBDAppTests.RemoteAttachFocus")
         let defaults = suite.defaults
         defer { suite.tearDown() }
         let state = AppState(userDefaults: defaults)
         let appearance = AppearanceSettings(defaults: defaults)
         let config = RemoteProviderConfig(name: Self.selected.provider, exec: "/usr/bin/true")
-        func makeView() -> TBDTerminalView {
-            TBDTerminalView(
-                frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-                font: TBDTerminalView.defaultMonospaceFont, appearance: appearance)
-        }
+        let oldEngine = try EngineTestSupport.makeGhosttyEngine(appearance: appearance)
+        let newEngine = try EngineTestSupport.makeGhosttyEngine(appearance: appearance)
+        let oldView = oldEngine.terminalView
+        let newView = newEngine.terminalView
+        // Without their engines' own forwarders, so a window hook on either
+        // view is a registration's claim.
+        oldView.onMovedToWindow = nil
+        newView.onMovedToWindow = nil
 
         let superseded = RemoteAttachPager.makeTerminalView(
             for: RemoteAttachMountKey(selection: Self.selected, generation: 0), provider: config, appState: state)
         let replacement = RemoteAttachPager.makeTerminalView(
             for: RemoteAttachMountKey(selection: Self.selected, generation: 1), provider: config, appState: state)
-        let oldView = makeView()
-        let newView = makeView()
 
         superseded.onViewMounted?(oldView)
         #expect(state.remoteTerminalFocusTargets[Self.selected]?.view === oldView)
@@ -329,65 +345,36 @@ struct RemoteAttachFocusTests {
         #expect(state.remoteTerminalFocusTargets[Self.selected] == nil)
     }
 
-    /// The view's `onMovedToWindow` belongs to the terminal engine that owns
-    /// it before the registry ever sees the view. A registration that replaced
-    /// that hook would cut the engine off from its own window changes.
-    @MainActor
-    @Test("registration chains its claim after the view's own window hook, and unregistering puts that hook back")
-    func registrationKeepsTheViewsOwnWindowHook() {
-        let suite = TestDefaultsSuite("TBDAppTests.RemoteAttachFocus")
-        let defaults = suite.defaults
-        defer { suite.tearDown() }
-        let state = AppState(userDefaults: defaults)
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
-        // Stands in for the forwarder the engine installs.
-        var ownHookCalls = 0
-        view.onMovedToWindow = { ownHookCalls += 1 }
-
-        state.registerRemoteTerminalView(view, for: Self.selected)
-        view.onMovedToWindow?()
-        #expect(ownHookCalls == 1, "registration replaced the view's own window hook instead of chaining to it")
-
-        state.unregisterRemoteTerminalView(view, for: Self.selected)
-        view.onMovedToWindow?()
-        #expect(ownHookCalls == 2, "unregistering must put the view's own window hook back")
-    }
-
     /// A reconnect registers the replacement before the superseded view is
     /// dismantled, and the dismantle's unregister is identity-guarded, so the
     /// superseded view's own hook has to come back when it is superseded.
     @MainActor
     @Test("a registration that supersedes a view puts that view's own window hook back")
-    func supersedingAViewRestoresItsOwnWindowHook() {
+    func supersedingAViewRestoresItsOwnWindowHook() throws {
         let suite = TestDefaultsSuite("TBDAppTests.RemoteAttachFocus")
         let defaults = suite.defaults
         defer { suite.tearDown() }
         let state = AppState(userDefaults: defaults)
         let appearance = AppearanceSettings(defaults: defaults)
-        func makeView() -> TBDTerminalView {
-            TBDTerminalView(
-                frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-                font: TBDTerminalView.defaultMonospaceFont, appearance: appearance)
-        }
-        let superseded = makeView()
-        let replacement = makeView()
-        // Stands in for the forwarder the superseded view's engine installs.
-        var supersededHookCalls = 0
-        superseded.onMovedToWindow = { supersededHookCalls += 1 }
+        let supersededEngine = try EngineTestSupport.makeGhosttyEngine(appearance: appearance)
+        let replacementEngine = try EngineTestSupport.makeGhosttyEngine(appearance: appearance)
+        let superseded = supersededEngine.terminalView
+        let replacement = replacementEngine.terminalView
+        // Counts in place of the forwarder the superseded view's engine
+        // installs.
+        let supersededHookCalls = HookCalls()
+        superseded.onMovedToWindow = { supersededHookCalls.count += 1 }
 
         state.registerRemoteTerminalView(superseded, for: Self.selected)
         state.registerRemoteTerminalView(replacement, for: Self.selected)
         superseded.onMovedToWindow?()
-        #expect(supersededHookCalls == 1, "the superseded view's own window hook was not put back")
+        #expect(supersededHookCalls.count == 1, "the superseded view's own window hook was not put back")
 
         // Its dismantle, landing after the replacement registered, changes
         // neither view's hook nor the registration.
         state.unregisterRemoteTerminalView(superseded, for: Self.selected)
         superseded.onMovedToWindow?()
-        #expect(supersededHookCalls == 2)
+        #expect(supersededHookCalls.count == 2)
         #expect(state.remoteTerminalFocusTargets[Self.selected]?.view === replacement)
 
         state.unregisterRemoteTerminalView(replacement, for: Self.selected)

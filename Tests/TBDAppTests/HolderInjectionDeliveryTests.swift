@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import SwiftTerm
 import TBDShared
 import TBDKernel
 import Testing
@@ -226,7 +225,8 @@ struct HolderInjectionDeliveryTests {
     /// end. Without that, "returned false and wrote nothing" would also be the
     /// reading for a panel with no write destination at all.
     @MainActor
-    @Test("the panel's own registered handler refuses an injection addressed elsewhere")
+    @Test("the panel's own registered handler refuses an injection addressed elsewhere",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func registeredPanelHandlerRefusesAForeignTarget() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
@@ -262,7 +262,8 @@ struct HolderInjectionDeliveryTests {
     /// unconditional log leaves the bit identical while the count climbs once
     /// per write, so only the count can tell the two apart.
     @MainActor
-    @Test("a permanently failing pty logs once per episode, not once per write")
+    @Test("a permanently failing pty logs once per episode, not once per write",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func failingHolderWritesAreLoggedOncePerEpisode() async throws {
         let readOnly = Darwin.open("/dev/null", O_RDONLY)
         try #require(readOnly >= 0)
@@ -286,7 +287,8 @@ struct HolderInjectionDeliveryTests {
     /// The positive control for the latch: a panel whose writes succeed logs
     /// nothing at all, so "1" above is a transition rather than a constant.
     @MainActor
-    @Test("a working pty logs no write failures")
+    @Test("a working pty logs no write failures",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func workingHolderWritesLogNothing() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
@@ -307,8 +309,7 @@ struct HolderInjectionDeliveryTests {
     private struct HolderPanel {
         let state: AppState
         let coordinator: TerminalPanelRepresentable.Coordinator
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let terminalID: UUID
         /// The session's end of the pair. The panel's end belongs to the
         /// reader, which closes it on its way out.
@@ -358,7 +359,7 @@ struct HolderInjectionDeliveryTests {
         let terminalID = UUID()
         let state = AppState()
         // A holder row carries empty tmux coordinates by construction.
-        state.terminals[worktreeID] = [Terminal(
+        state.terminals[worktreeID] = [TBDShared.Terminal(
             id: terminalID,
             worktreeID: worktreeID,
             tmuxWindowID: "",
@@ -372,10 +373,14 @@ struct HolderInjectionDeliveryTests {
         // developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.HolderInjectionDelivery")
         let defaults = suite.defaults
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+        let engine: GhosttyEngine
+        do {
+            engine = try EngineTestSupport.makeGhosttyEngine(
+                appearance: AppearanceSettings(defaults: defaults), frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        } catch {
+            suite.tearDown()
+            throw error
+        }
 
         let coordinator = TerminalPanelRepresentable.Coordinator()
         coordinator.appState = state
@@ -384,11 +389,10 @@ struct HolderInjectionDeliveryTests {
             attachment: HolderAttachment(
                 ptyFD: vended, generation: 7, snapshotPreamble: Data()))
 
-        let engine = SwiftTermEngine(view: view)
         await coordinator.startHolderClient(engine: engine)
 
         return HolderPanel(
-            state: state, coordinator: coordinator, engine: engine, view: view,
+            state: state, coordinator: coordinator, engine: engine,
             terminalID: terminalID,
             sessionEnd: sessionEnd, defaults: defaults, suite: suite)
     }

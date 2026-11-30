@@ -90,14 +90,14 @@ private struct StartWentUnreported: Error, CustomStringConvertible {
 /// the whole feature silently does nothing, and the rest of the suite stays
 /// green. This test is the one that goes red.
 ///
-/// **Why it builds the view itself instead of going through `makeNSView`.**
-/// `makeNSView` starts nothing itself: the spawn is deferred to
-/// `TBDTerminalView.onReady`, which fires from a real layout pass with
-/// non-zero bounds that a view in no window never gets. So the fixture builds
-/// the same `TBDTerminalView` `makeNSView` builds, with the same frame and the
-/// same appearance source, and calls the same `start` that `onReady` calls —
-/// with `argv` and `environment` passed verbatim, as the representable passes
-/// them.
+/// **Why it builds the engine itself instead of going through `makeNSView`.**
+/// `makeNSView` starts nothing itself: the spawn is deferred to the engine's
+/// `engineReady`, which fires from a real layout pass with non-zero bounds that
+/// a view in no window never gets. So the fixture builds the same libghostty
+/// engine `makeNSView` builds, through the factory, with the same frame and the
+/// same appearance source, and calls the same `start` that `engineReady` calls
+/// — with `argv` and `environment` passed verbatim, as the representable passes
+/// them. It runs only where libghostty can start.
 ///
 /// **The negative branch is deliberately untested.** `childfd < 0` needs a
 /// `forkpty` that fails, which cannot be induced from inside the process
@@ -132,18 +132,14 @@ struct LocalPTYTerminalStartReportTests {
     /// failed to kill it still leaves nothing behind.
     private static let childLifetime = "0.4"
 
-    /// The same view `makeNSView` builds, minus the two things that would reach
-    /// outside this test (see the suite comment). Isolated defaults:
+    /// The same engine `makeNSView` builds, minus the two things that would
+    /// reach outside this test (see the suite comment). Isolated defaults:
     /// `AppearanceSettings` must never read or write the developer's real
-    /// `TBDApp.plist` — same idiom as `TerminalLockedAccessTests`.
-    private func makeTerminalView() -> TBDTerminalView {
-        let suite = TestDefaultsSuite("TBDAppTests.LocalPTYStartReport")
-        let defaults = suite.defaults
-        defer { suite.tearDown() }
-        return TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 800, height: 600),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+    /// `TBDApp.plist`.
+    private func makeEngine(defaults: UserDefaults) throws -> GhosttyEngine {
+        try EngineTestSupport.makeGhosttyEngine(
+            appearance: AppearanceSettings(defaults: defaults),
+            frame: CGRect(x: 0, y: 0, width: 800, height: 600))
     }
 
     /// Runs one real `start` and tears its coordinator down again, returning
@@ -155,9 +151,8 @@ struct LocalPTYTerminalStartReportTests {
     /// rather than after it. `cleanup()` is the production disposal —
     /// `terminate()` plus `ChildReaper.reap` — and `TerminalTeardownReapTests`
     /// is what pins that it works; this suite only has to call it.
-    private func runStart(on view: TBDTerminalView) -> StartAttempt {
+    private func runStart(on engine: GhosttyEngine) -> StartAttempt {
         let coordinator = LocalPTYTerminalRepresentable.Coordinator()
-        let engine = SwiftTermEngine(view: view)
         coordinator.engine = engine
         let report = StartReport()
         coordinator.onStarted = { report.date = $0 }
@@ -175,7 +170,7 @@ struct LocalPTYTerminalStartReportTests {
         // only thing that knows the pid and the master fd.
         let shellPid = coordinator.localProcess?.shellPid ?? 0
         let childfd = coordinator.localProcess?.childfd ?? -1
-        let dims = view.terminalDimensions
+        let dims = engine.gridSize
         coordinator.cleanup()
 
         return StartAttempt(
@@ -196,14 +191,17 @@ struct LocalPTYTerminalStartReportTests {
         try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
     }
 
-    @Test("start reports the spawn instant once a real child exists")
+    @Test("start reports the spawn instant once a real child exists",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func startReportsTheSpawnInstant() throws {
-        let view = makeTerminalView()
+        let suite = TestDefaultsSuite("TBDAppTests.LocalPTYStartReport")
+        defer { suite.tearDown() }
+        let engine = try makeEngine(defaults: suite.defaults)
 
         var observedPIDs: [pid_t] = []
         var landed: StartAttempt?
         for attempt in 1...Self.forkptyAttempts {
-            let result = runStart(on: view)
+            let result = runStart(on: engine)
             observedPIDs.append(result.shellPid)
             if result.shellPid > 0 {
                 landed = result
@@ -229,8 +227,8 @@ struct LocalPTYTerminalStartReportTests {
         // reads to decide a child exists, and non-zero dimensions are what put
         // the TIOCSWINSZ leg beside it on the same evidence.
         #expect(attempt.childfd >= 0, "a forked child must carry a pty master fd")
-        #expect(attempt.cols > 0, "the view must report real columns, not placeholders")
-        #expect(attempt.rows > 0, "the view must report real rows, not placeholders")
+        #expect(attempt.cols > 0, "the engine must report real columns, not placeholders")
+        #expect(attempt.rows > 0, "the engine must report real rows, not placeholders")
 
         guard let reported = attempt.reported else {
             throw StartWentUnreported(shellPid: attempt.shellPid, childfd: attempt.childfd)

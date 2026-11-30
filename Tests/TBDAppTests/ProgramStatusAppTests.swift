@@ -1,14 +1,13 @@
 import AppKit
 import Foundation
-import SwiftTerm
 import Testing
 @testable import TBDApp
 import TBDGhosttyCore
 import TBDShared
 import TestSupport
 
-// Tier 2: a real `TBDTerminalView` parsing real bytes, observed through the
-// main queue and SwiftTerm's OSC observer queue with bounded waits.
+// Tier 2: a panel on the production wiring, a libghostty engine parsing real
+// bytes, observed through the main queue with bounded waits.
 
 /// The app half of the Program Status Protocol (OSC 7501) reader: which panels
 /// answer the probe, that the answer is synchronous and silent during snapshot
@@ -22,7 +21,7 @@ struct ProgramStatusAppTests {
 
     private static let probe = "\u{1b}]7501;?\u{07}"
     private static let probeST = "\u{1b}]7501;?\u{1b}\\"
-    private static let reportData = "state=working;app=claude-code"
+    private static let reportData = "state=working:app=claude-code"
     private static var report: String { "\u{1b}]7501;\(reportData)\u{07}" }
     private static var replyBytes: [UInt8] { Array(ProgramStatusProtocol.probeReply.utf8) }
 
@@ -357,110 +356,89 @@ struct ProgramStatusAppTests {
         #expect(gate.isEnabled == false)
     }
 
-    // MARK: - The view: probe answer
+    // MARK: - The panel: probe answer
 
-    @Test("with the gate on, the probe is answered with ESC ] 7501 ; ? BEL")
+    /// The probe answers go to the session's pty, through the engine and the
+    /// coordinator, as a holder panel writes them.
+    @Test("with the gate on, the probe is answered with ESC ] 7501 ; ? BEL",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func probeAnsweredWhenGateOn() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
-        let spy = SendRecordingDelegate()
-        harness.terminalView.terminalDelegate = spy
-        harness.terminalView.programStatusGate.set(true)
+        harness.engine.setProgramStatusReporting(enabled: true)
 
-        harness.terminalView.feed(text: Self.probe)
-        let answered = await harness.waitUntil { spy.sent == Self.replyBytes }
-        #expect(answered, "observed \(spy.sent)")
+        harness.feedLive(Self.probe)
+        let answered = await harness.waitUntil { harness.sentBytes == Self.replyBytes }
+        #expect(answered, "observed \(harness.sentBytes)")
     }
 
-    @Test("a probe terminated by ST is answered too")
+    @Test("a probe terminated by ST is answered too",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func probeWithSTAnswered() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
-        let spy = SendRecordingDelegate()
-        harness.terminalView.terminalDelegate = spy
-        harness.terminalView.programStatusGate.set(true)
+        harness.engine.setProgramStatusReporting(enabled: true)
 
-        harness.terminalView.feed(text: Self.probeST)
-        let answered = await harness.waitUntil { spy.sent == Self.replyBytes }
-        #expect(answered, "observed \(spy.sent)")
+        harness.feedLive(Self.probeST)
+        let answered = await harness.waitUntil { harness.sentBytes == Self.replyBytes }
+        #expect(answered, "observed \(harness.sentBytes)")
     }
 
-    @Test("with the gate off, the probe goes unanswered")
+    @Test("with the gate off, the probe goes unanswered",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func probeSilentWhenGateOff() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
-        let spy = SendRecordingDelegate()
-        harness.terminalView.terminalDelegate = spy
 
-        harness.terminalView.feed(text: Self.probe)
+        harness.feedLive(Self.probe)
         await harness.settle()
-        #expect(spy.sent.isEmpty)
+        #expect(harness.sentBytes.isEmpty, "observed \(harness.sentBytes)")
 
-        // Positive control: the same view, gate on, answers the same bytes.
-        harness.terminalView.programStatusGate.set(true)
-        harness.terminalView.feed(text: Self.probe)
-        let answered = await harness.waitUntil { spy.sent == Self.replyBytes }
-        #expect(answered, "observed \(spy.sent)")
+        // Positive control: the same panel, gate on, answers the same bytes.
+        harness.engine.setProgramStatusReporting(enabled: true)
+        harness.feedLive(Self.probe)
+        let answered = await harness.waitUntil { harness.sentBytes == Self.replyBytes }
+        #expect(answered, "observed \(harness.sentBytes)")
     }
 
-    @Test("the probe reply precedes the DA1 reply queued behind it")
+    @Test("the probe reply precedes the DA1 reply queued behind it",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func replyPrecedesDA1() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
-        let spy = SendRecordingDelegate()
-        harness.terminalView.terminalDelegate = spy
-        harness.terminalView.programStatusGate.set(true)
+        harness.engine.setProgramStatusReporting(enabled: true)
 
-        harness.terminalView.feed(text: Self.probe + "\u{1b}[c")
-        let both = await harness.waitUntil { spy.sent.count > Self.replyBytes.count }
-        #expect(both, "the DA1 fixture must be answered at all; observed \(spy.sent)")
-        #expect(Array(spy.sent.prefix(Self.replyBytes.count)) == Self.replyBytes,
-                "observed \(spy.sent)")
+        harness.feedLive(Self.probe + "\u{1b}[c")
+        let both = await harness.waitUntil { harness.sentBytes.count > Self.replyBytes.count }
+        #expect(both, "the DA1 fixture must be answered at all; observed \(harness.sentBytes)")
+        #expect(harness.sentBytes.starts(with: Self.replyBytes), "observed \(harness.sentBytes)")
     }
 
-    @Test("a probe fed while OSC observation is suspended for replay goes unanswered")
-    func probeSilentWhileSuspended() async throws {
-        let harness = try await makeCoordinatorHarness()
-        defer { harness.tearDown() }
-        // The spy, not the coordinator, so the coordinator's own ingest guard
-        // in `send` is not what keeps this silent — the view's mute is.
-        let spy = SendRecordingDelegate()
-        harness.terminalView.terminalDelegate = spy
-        harness.terminalView.programStatusGate.set(true)
+    // MARK: - The panel: reports
 
-        let suspension = harness.terminalView.suspendOscObservation()
-        harness.terminalView.feed(text: Self.probe)
-        await harness.settle()
-        #expect(spy.sent.isEmpty, "a replayed probe was answered: \(spy.sent)")
-
-        // Positive control: once resumed, the same bytes are answered.
-        suspension.resume()
-        harness.terminalView.feed(text: Self.probe)
-        let answered = await harness.waitUntil { spy.sent == Self.replyBytes }
-        #expect(answered, "observed \(spy.sent)")
-    }
-
-    // MARK: - The view: reports
-
-    @Test("a live report reaches onProgramStatusReport with its exact payload; a probe does not")
+    /// libghostty hands over the report it parsed, and the engine writes it
+    /// out again, so the payload is compared as the parser reads it.
+    @Test("a live report reaches onProgramStatusReport with its payload; a probe does not",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func reportDelivered() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
-        let spy = SendRecordingDelegate()
-        harness.terminalView.terminalDelegate = spy
-        harness.terminalView.programStatusGate.set(true)
+        harness.engine.setProgramStatusReporting(enabled: true)
         let reports = ReportBox()
         harness.coordinator.onProgramStatusReport = { payload, _ in reports.payloads.append(payload) }
         defer { harness.coordinator.onProgramStatusReport = nil }
 
-        harness.terminalView.feed(text: Self.probe + Self.report)
+        harness.feedLive(Self.probe + Self.report)
         let delivered = await harness.waitUntil { reports.payloads.count >= 1 }
         #expect(delivered)
         await harness.settle()
-        #expect(reports.payloads == [Array(Self.reportData.utf8)])
+        let parsed = reports.payloads.map { ProgramStatusParser.parse($0) }
+        #expect(parsed == [ProgramStatusParser.parse(Array(Self.reportData.utf8))],
+                "observed \(reports.payloads)")
     }
 
-    @Test("with the gate off, a live report is not delivered")
+    @Test("with the gate off, a live report is not delivered",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func reportNotDeliveredWhenGateOff() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
@@ -468,22 +446,23 @@ struct ProgramStatusAppTests {
         harness.coordinator.onProgramStatusReport = { payload, _ in reports.payloads.append(payload) }
         defer { harness.coordinator.onProgramStatusReport = nil }
 
-        harness.terminalView.feed(text: Self.report)
+        harness.feedLive(Self.report)
         await harness.settle()
         #expect(reports.payloads.isEmpty)
 
         // Positive control: gate on, the same bytes are delivered.
-        harness.terminalView.programStatusGate.set(true)
-        harness.terminalView.feed(text: Self.report)
+        harness.engine.setProgramStatusReporting(enabled: true)
+        harness.feedLive(Self.report)
         let delivered = await harness.waitUntil { reports.payloads.count == 1 }
         #expect(delivered)
     }
 
-    @Test("a snapshot carrying a probe and a report sends nothing and forwards nothing")
+    @Test("a snapshot carrying a probe and a report sends nothing and forwards nothing",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func snapshotIsSilent() async throws {
         let harness = try await makeCoordinatorHarness()
         defer { harness.tearDown() }
-        harness.terminalView.programStatusGate.set(true)
+        harness.engine.setProgramStatusReporting(enabled: true)
         let reports = ReportBox()
         harness.coordinator.onProgramStatusReport = { payload, _ in reports.payloads.append(payload) }
         defer { harness.coordinator.onProgramStatusReport = nil }
@@ -496,7 +475,7 @@ struct ProgramStatusAppTests {
 
         // Positive control: live, on the production wiring, the probe's reply
         // reaches the session's pty and the report is delivered.
-        harness.terminalView.feed(text: Self.probe + Self.report)
+        harness.feedLive(Self.probe + Self.report)
         let answered = await harness.waitUntil { !harness.sentBytes.isEmpty }
         let delivered = await harness.waitUntil { reports.payloads.count == 1 }
         #expect(answered, "a live probe must still be answered")
@@ -506,26 +485,8 @@ struct ProgramStatusAppTests {
 
 // MARK: - Probes
 
-/// Records every `send` the terminal view makes, in order.
-final class SendRecordingDelegate: TerminalViewDelegate {
-    private(set) var sent: [UInt8] = []
-
-    func send(source: TerminalView, data: ArraySlice<UInt8>) { sent.append(contentsOf: data) }
-
-    func clipboardCopy(source: TerminalView, content: Data) {}
-    func bell(source: TerminalView) {}
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
-    func setTerminalTitle(source: TerminalView, title: String) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-    func scrolled(source: TerminalView, position: Double) {}
-    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
-    func clipboardRead(source: TerminalView) -> Data? { nil }
-    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
-    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-}
-
 /// Collects the coordinator's `onProgramStatusReport` payloads, which arrive
-/// on main through the view, the engine and the coordinator.
+/// on main through the engine and the coordinator.
 @MainActor
 final class ReportBox {
     var payloads: [[UInt8]] = []

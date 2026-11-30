@@ -56,8 +56,8 @@ final class FontSet {
     private let faces: [FontStyle: CTFont]
     private let regular: CTFont
     /// CTFont construction goes through one XPC connection; keep every construction on one side
-    /// of this lock.
-    private static let coreTextLock = NSLock()
+    /// of this lock. `TerminalCellGeometry` builds its face under it too.
+    static let coreTextLock = NSLock()
 
     /// Per-scalar fallback cache: scalar+style → the font CoreText picked for it.
     private var fallbackCache: [FallbackKey: CTFont] = [:]

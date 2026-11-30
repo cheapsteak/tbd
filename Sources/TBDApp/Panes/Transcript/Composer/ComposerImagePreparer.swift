@@ -108,8 +108,7 @@ enum ComposerImagePreparer {
     /// That distinction is the whole reason this exists: letting `NSTextView`'s
     /// default pipeline see an image would make it insert an inline attachment
     /// into the storage, which reopens every rich-text hazard the plain-text
-    /// composer closes. It is the same shape the terminal view's paste override
-    /// already uses (`TBDTerminalView.paste(_:)`).
+    /// composer closes.
     @MainActor
     static func imageData(from pasteboard: NSPasteboard) -> Data? {
         for type in [NSPasteboard.PasteboardType.png, .tiff] {

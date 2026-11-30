@@ -6,7 +6,6 @@ import struct SwiftTerm.EscapeSequences
 import AppKit
 import Darwin
 import TBDShared
-import TBDTerminalSerialization
 import os
 
 private let logger = Logger(subsystem: "com.tbd.app", category: "TerminalPanel")
@@ -416,14 +415,22 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             .first(where: { $0.id == terminalID })
         // Wire up Cmd+Click file path detection: the worktree path is what a
         // clicked relative path resolves against.
-        let engine = TerminalEngineFactory.make(
+        let engine: any TerminalEngine
+        switch TerminalEngineFactory.make(
             font: appearance.font,
             appearance: appearance,
             configuration: TerminalEngineConfiguration(
                 terminalID: terminalID,
                 worktreePath: worktreePath,
                 remoteURL: remoteURL,
-                isCodexTerminal: panelRow?.isCodexTerminal == true))
+                isCodexTerminal: panelRow?.isCodexTerminal == true)) {
+        case .success(let made):
+            engine = made
+        case .failure(let unavailable):
+            // No engine, so nothing to attach: the coordinator keeps a nil
+            // engine, and its teardown has nothing to hand back.
+            return unavailable.placard()
+        }
 
         coordinator.onFilePathClicked = onFilePathClicked
         coordinator.onTerminalNotification = onTerminalNotification
@@ -793,9 +800,7 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         var isIngestingSnapshot: Bool { engine?.isIngestingSnapshot ?? false }
 
         /// Feeds a snapshot preamble into `engine` with every side effect its
-        /// bytes imply suppressed — `TerminalEngine.ingestSnapshot(_:)`, whose
-        /// doc carries why the mute is lowered a main-queue turn later rather
-        /// than on return.
+        /// bytes imply suppressed; see `TerminalEngine.ingestSnapshot(_:)`.
         ///
         /// **Precondition: feed the preamble BEFORE live output is wired to
         /// this engine.** The mute is a property of the window, not of the
@@ -923,8 +928,8 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                 // The two early exits ahead of `engine(_:send:)` that swallow
                 // bytes, checked BEFORE the tap is armed. A token the panel
                 // eats is not a slow transport, and must never be reported as
-                // one: the handback's collector would fold it into
-                // `RecordedModeReplies`, and a snapshot preamble drops it.
+                // one: a handback collecting replies would keep it, and a
+                // snapshot preamble drops it.
                 if engine.isCollectingHandbackReplies { return "handbackinflight" }
                 guard !engine.isIngestingSnapshot else { return "ingestingsnapshot" }
                 var token = TerminalLatencyTap.token(seq: seq)
@@ -1281,17 +1286,14 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             if !attachment.snapshotPreamble.isEmpty {
                 // A view that drew something before this attach — a parked
                 // snapshot, a previous attempt — gets the engine's chance to
-                // start the preamble from a clean screen. A no-op on SwiftTerm,
-                // whose writer's reset prelude does that job; see
-                // `SwiftTermEngine.prepareForPreamble()`.
+                // start the preamble from a clean screen; see
+                // `GhosttyEngine.prepareForPreamble()`.
                 engine.prepareForPreamble()
                 feedSnapshot(attachment.snapshotPreamble, into: engine)
             }
-            // `feedSnapshot` lowers its flag one main-queue turn later, not on
-            // return. Hop through the same queue so this resumes strictly after
-            // that restore block: a serial FIFO queue runs what was enqueued
-            // first, first. Without this the reader could feed live bytes into
-            // a still-muted window and their replies would be swallowed.
+            // The ingest flag is down once `feedSnapshot` returns. One turn of
+            // the main queue lets anything the preamble's feed queued there run
+            // before the reader's first live bytes.
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 DispatchQueue.main.async { continuation.resume() }
             }
@@ -1831,11 +1833,9 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// it — `HolderReader.snapshotPreamble` in the other direction, at the
         /// same scrollback depth the daemon sends out.
         ///
-        /// The engine does the work (`TerminalEngine.handbackPreamble`). On
-        /// SwiftTerm that is a `DECRQM` probe whose answers are read a
-        /// main-queue turn later, then a walk through `TerminalSnapshotWriter`
-        /// under the terminal's lock; `SwiftTermEngine.handbackPreamble` carries
-        /// why each phase has the shape it has.
+        /// The engine does the work (`TerminalEngine.handbackPreamble`):
+        /// libghostty's snapshot writer reads the screen and the modes
+        /// directly; see `GhosttyEngine.handbackPreamble`.
         @MainActor
         private func captureHandbackPreamble(from engine: any TerminalEngine) async -> Data {
             await engine.handbackPreamble(maxScrollbackLines: HolderHandback.handbackScrollbackLines)
@@ -1861,11 +1861,9 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             engine.writeLocalText("\r\n  \(message)\r\n")
         }
 
-        /// Intercept scroll wheel events before they reach TerminalView.
-        /// TerminalView.scrollWheel is not `open`, so we can't override it
-        /// in TBDTerminalView. Instead, a local event monitor intercepts
-        /// scroll events and forwards them to the session as mouse button
-        /// presses.
+        /// Intercept scroll wheel events with a local event monitor before
+        /// they reach the engine's view, and forward them to the session as
+        /// mouse button presses.
         ///
         /// The holder attach (`startHolderClient`) installs this once it is
         /// live. The view keeps `allowMouseReporting` off so click-drag
@@ -1895,11 +1893,8 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// edges) is likewise claimed and dropped, since there is no cell to
         /// report at.
         ///
-        /// The cell height comes from the engine's `cellSize` —
-        /// `TBDTerminalView.cellDimensions()` on SwiftTerm, the font-metric
-        /// mirror the grid math below already uses: SwiftTerm's handler
-        /// accumulates against its `cellDimension`, which is internal to
-        /// SwiftTerm.
+        /// The cell height comes from the engine's `cellSize`, the one the
+        /// grid math below already uses.
         ///
         /// The reports leave through the screen reader's `sendWheelReports`,
         /// which on SwiftTerm is `term.sendEvent`, SwiftTerm's own
@@ -2013,7 +2008,7 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                 engine.view.window?.makeFirstResponder(engine.view)
             }
 
-            // Clicks arrive through `TBDTerminalView`'s own mouse overrides, so
+            // Clicks arrive through the engine view's own mouse overrides, so
             // a view drawn over the terminal (a split divider's grab strip, an
             // overlay) takes its clicks by hit-testing. A detached keep-alive
             // terminal receives no events at all. With routing on, the engine
@@ -2086,11 +2081,10 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
 
         // MARK: - TerminalEngineDelegate
 
-        /// The handback's reply collector and the snapshot ingest guard have
-        /// already run, in the engine, by the time bytes reach here: replies to
-        /// the handback's own probe are kept for the handback, and anything
-        /// arriving while a preamble is in flight is dropped. See
-        /// `SwiftTermEngine.send(source:data:)`.
+        /// The snapshot ingest guard has already run, in the engine, by the
+        /// time bytes reach here: anything arriving while a preamble is in
+        /// flight is dropped. See `GhosttyEngine.sendUserInput(_:)` and
+        /// `deliverReply(_:)`.
         func engine(_ e: any TerminalEngine, send data: ArraySlice<UInt8>) {
             deliverOutgoing(data)
         }

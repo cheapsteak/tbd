@@ -64,9 +64,8 @@ final class TerminalLatencyTap: @unchecked Sendable {
 
     /// Monotonic seconds. `Duration` is behaviour, `Date` is data, and every
     /// number here is behaviour — so uptime, never a wall clock, and never a
-    /// `Date` difference. Read by `TerminalViewHolder.feed` and by
-    /// `TBDTerminalView.viewWillDraw()` so both ends of a wait come off one
-    /// source.
+    /// `Date` difference. Read by `TerminalViewHolder.feed` and by the
+    /// engine's draw-start hook so both ends of a wait come off one source.
     let now: @Sendable () -> Double
 
     private let emit: @Sendable (String) -> Void

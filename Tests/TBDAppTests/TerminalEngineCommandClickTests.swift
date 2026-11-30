@@ -1,18 +1,15 @@
 import AppKit
 import Foundation
-import SwiftTerm
 import Testing
 @testable import TBDApp
 @testable import TBDGhosttyTerminal
 import TestSupport
 
-/// What a ⌘-click on plain text opens, the same whichever engine draws the terminal: a path on one
-/// row, found by TBD's own matcher; a path soft-wrapped across rows, or a URL, found by SwiftTerm's
-/// link detection; and an OSC 8 link, which wins over both. What TBD's matcher finds opens at the
-/// press; what SwiftTerm's detection finds, and an OSC 8 link, at the release, so a ⌘-drag from
-/// one opens nothing. Each test runs on every engine this machine can build and expects the same
-/// delegate calls from each, so the SwiftTerm engine is the reference the libghostty one is held
-/// to.
+/// What a ⌘-click on plain text opens: a path on one row, found by TBD's own matcher; a path
+/// soft-wrapped across rows, or a URL, found by the engine's link detection; and an OSC 8 link,
+/// which wins over both. What TBD's matcher finds opens at the press; what the link detection
+/// finds, and an OSC 8 link, at the release, so a ⌘-drag from one opens nothing. Each test runs on
+/// every engine this machine can build, and each expects the delegate calls it writes out.
 ///
 /// The engine is built through the factory with click routing on, as a panel's is, in an
 /// offscreen window, and mouse events are handed straight to its view's overrides, the way AppKit
@@ -421,13 +418,12 @@ private final class CommandClickFixture {
         // TBDApp.plist.
         suite = TestDefaultsSuite("TBDAppTests.EngineCommandClick")
         appearance = AppearanceSettings(defaults: suite.defaults)
-        engine = TerminalEngineFactory.make(
+        engine = try TerminalEngineFactory.make(
             font: appearance.font, appearance: appearance,
-            configuration: TerminalEngineConfiguration(worktreePath: worktree.path))
+            configuration: TerminalEngineConfiguration(worktreePath: worktree.path)).get()
         engine.delegate = recorder
         engine.setClickRouting(enabled: routesClicks)
         window = EngineTestSupport.mount(engine.view, size: NSSize(width: width, height: 400))
-        #expect(engine is GhosttyEngine, "asked for \(kind), the factory built \(type(of: engine))")
     }
 
     func tearDown() {
@@ -446,16 +442,10 @@ private final class CommandClickFixture {
 
     /// The window point at the centre of the cell at `column`, `row`, by the view's own cell size.
     func point(column: Int, row: Int) throws -> NSPoint {
-        if let view = engine.view as? GhosttyTerminalView {
-            let cell = view.cellSize
-            return view.convert(
-                NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: (CGFloat(row) + 0.5) * cell.height), to: nil)
-        }
-        let view = try #require(engine.view as? TBDTerminalView, "the engine's view is a \(type(of: engine.view))")
-        let cell = view.cellDimensions()
+        let view = try #require(engine.view as? GhosttyTerminalView, "the engine's view is a \(type(of: engine.view))")
+        let cell = view.cellSize
         return view.convert(
-            NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: view.bounds.height - (CGFloat(row) + 0.5) * cell.height),
-            to: nil)
+            NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: (CGFloat(row) + 0.5) * cell.height), to: nil)
     }
 
     /// A press and its release at the cell at `column`, `row`, ⌘ held unless `flags` says
@@ -508,11 +498,8 @@ private final class CommandClickFixture {
 
     /// Whether the engine's view holds a selection.
     func hasSelection() throws -> Bool {
-        if let view = engine.view as? GhosttyTerminalView {
-            return view.terminal.copySelectionText() != nil
-        }
-        let view = try #require(engine.view as? TBDTerminalView, "the engine's view is a \(type(of: engine.view))")
-        return view.selectionActive
+        let view = try #require(engine.view as? GhosttyTerminalView, "the engine's view is a \(type(of: engine.view))")
+        return view.terminal.copySelectionText() != nil
     }
 
     private func mouseEvent(
