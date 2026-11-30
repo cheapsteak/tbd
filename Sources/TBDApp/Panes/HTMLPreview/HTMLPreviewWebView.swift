@@ -66,27 +66,27 @@ final class ActivationTrackingWebView: WKWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        userActivation.recordMouseDown()
+        userActivation.recordMouseDown(button: event.buttonNumber)
         super.mouseDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
-        userActivation.recordMouseUp()
+        userActivation.recordMouseUp(button: event.buttonNumber)
         super.mouseUp(with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
-        userActivation.recordMouseDown()
+        userActivation.recordMouseDown(button: event.buttonNumber)
         super.otherMouseDown(with: event)
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        userActivation.recordMouseUp()
+        userActivation.recordMouseUp(button: event.buttonNumber)
         super.otherMouseUp(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
-        userActivation.recordKeyDown()
+        userActivation.recordKeyDown(isRepeat: event.isARepeat)
         super.keyDown(with: event)
     }
 }

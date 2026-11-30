@@ -167,11 +167,13 @@ the pane stays the same as the set the pane can render.
 - **User activation tracker**
   - **What it does:** records the time of the last mouse down, mouse up or key
     down that AppKit delivers to the web view, and says whether one happened
-    within the last second. An exit uses the activation up. A mouse up renews
-    the activation unless an exit used up the one its own mouse down granted,
-    so a press gives one exit whether the page leaves on mouse down or on the
-    click; a press held longer than a second still works, because the release
-    renews it.
+    within the last second. An exit uses the activation up. Each mouse button
+    has its own press: a button's mouse up renews the activation unless an
+    exit used up the one its own mouse down granted, so a press gives one exit
+    whether the page leaves on mouse down or on the click, even when other
+    buttons are pressed and released in between; a press held longer than a
+    second still works, because the release renews it. A repeated key down
+    from a held key grants nothing, so a held key gives one exit.
   - **How:** a `WKWebView` subclass overrides `mouseDown`, `mouseUp`,
     `otherMouseDown`, `otherMouseUp` and `keyDown`, records the event, and
     calls `super`. AppKit delivers those events to the web view itself, and only
@@ -248,7 +250,9 @@ Unit tests use Swift Testing and run through `scripts/test.sh`.
   before any event, once the injected clock passes one second, and after an
   exit has used the activation up; a mouse up after a used-up press stays
   inactive, a plain press is active on release even when held past a second,
-  and a new press is active again.
+  and a new press is active again; a left down, middle down, middle up, left
+  up sequence gives one exit, a plain click of either button still gives one,
+  and a repeated key down grants nothing while a fresh one grants one.
 - **Failure reporting:** a late failure of an earlier revision's load is not
   reported once a new revision is on screen.
 - **`FilePreviewClassifier`:** `html`, `HTM` are `.renderedHTML` when the
