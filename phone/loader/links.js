@@ -1,7 +1,12 @@
-// Pairing-link intake, relay URLs and the phone's device name.
+// Pairing-link intake, worktree links, relay URLs and the phone's device name.
 //
 // Links are parsed by plan 1's `parsePairingLink`; this module only adds the clock grace,
 // decodes the three keys and maps each error code to a screen.
+//
+// A worktree link reaches the loader as a hand-off fragment, `#open=<worktree>[&terminal=<tab>]`,
+// which the link page builds, or is pasted as the link page's own address,
+// `https://…/?worktree=<worktree>[&terminal=<tab>]`. Each ID must pass `isLinkID`: a bad
+// worktree refuses the link, and a bad tab is dropped while the worktree is kept.
 
 import { PairingLinkError, base64urlDecode, parsePairingLink } from './channel/pairingLink.js';
 import { DEVICE_NAME_MAX, PAIRING_EXPIRY_GRACE_MS } from './constants.js';
@@ -17,7 +22,15 @@ import { MESSAGES } from './messages.js';
  * @property {Uint8Array} laptopKey 32 bytes.
  */
 
+/**
+ * A worktree to open, and the tab in it when the link names one.
+ * @typedef {{ worktree: string, terminal: string | null }} OpenTarget
+ */
+
 const ROOM_TEXT = /^[A-Za-z0-9_-]{43}$/;
+// A worktree or tab ID in a link: the link page, the loader and the app all check this rule.
+const LINK_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const OPEN_FRAGMENT = '#open=';
 const ROOM_BYTES = 32;
 // The only hosts that may use cleartext, as in plan 1's relay grammar.
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
@@ -37,6 +50,87 @@ export function takePairingFragment(href) {
     return { link: null, cleanURL: href };
   }
   return { link: href.startsWith('#p=', hashAt) ? href : null, cleanURL: href.slice(0, hashAt) };
+}
+
+/**
+ * Whether `value` is a worktree or tab ID a link may carry: 1 to 128 of A–Z, a–z, 0–9, `_`
+ * and `-`.
+ * @param {unknown} value
+ * @returns {value is string}
+ */
+export function isLinkID(value) {
+  return typeof value === 'string' && LINK_ID.test(value);
+}
+
+/**
+ * Splits a hand-off fragment off the page's address, so the worktree's ID leaves the address
+ * bar. The fragment goes whenever it starts with `#open=`, even when its IDs fail the rule.
+ * @param {string} href the page's `location.href`
+ * @returns {{ request: OpenTarget | null, cleanURL: string }} `request` is null unless the
+ *   fragment starts with `#open=` and its worktree passes `isLinkID`; `cleanURL` is `href`
+ *   without a `#open=` fragment, and `href` itself otherwise.
+ */
+export function takeOpenFragment(href) {
+  const hashAt = href.indexOf('#');
+  if (hashAt === -1 || !href.startsWith(OPEN_FRAGMENT, hashAt)) {
+    return { request: null, cleanURL: href };
+  }
+  return { request: openTargetOf(href.slice(hashAt + 1)), cleanURL: href.slice(0, hashAt) };
+}
+
+/**
+ * Reads a pasted worktree link: an `https:` URL whose query has `worktree`, as the link page's
+ * address does, or whose fragment is a hand-off fragment.
+ * @param {string} text
+ * @returns {OpenTarget | null} null for anything else, or for a worktree that fails `isLinkID`
+ */
+export function readWorktreeLink(text) {
+  let url;
+  try {
+    url = new URL(text.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  if (url.searchParams.has('worktree')) {
+    return checkedTarget(url.searchParams.get('worktree'), url.searchParams.get('terminal'));
+  }
+  return url.hash.startsWith(OPEN_FRAGMENT) ? openTargetOf(url.hash.slice(1)) : null;
+}
+
+/**
+ * The hand-off address of `target` on the phone site at `base`, as the link page builds it:
+ * `<base>#open=<worktree>[&terminal=<tab>]`, keeping `base`'s path and query.
+ * @param {string} base
+ * @param {OpenTarget} target
+ * @returns {string}
+ */
+export function handOffURL(base, { worktree, terminal }) {
+  const params = new URLSearchParams({ open: worktree });
+  if (terminal !== null) params.set('terminal', terminal);
+  return new URL(`#${params}`, base).href;
+}
+
+/**
+ * A hand-off fragment's target. The fragment, without its `#`, reads as URLSearchParams, and
+ * keys other than `open` and `terminal` are ignored.
+ * @param {string} fragment starts with `open=`
+ * @returns {OpenTarget | null}
+ */
+function openTargetOf(fragment) {
+  const params = new URLSearchParams(fragment);
+  return checkedTarget(params.get('open'), params.get('terminal'));
+}
+
+/**
+ * @param {string | null} worktree
+ * @param {string | null} terminal
+ * @returns {OpenTarget | null} null for a worktree that fails the rule; a tab that fails it is
+ *   dropped
+ */
+function checkedTarget(worktree, terminal) {
+  if (!isLinkID(worktree)) return null;
+  return { worktree, terminal: isLinkID(terminal) ? terminal : null };
 }
 
 /**

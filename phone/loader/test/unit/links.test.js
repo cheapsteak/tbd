@@ -6,8 +6,8 @@ import { createInitiator, phonePrologue } from '../../channel/noise.js';
 import { PairingLinkError, base64urlDecode, base64urlEncode, parsePairingLink } from '../../channel/pairingLink.js';
 import { LOADER_VERSION } from '../../constants.js';
 import {
-  deviceNameFromUserAgent, isRoomID, linkErrorMessage, normalizeDeviceName, readPairingLink,
-  relayPresenceURL, relaySocketURL, takePairingFragment,
+  deviceNameFromUserAgent, handOffURL, isLinkID, isRoomID, linkErrorMessage, normalizeDeviceName, readPairingLink,
+  readWorktreeLink, relayPresenceURL, relaySocketURL, takeOpenFragment, takePairingFragment,
 } from '../../links.js';
 import { createFakeRelay } from '../support/fake-relay.js';
 import { fakeSocketFactory } from '../support/fake-websocket.js';
@@ -103,6 +103,81 @@ test('the fragment is removed on load', () => {
   assert.deepEqual(takePairingFragment('https://acme.github.io/'), { link: null, cleanURL: 'https://acme.github.io/' });
   assert.deepEqual(takePairingFragment('https://acme.github.io/#'), { link: null, cleanURL: 'https://acme.github.io/' });
   assert.deepEqual(takePairingFragment(V1.url), { link: V1.url, cleanURL: file.loaderURL });
+});
+
+test('link IDs: 1 to 128 of A-Z, a-z, 0-9, _ and -', () => {
+  for (const id of ['W', 'AB-12', 'a_b-C9', '5F0C2A9E-1B3D-4C6E-8F7A-0D1E2F3A4B5C', 'x'.repeat(128)]) {
+    assert.equal(isLinkID(id), true, id);
+  }
+  for (const id of ['', 'x'.repeat(129), 'a b', 'a<b', 'a/b', 'a.b', 'a%20b', 'é', 'a\n', '\nA', undefined, null, 42, ['W']]) {
+    assert.equal(isLinkID(id), false, JSON.stringify(id));
+  }
+});
+
+test('a hand-off fragment leaves the address, and its worktree and tab are read', () => {
+  assert.deepEqual(takeOpenFragment('https://p.example/#open=AB-12'),
+    { request: { worktree: 'AB-12', terminal: null }, cleanURL: 'https://p.example/' });
+  assert.deepEqual(takeOpenFragment('https://p.example/#open=W&terminal=T'),
+    { request: { worktree: 'W', terminal: 'T' }, cleanURL: 'https://p.example/' });
+  // A path and a query stay: a loader may live under a path.
+  assert.deepEqual(takeOpenFragment('https://acme.example/tbd/?x=1#open=W'),
+    { request: { worktree: 'W', terminal: null }, cleanURL: 'https://acme.example/tbd/?x=1' });
+  // Keys other than open and terminal are ignored.
+  assert.deepEqual(takeOpenFragment('https://p.example/#open=W&other=1&terminal=T'),
+    { request: { worktree: 'W', terminal: 'T' }, cleanURL: 'https://p.example/' });
+});
+
+test('a bad tab is dropped and the worktree kept', () => {
+  for (const terminal of ['bad%20id', 'a%3Cb', '', 'x'.repeat(129)]) {
+    assert.deepEqual(takeOpenFragment(`https://p.example/#open=W&terminal=${terminal}`),
+      { request: { worktree: 'W', terminal: null }, cleanURL: 'https://p.example/' }, terminal);
+  }
+});
+
+test('a hand-off fragment with a bad worktree is refused, and still leaves the address', () => {
+  for (const fragment of ['#open=', '#open=a%3Cb', '#open=a+b', `#open=${'x'.repeat(129)}`, '#open=&terminal=T']) {
+    assert.deepEqual(takeOpenFragment(`https://p.example/${fragment}`), { request: null, cleanURL: 'https://p.example/' }, fragment);
+  }
+});
+
+test('any other fragment, or none, is no hand-off and stays', () => {
+  for (const href of [
+    'https://p.example/', 'https://p.example/#p=abc', 'https://p.example/#about', 'https://p.example/#open',
+    'https://p.example/#OPEN=W', 'https://p.example/#x=1&open=W', 'https://p.example/?open=W',
+  ]) {
+    assert.deepEqual(takeOpenFragment(href), { request: null, cleanURL: href }, href);
+  }
+});
+
+test('a pasted worktree link: the link page\'s address or a hand-off address', () => {
+  assert.deepEqual(readWorktreeLink('https://cheapsteak.github.io/tbd/open/?worktree=W&terminal=T'), { worktree: 'W', terminal: 'T' });
+  assert.deepEqual(readWorktreeLink('https://cheapsteak.github.io/tbd/open/?worktree=W'), { worktree: 'W', terminal: null });
+  assert.deepEqual(readWorktreeLink('  https://acme.example/open/?worktree=W&terminal=bad%20id\n'), { worktree: 'W', terminal: null });
+  assert.deepEqual(readWorktreeLink('https://tbd-phone.github.io/#open=W'), { worktree: 'W', terminal: null });
+  assert.deepEqual(readWorktreeLink('https://acme.example/x/#open=W&terminal=T'), { worktree: 'W', terminal: 'T' });
+  // Lowercase IDs, as a pasted link may carry, read as they are: the app matches either case.
+  assert.deepEqual(readWorktreeLink('https://acme.example/?worktree=abc-def'), { worktree: 'abc-def', terminal: null });
+});
+
+test('anything else is not a worktree link', () => {
+  for (const text of [
+    'http://x/?worktree=W', 'http://x/#open=W', 'not a url', 'https://x/?other=1', 'https://x/', 'https://x/#p=abc',
+    'https://x/?worktree=a%3Cb', 'https://x/?worktree=', 'https://x/#open=', 'tbd://open?worktree=W',
+    'javascript:alert(1)//?worktree=W', '',
+  ]) {
+    assert.equal(readWorktreeLink(text), null, text);
+  }
+});
+
+test('the hand-off address keeps the site\'s path, and reads back as the same target', () => {
+  assert.equal(handOffURL('https://tbd-phone.github.io/', { worktree: 'W', terminal: null }), 'https://tbd-phone.github.io/#open=W');
+  assert.equal(handOffURL('https://acme.example/loader/', { worktree: 'W', terminal: 'T' }), 'https://acme.example/loader/#open=W&terminal=T');
+  assert.equal(handOffURL('https://acme.example/loader/#open=OLD', { worktree: 'W', terminal: null }), 'https://acme.example/loader/#open=W');
+  for (const target of [{ worktree: 'AB-12', terminal: null }, { worktree: 'a_b', terminal: 'C-9' }]) {
+    const url = handOffURL('https://p.example/', target);
+    assert.deepEqual(takeOpenFragment(url).request, target);
+    assert.deepEqual(readWorktreeLink(url), target);
+  }
 });
 
 test('room IDs', () => {
