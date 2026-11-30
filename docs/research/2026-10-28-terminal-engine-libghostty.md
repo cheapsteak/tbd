@@ -4,7 +4,9 @@
 against TBD at `43a009132`, with a proof of concept run on 2026-11-07 against
 TBD at `5891dd294`. A/B runs of TBD's opt-in libghostty engine were taken on
 2026-11-08 against release builds of TBD at `ac44edb9d` and, for footprint,
-at `ee15bf8b2`. Sources are the
+at `ee15bf8b2`. The daemon's footprint after its libghostty soak was read on
+2026-11-30 from build `9a3e1b68d`, beside a CI probe of both daemon emulators
+at `9e207c2bb`. Sources are the
 library's announcement, its documentation and headers at the `vt-1.0.0` tag,
 Ghostty's release notes, its maintainer's public statements, the repositories
 and write-ups of projects that embed libghostty, TBD's own tree, the proof of
@@ -830,6 +832,106 @@ IOAccelerator did not change between the two samples.
   memory that either Metal renderer holds while visible. The CPU win under
   heavy output stands on its own ("A/B under heavy output").
 
+## The daemon's footprint after its soak
+
+Read on 2026-11-30 at 17:45 UTC from the installed daemon, build `9a3e1b68d`.
+The daemon keeps its own copy of each session's screen, and the flag
+`ghostty_daemon_emulator_enabled` makes it keep that copy with libghostty. The
+flag had been on since 2026-11-24, and every session had run on libghostty
+since this daemon started on 2026-11-26. The retirement design asks for this
+footprint here, for information. It is not a gate
+([design](../specs/2026-11-13-swiftterm-retirement-design.md), "Scrollback").
+
+**What was measured.**
+
+- **Footprint** – 1,218 MB, with a peak of 1,222 MB, with 12 live holder
+  sessions. The daemon had been up four days.
+- **By category** – `Malloc Small` 1,181 MB, `Malloc Large` 22 MB, and about
+  15 MB in every other category together.
+- **No baseline** – no footprint of the SwiftTerm emulator exists from this
+  machine. The recorders that sampled the daemon's footprint did not survive a
+  move to a new Mac. So this record cannot say how the footprint changed with
+  the emulator.
+- **The design's ceiling** – the scrollback caps allow about 20 MB per
+  session: 5,000 lines × 4,096 bytes. Twelve full sessions would come to about
+  240 MB. The measured footprint is about five times that.
+
+**A probe of both emulators.** A test suite fed each daemon emulator, built as
+the daemon builds it, and read the process's memory by category after each
+step. It ran in CI, alone in its process, on a 3-core macOS 26 runner, from the
+branch
+[`tbd/st-c-mem-probe`](https://github.com/cheapsteak/tbd/tree/tbd/st-c-mem-probe)
+at `9e207c2bb`. Its output was synthetic: styled log lines and frames shaped
+like Claude Code's, with a recorded Claude Code session mixed into the steady
+run every 100 frames. Figures are in MB, as changes from a reading taken before
+the emulator was built. The attach cycles count from a reading taken after the
+fill, and the screen readings from one taken after the attach cycles.
+
+- **libghostty's pages are not in `malloc`** – libghostty maps its grid pages
+  itself, under the VM tag `VM_MEMORY_APPLICATION_SPECIFIC_1` (tag 240). With
+  a full scrollback at rest, its own count of resident page memory matched that
+  tag to 0.01 MB: 140.62 MB for twelve sessions. While a scrollback filled, or
+  under steady output, the two differed by up to 2.4 MB. Each libghostty
+  emulator used about 0.03 MB of `malloc`.
+- **The line cap is reached first** – a full 5,000-line scrollback took about
+  6 MB at 120 columns and 12.11 MB at 200 columns, 11 to 13 bytes per cell.
+  The byte cap of about 20 MB is not reached at these widths. libghostty trims
+  whole pages of about 400 KB, so a full scrollback kept between 4,745 and
+  5,000 rows, never more. Memory stayed flat, within one page, from 10,000 to
+  100,000 lines fed.
+- **No growth under steady output** – 240 MB of output, with a title change and
+  a new OSC 8 link in every frame, DEC 2026 frames and 14,512 OSC 7501 reports,
+  moved the footprint by 0.00 MB per 100 MB fed. 500 cycles of attach snapshot,
+  handback and take-back raised the footprint by 3.8 MB once, then left it
+  flat. About 2,000 rounds
+  of the screen readings left the memory in use flat.
+- **Freed on release** – every libghostty terminal was freed with its emulator.
+  A `HolderReader` that was stopped and released freed its emulator and
+  terminal in 3 cycles out of 3, and the footprint went back to within 0.06 MB
+  of its start.
+
+Twelve emulators at 200×50, each fed 20,000 styled lines and 200 frames, in MB:
+
+| emulator | footprint | tag 240 | Malloc Small | Malloc Large | left after release |
+|---|---|---|---|---|---|
+| libghostty | 141.05 | 140.62 | 0.31 | <0.25 | 0.34 |
+| SwiftTerm | 139.11 | 0 | 94.06 | 27.38 | 71.64 |
+
+- **SwiftTerm is the same size, but in `malloc`** – after its twelve emulators
+  were freed, the footprint stayed 71.64 MB above its start. `malloc` had 13 MB
+  in use but kept 114 MB allocated, so it had not given the freed memory back.
+- **One large, short-lived cost** – a full-depth reading of one full session at
+  200 columns, a styled capture of the whole scrollback taken with a full-depth
+  screen reading, dirtied about 74 MB of `Malloc Small`. The capture is the likely
+  cost: it reads every row into an array of cells before it writes any text,
+  while the screen reading takes one row at a time. Less than 3 MB stayed in
+  use. The probe repeated the reading about every 15 seconds. The footprint stayed
+  about 75 MB up for 80 seconds, then fell back to its start within about
+  4.5 minutes. The daemon takes that capture as a session ends: for the Closed
+  Terminals entry when a tab is closed or its worktree archived, and for a dev
+  server's last output when its command exits. A tab open in the app is
+  captured by the app instead. `tbd terminal output` reads only the rows it
+  returns.
+
+**What this says about the 1,181 MB.**
+
+- **It is not the emulators' scrollback.** libghostty's pages are outside
+  `malloc`, so on the daemon they are inside the 15 MB of other categories.
+  Twelve sessions' own `malloc` comes to about 0.3 MB.
+- **It is elsewhere in the daemon,** in `malloc`'s small size class. The
+  reading was within 4 MB of the peak, so it was not taken after a larger spike
+  had been given back.
+- **Not established** – what holds it, and whether it is live data or freed
+  memory that `malloc` has not given back. A `vmmap` reading of the running
+  daemon would show how much of it `malloc` holds free. A `heap` reading would
+  show which types hold the rest; it shows which code allocated them only if
+  the daemon started with `MallocStackLogging`. Each pauses the process while
+  it runs, so neither was taken.
+- **A lever TBD does not use** – libghostty can compress a terminal's history
+  (`ghostty_terminal_compress`). In the probe it took a full session at 200
+  columns from 12.11 MB to 3.07 MB. With the memory outside the emulators,
+  there is no reason to use it yet.
+
 ## Ghostty on 2026-11-06
 
 **The library, per the 1.0 announcement and the `vt-1.0.0` tree.**
@@ -992,3 +1094,4 @@ These stay open:
 - The proof of concept – https://github.com/cheapsteak/tbd/tree/spike/libghostty-vt-poc/spikes/libghostty-vt
 - tkzmux, the source of the proof of concept's renderer – https://github.com/tkz0/tkzmux
 - `side-terminal-bench` – https://github.com/gazishahi/side-terminal-bench
+- The daemon emulator memory probe – https://github.com/cheapsteak/tbd/tree/tbd/st-c-mem-probe (`Tests/TBDDaemonTests/Holder/HolderEmulatorMemoryProbe.swift`), run in CI at https://github.com/cheapsteak/tbd/actions/runs/46479357243
