@@ -1253,7 +1253,7 @@ test('a hand-off fragment under a running app goes to it at once, after the rout
   assert.deepEqual(order, ['route', 'route', 'open'], 'the popstate\'s route, then the link');
   assert.equal(page.win.location.href, PAGE, 'the link left the address');
   assert.deepEqual(page.win.entries.map((e) => e.url), [PAGE, PAGE]);
-  assert.deepEqual(currentEntry(page.win), { v: 1, laptop: record.id, step: 0, app: null }, 'the entry keeps its state');
+  assert.deepEqual(currentEntry(page.win), { v: 1, laptop: record.id, step: 1, app: null }, 'the entry keeps its state');
   assert.equal(page.doc.getElementById('frame-host')?.children.length, 1, 'the frame stays');
 
   // A second link replaces the first: the next ID goes out.
@@ -1262,12 +1262,62 @@ test('a hand-off fragment under a running app goes to it at once, after the rout
   assert.deepEqual(opens[1], { t: 'open', id: 2, worktree: 'W3', terminal: 'T3' });
 });
 
+test('a hand-off fragment under an app showing a session keeps it there: the link\'s entry takes that screen, one step on', async (t) => {
+  const { page, record, port, routes, opens, order } = await readyWithFrame(t);
+  await waitFor(() => routes.length === 1, 'the first route');
+  port.postMessage({ t: 'history', op: 'push', state: 'acme-api', move: 0 });
+  await waitFor(() => page.win.entries.length === 2, 'the pushed entry');
+  page.win.follow(`${PAGE}#open=W2`);
+  await waitFor(() => opens.length === 1, 'the open');
+  // The route the link's popstate sends names the session that showed, not the list, so a link
+  // the laptop has no worktree for leaves the user where they were.
+  assert.deepEqual(routes, [{ t: 'route', state: null, move: 0 }, { t: 'route', state: 'acme-api', move: 1 }]);
+  assert.deepEqual(order, ['route', 'route', 'open']);
+  assert.deepEqual(page.win.entries.map((e) => e.url), [PAGE, PAGE, PAGE]);
+  assert.deepEqual(currentEntry(page.win), { v: 1, laptop: record.id, step: 2, app: 'acme-api' });
+});
+
+test('a link that arrives on the pair screen of a browser with no laptop shows the not-paired screen', async () => {
+  const page = bootPage();
+  // The start's read, and the one the link routes with.
+  page.idb.plan.push('answer', 'answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'scan' || page.screen() === 'paste', 'the pair screen');
+  page.win.follow(`${PAGE}#open=W1`);
+  await until(() => page.screen() === 'not-paired', 'the not-paired screen');
+  assert.equal(page.win.location.href, PAGE);
+});
+
+test('a link that arrives on the Laptops screen routes as a fresh start: with no laptop connected yet, it asks to pick', async () => {
+  const page = bootPage({ laptops: [await storedLaptop('acme-mbp'), await storedLaptop('acme-mini')] });
+  page.idb.plan.push('answer', 'answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'laptops', 'the Laptops screen');
+  assert.ok(!page.text().includes('Pick the laptop'));
+  page.win.follow(`${PAGE}#open=W1`);
+  await until(() => page.text().includes('Pick the laptop that has this worktree'), 'the line asking to pick');
+  assert.equal(page.screen(), 'laptops');
+});
+
+test('a link that arrives during a pairing waits: the name screen stays, and the page reads nothing', async () => {
+  const page = bootPage({ href: V1.url });
+  page.idb.succeed();
+  await until(() => page.screen() === 'name', 'the name screen');
+  const reads = page.idb.transactions();
+  page.win.follow(`${PAGE}#open=W1`);
+  await quiet();
+  assert.equal(page.screen(), 'name');
+  assert.equal(page.idb.transactions(), reads);
+});
+
 test('missing shows the sheet over the app; an answer to another ID shows none, and Close ends the link', async (t) => {
   const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
   await waitFor(() => opens.length === 1, 'the open');
   // The sheet reads the laptops afresh.
   page.idb.plan.push('answer');
   port.postMessage({ t: 'openResult', id: 2, result: 'missing' });
+  await quiet();
+  assert.equal(shown(page, 'missing'), undefined, 'an answer to another link shows nothing');
   port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
   await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
   const sheet = shown(page, 'missing');
@@ -1302,6 +1352,36 @@ test('Escape on the missing sheet ends the link, as Close does', async (t) => {
   await waitFor(() => shown(page, 'link') !== undefined, 'the link sheet');
   await quiet();
   assert.equal(shown(page, 'missing'), undefined);
+});
+
+test('the missing sheet closes the strip menu that is open, with its tap catcher', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  page.idb.plan.push('answer');
+  page.stripButton().dispatchEvent(new Event('click'));
+  await waitFor(() => page.menuShown(), 'the strip menu');
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+  assert.equal(page.menuShown(), false);
+  assert.equal(page.catcherShown(), false);
+  assert.equal(page.stripButton()?.getAttribute('aria-expanded'), 'false');
+});
+
+test('a missing answer while the link sheet asks about a URL waits for that sheet to close, then shows', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  port.postMessage({ t: 'openLink', url: 'https://acme.example/' });
+  await waitFor(() => shown(page, 'link') !== undefined, 'the link sheet');
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await quiet();
+  assert.notEqual(shown(page, 'link'), undefined, 'the link sheet stays');
+  assert.equal(shown(page, 'missing'), undefined);
+  page.idb.plan.push('answer');
+  button(shown(page, 'link'), 'Cancel').dispatchEvent(new Event('click'));
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+  assert.equal(shown(page, 'link'), undefined);
 });
 
 test('a history replace from the app keeps the link: a later missing still shows the sheet', async (t) => {
