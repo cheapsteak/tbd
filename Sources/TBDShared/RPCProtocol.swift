@@ -4405,7 +4405,7 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
     /// the type-checker reason `profileBalancingEnabled` gives.
     public var remoteTranscriptLiveSyncEnabled: Bool = Config.remoteTranscriptLiveSyncEnabledDefault
     /// Whether the daemon parses holder-backed sessions with libghostty
-    /// (`ghostty_daemon_emulator_enabled`). Default OFF while it soaks.
+    /// (`ghostty_daemon_emulator_enabled`). Default ON.
     /// Resolved through `Config.ghosttyDaemonEmulatorDefault`.
     ///
     /// Assigned after construction rather than passed to the initializer, for

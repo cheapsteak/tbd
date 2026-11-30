@@ -8,7 +8,7 @@ import TestSupport
 @testable import TBDShared
 
 /// Schema and resolution guards for `config.ghostty_daemon_emulator_enabled`,
-/// the default-off gate for the daemon's libghostty-vt emulator. The column
+/// the gate for the daemon's libghostty-vt emulator, which ships on. The column
 /// carries no SQL default, so NULL ("never chose") stays distinct from 0
 /// ("off").
 @Suite("GhosttyDaemonEmulatorFlag")
@@ -30,9 +30,9 @@ struct GhosttyDaemonEmulatorFlagTests {
             startTime: Date(), actuationLog: makeTestActuationLog())
     }
 
-    @Test func shippedDefaultIsOff() {
-        #expect(Config.ghosttyDaemonEmulatorDefault == false)
-        #expect(Config().ghosttyDaemonEmulatorEnabled == false)
+    @Test func shippedDefaultIsOn() {
+        #expect(Config.ghosttyDaemonEmulatorDefault == true)
+        #expect(Config().ghosttyDaemonEmulatorEnabled == true)
     }
 
     @Test func nullBeforeAnyGesture() async throws {
@@ -63,7 +63,7 @@ struct GhosttyDaemonEmulatorFlagTests {
         }
     }
 
-    @Test func explicitFalseSurvivesADefaultFlipWhileNullFollowsIt() async throws {
+    @Test func explicitFalseSurvivesTheShippedDefaultWhileNullFollowsIt() async throws {
         let db = try TBDDatabase(inMemory: true)
         let untouched = try #require(try await fetchConfigRecord(db))
         #expect(untouched.toModel(ghosttyDaemonEmulatorDefault: false).ghosttyDaemonEmulatorEnabled == false)
@@ -72,6 +72,9 @@ struct GhosttyDaemonEmulatorFlagTests {
         let off = try #require(try await fetchConfigRecord(db))
         #expect(off.ghostty_daemon_emulator_enabled == false)
         #expect(off.toModel(ghosttyDaemonEmulatorDefault: true).ghosttyDaemonEmulatorEnabled == false)
+        // Against the shipped default, through the real read path.
+        #expect(off.toModel().ghosttyDaemonEmulatorEnabled == false)
+        #expect(try await db.config.get().ghosttyDaemonEmulatorEnabled == false)
     }
 
     @Test func explicitTrueSticks() async throws {

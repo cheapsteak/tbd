@@ -155,7 +155,7 @@ struct TerminalSettingsView: View {
             } header: {
                 Text("Experimental")
             } footer: {
-                Text("Sizing terminals to the main area, GPU rendering and libghostty in the daemon are off by default. The libghostty engine is on by default; turn it off to go back to SwiftTerm. All four are under active development.")
+                Text("Sizing terminals to the main area and GPU rendering are off by default. The libghostty engine and libghostty in the daemon are on by default; turn either off to go back to SwiftTerm. All four are under active development.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
