@@ -250,9 +250,10 @@ test('presence answers keep the rows and the menu items they update', async ({ p
   await openLaptop(page, 'acme-mbp');
   releases = holds();
   const menu = await openStripMenu(page);
+  // Five items (two laptops, Pair a laptop, Open a link… and Manage laptops) and two status lines.
   const itemNodes = '[data-state="lapmenu"] .ldi, [data-state="lapmenu"] small';
-  expect(await tag(page, itemNodes)).toBe(6);
+  expect(await tag(page, itemNodes)).toBe(7);
   for (const release of releases) release();
   await expect(menu.getByRole('menuitemradio').locator('small')).toHaveText(['Online', 'Online']);
-  expect(await tagged(page, itemNodes)).toEqual({ tagged: 6, all: 6 });
+  expect(await tagged(page, itemNodes)).toEqual({ tagged: 7, all: 7 });
 });
