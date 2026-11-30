@@ -75,11 +75,20 @@ does not reload the page; the viewer watches only the file it shows.
   (`MarkdownWorktreeContainment`: symlinks resolved on both sides). "Its own
   folder" is the folder that really holds the file, with symlinks resolved:
   WebKit grants read access by real path, and a symlink in the worktree that
-  points outside must not grant the outside page the worktree.
-- **Reading other files' contents:** not allowed. WebKit's default stops a
-  `file:` page from fetching other `file:` URLs, and treats each file as its
-  own origin, so a script cannot read a framed file's text or a loaded image's
-  pixels.
+  points outside must not grant the outside page the worktree. Such a page is
+  loaded by its real path too, so its relative files resolve inside the folder
+  it was granted.
+- **Reading other files' contents:** a script cannot fetch a `file:` URL, read
+  a framed file's text or read a loaded image's pixels. WebKit's default stops
+  a `file:` page from fetching other `file:` URLs, and treats each file as its
+  own origin.
+- **Loading another file as a script:** possible, and a known exposure. A page
+  can name any file it may load in `<script src>`, and WebKit runs a local
+  file whatever its type. When the whole file happens to parse as JavaScript,
+  its top-level names become page globals the page can send out. A `.env`
+  file whose lines all read `NAME="value"` parses; one with a comment, or an
+  unquoted URL anywhere, does not, and nothing runs. Opening the same page in
+  Safari or Chrome from disk gives the same exposure.
 - **Into TBD:** nothing. The web view has no script message handlers and no
   URL scheme handlers.
 - **Storage:** a non-persistent data store. Cookies, local storage and caches
@@ -118,9 +127,16 @@ The input event comes from AppKit, which a script cannot reach.
 `window.open` and `target="_blank"` follow the same rules. The view never
 opens a second web view; it routes the requested URL through rules 1 to 5.
 
-A script that runs within a second of the user's click can still use that
-click to leave, for example by opening a web link. Browsers grant pop-ups on
-the same terms, and the result is no worse than the user clicking a link.
+Each click or key press allows one exit. The first navigation that rule 2, 3
+or 4 carries out uses the activation up, so a script on a timer cannot turn
+one click into many browser tabs, Finder windows or mail drafts. A script that
+runs within a second of the click can still use it once, for example to open a
+web link. Browsers use up an activation on a pop-up in the same way, and the
+result is no worse than the user clicking a link.
+
+The gate also refuses two real gestures that send no click or key press to the
+web view: WebKit's right-click "Open Link" and a VoiceOver press. Both fail
+closed; the user can click the link instead.
 
 ### Markdown links to HTML files
 
@@ -220,7 +236,8 @@ Unit tests use Swift Testing and run through `scripts/test.sh`.
 - **Configuration:** scripts on, non-persistent store, no automatic windows,
   all media needs a user action.
 - **User activation tracker:** active right after an input event, inactive
-  before any event and once the injected clock passes one second.
+  before any event, once the injected clock passes one second, and after an
+  exit has used the activation up.
 - **`FilePreviewClassifier`:** `html`, `HTM` are `.renderedHTML` when the
   rich view is asked for and `.text` when it is not; markdown is still
   `.renderedMarkdown`.
@@ -238,13 +255,15 @@ that has:
 - a link to another HTML file, a link to a markdown file, a web link and a
   link to a non-document file
 - a script that sets `location.href` to a web URL on a timer, with no click
+  and then again after one click
 - a script that tries to `fetch` a sibling file, and a frame pointing at a
   file outside the worktree
 
 Confirm that the page is styled and its script ran; each link does what the
-rules say; the timer navigation does nothing; the fetch fails and the outside
-frame does not load; the `</>` button switches to code and back; and an edit
-to the file reloads the page at the same scroll position.
+rules say; the timer navigation does nothing before the click and opens one
+tab after it; the fetch fails and the outside frame does not load; the `</>`
+button switches to code and back; and an edit to the file reloads the page at
+the same scroll position.
 
 ## Not in this change
 
@@ -252,3 +271,12 @@ to the file reloads the page at the same scroll position.
 - Reloading when a file the page loads, other than the page itself, changes.
 - Rendered HTML in a multi-file selection.
 - A per-page switch to turn scripts off.
+- Closing the script-load exposure under "Loading another file as a script".
+  Two ways would close it, each with a cost:
+  - A content rule list that refuses `file:` scripts not named `.js`, `.mjs`
+    or `.cjs`, and `file:` loads from dot-named files and folders. Whether
+    WebKit applies rule lists to `file:` loads has to be measured first, and
+    the list compiles asynchronously before the first load.
+  - Serving the page's local files through a read-only URL scheme handler that
+    sends `X-Content-Type-Options: nosniff`. That gives the page a bridge into
+    TBD that every script can reach, which this design avoids.
