@@ -47,17 +47,18 @@ import TestSupport
 /// share one `measureEveryKind()` per process (`sharedMeasurements()`).
 ///
 /// A yield turns no run loop of its own, though a test that runs in the
-/// meantime may turn one. A layout pass from there can move nothing this file
-/// reads but the table's column width: every height is cached under the width
-/// it was measured at, and `measureEveryKind()` asserts the width after
-/// realizing.
+/// meantime may turn one, and that turn can lay out this file's window. The
+/// only geometry the coordinator reads is the table's column width, and the
+/// table is out of the window before anything is measured (`pin(_:to:)`), so
+/// no layout pass reaches it. `measureEveryKind()` still asserts the width
+/// after realizing.
 ///
 /// ## Why the width is pinned by hand
 /// The scroll view's settled column width depends on the host's scroller style
 /// and on whether the document has outgrown the viewport yet. This file needs two
-/// EXACT widths, so it lays the scroll view out once at the target and then pins
-/// the table's own frame and column to it, asserting the coordinator's effective
-/// width before any number is recorded. The `scrollerStyle = .legacy` pin from the
+/// EXACT widths, so it takes the table out of the scroll view and sets the table's
+/// own frame and column to each, asserting the coordinator's effective width
+/// before any number is recorded. The `scrollerStyle = .legacy` pin from the
 /// sibling harness is kept.
 @Suite("Transcript row-height estimator accuracy")
 @MainActor
@@ -723,9 +724,10 @@ struct TranscriptEstimatorAccuracyTests {
         var percent: CGFloat { exact > 0 ? delta / exact * 100 : 0 }
     }
 
-    /// The one `measureEveryKind()` this process runs, started by whichever of
-    /// the two fixture tests asks first.
-    private static var everyKindMeasurement: Task<[Measurement], any Error>?
+    /// The `measureEveryKind()` run this process shares, started by whichever of
+    /// the two fixture tests asks first, with that test's name. A run that fails
+    /// is cleared, so the next test to ask measures again.
+    private static var everyKindMeasurement: (run: Task<[Measurement], any Error>, startedBy: String)?
 
     /// `measureEveryKind()`'s result, measured once per process and shared by
     /// `perKindErrorStaysWithinBudget` and `residualBiasKeepsCorrectionsGrowing`,
@@ -735,15 +737,47 @@ struct TranscriptEstimatorAccuracyTests {
     /// while it runs: a second test that asks before the first has finished
     /// awaits the same run instead of starting another. The task inherits the
     /// first caller's task-locals, so an expectation inside the measurement,
-    /// `#require` included, is recorded once, against that test. Any other error
-    /// it throws fails both.
+    /// `#require` included, is recorded once, against that test.
+    ///
+    /// When the run fails, the test that started it carries the run's issues,
+    /// and a test that only awaited it records `SharedMeasurementFailed`, naming
+    /// the test that started it. Without that the awaiting test would pass
+    /// having checked nothing, because Swift Testing records nothing for the
+    /// error a failed `#require` throws. A failed run is cleared, so a later
+    /// repetition measures again instead of reusing the failure; a run that
+    /// succeeded serves every later caller in the process. Every read and write
+    /// of `everyKindMeasurement` is on the main actor, with no suspension
+    /// between a check and the write it guards.
     private static func sharedMeasurements() async throws -> [Measurement] {
-        if let running = everyKindMeasurement {
-            return try await running.value
+        if let shared = everyKindMeasurement {
+            do {
+                return try await shared.run.value
+            } catch {
+                Issue.record(SharedMeasurementFailed(startedBy: shared.startedBy))
+                throw error
+            }
         }
-        let measurement = Task { @MainActor in try await Self.measureEveryKind() }
-        everyKindMeasurement = measurement
-        return try await measurement.value
+        let run = Task { @MainActor in try await Self.measureEveryKind() }
+        let startedBy = Test.current.map { $0.displayName ?? $0.name } ?? "another test"
+        everyKindMeasurement = (run: run, startedBy: startedBy)
+        do {
+            return try await run.value
+        } catch {
+            if everyKindMeasurement?.run == run { everyKindMeasurement = nil }
+            throw error
+        }
+    }
+
+    /// Recorded against a test that awaited the shared `measureEveryKind()` run
+    /// another test started, when that run failed. The run's own issues are
+    /// recorded against the test that started it.
+    private struct SharedMeasurementFailed: Error, CustomStringConvertible {
+        let startedBy: String
+
+        var description: String {
+            "the shared measureEveryKind() run failed, so this test checked nothing; its issues "
+                + "are recorded against \"\(startedBy)\", which started it"
+        }
     }
 
     /// Measures every fixture row at both column widths: the EXACT height a
@@ -775,11 +809,14 @@ struct TranscriptEstimatorAccuracyTests {
                         + "measured exactly (\(nodes.count) nodes)"))
 
             let scene = makeScene(appState: appState, nodes: nodes)
-            defer { withExtendedLifetime(scene.coordinator) {} }
-            let pinned = pin(scene, to: width)
-            #expect(pinned.pinnedWidth == width,
+            // The whole scene, not only the coordinator: once `pin` detaches the
+            // table, the scene is its only owner, and the coordinator holds it
+            // weakly.
+            defer { withExtendedLifetime(scene) {} }
+            let pinnedWidth = pin(scene, to: width)
+            #expect(pinnedWidth == width,
                     Comment(rawValue: "column width must be pinned to \(width) before recording "
-                        + "(settled=\(pinned.pinnedWidth))"))
+                        + "(settled=\(pinnedWidth))"))
 
             // Exact heights: the same `measuredHeight` a realized row gets.
             scene.coordinator.precomputeBottomWindow()
@@ -1435,29 +1472,30 @@ struct TranscriptEstimatorAccuracyTests {
     }
 
     /// Drives the table's column width — the ONLY geometry input the coordinator
-    /// reads (`columnWidth` is `tableView.bounds.width`) — to exactly `target`.
+    /// reads (`columnWidth` is `tableView.bounds.width`) — to exactly `target`,
+    /// and keeps it there, returning the width it set.
     ///
     /// A live pane reaches 663 because a legacy scroller claims 17pt out of a
     /// 680pt scroll view once the document outgrows the viewport, and 680 because
     /// an overlay scroller claims nothing. Rather than reproduce that race, the
-    /// scroll view is laid out at `target` and the result checked; if the host's
-    /// scroller took a bite anyway, the table is detached from the clip view so
-    /// its own frame is authoritative. Either way the returned width is asserted
-    /// by the caller before any number is recorded.
-    private static func pin(
-        _ scene: Scene,
-        to target: CGFloat
-    ) -> (naturalTableWidth: CGFloat, pinnedWidth: CGFloat, detached: Bool) {
-        scene.scrollView.frame = NSRect(x: 0, y: 0, width: target, height: viewportHeight)
-        scene.scrollView.layoutSubtreeIfNeeded()
-        scene.tableView.layoutSubtreeIfNeeded()
-        let natural = scene.tableView.bounds.width
-        guard natural != target else { return (natural, natural, false) }
-
+    /// table is detached from the clip view and its own frame and column are set
+    /// to `target`. It is detached every time: a table left in the scroll view
+    /// takes its width from the window's next layout pass, and the measuring
+    /// loops yield, so a run-loop turn from another test could lay the window out
+    /// mid-measurement and let the autohiding scroller claim its 17pt. Out of the
+    /// window, the table keeps the frame set here. Nothing measured here reads
+    /// the scroll view: every fixture row's exact height is cached before any row
+    /// realizes, so realizing one corrects nothing. The caller asserts the
+    /// returned width before any number is recorded.
+    ///
+    /// The frame is set before the column, so the column ends at `target`
+    /// whether or not the table resizes its column when its own frame changes,
+    /// and the two agree on the width.
+    private static func pin(_ scene: Scene, to target: CGFloat) -> CGFloat {
         scene.scrollView.documentView = nil
-        scene.column.width = target
         scene.tableView.setFrameSize(NSSize(width: target, height: max(scene.tableView.frame.height, 1)))
-        return (natural, scene.tableView.bounds.width, true)
+        scene.column.width = target
+        return scene.tableView.bounds.width
     }
 
     /// Realizes every row once, as a user who scrolled the whole transcript

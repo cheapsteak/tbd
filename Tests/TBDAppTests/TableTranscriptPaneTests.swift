@@ -260,15 +260,7 @@ struct TableTranscriptPaneTests {
 
     /// Realizes every row once — as a user who scrolled the whole transcript would —
     /// so each carries an EXACT measured height rather than the cheap arithmetic
-    /// estimate `heightOfRow` serves for unrealized rows.
-    private func realizeAllRows(_ scene: TableTranscriptScene, count: Int) {
-        for row in 0..<count {
-            _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: row)
-        }
-        scene.settle()
-    }
-
-    /// `realizeAllRows(_:count:)` for an async test: it hands the main actor
+    /// estimate `heightOfRow` serves for unrealized rows. It hands the main actor
     /// back after each row and settles with `settleYielding()`, so realizing a
     /// long fixture never holds the main actor for more than one row.
     private func realizeAllRowsYielding(_ scene: TableTranscriptScene, count: Int) async {
@@ -467,7 +459,7 @@ struct TableTranscriptPaneTests {
     /// (see `TranscriptLinkPaneRoutingTests`) cannot see that: it never reaches
     /// this cache.
     @Test("a worktree root arriving late relinks rows composed against the empty root")
-    func lateWorktreeRootRelinksComposedRows() throws {
+    func lateWorktreeRootRelinksComposedRows() async throws {
         let suite = TestDefaultsSuite("table-harness-linkroot")
         let defaults = suite.defaults
         defer { suite.tearDown() }
@@ -497,8 +489,8 @@ struct TableTranscriptPaneTests {
         defer { withExtendedLifetime(scene.coordinator) {} }
 
         let nodes = scene.coordinator.nodes
-        scene.prime(nodes: nodes, linkRoot: box.value)
-        realizeAllRows(scene, count: nodes.count)
+        await scene.primeYielding(nodes: nodes, linkRoot: box.value)
+        await realizeAllRowsYielding(scene, count: nodes.count)
 
         let node = try #require(nodes.first { if case .chatBubble = $0.kind { return true } else { return false } })
         guard case .chatBubble(let item) = node.kind else {
@@ -525,7 +517,7 @@ struct TableTranscriptPaneTests {
     /// back to the arithmetic estimate (whose realize-time correction is what
     /// shifted rows underneath it).
     @Test("a rebuild keeps exact heights for rows whose content did not change")
-    func rebuildKeepsContentAddressedHeights() throws {
+    func rebuildKeepsContentAddressedHeights() async throws {
         let suite = TestDefaultsSuite("table-harness-cachekeep")
         let defaults = suite.defaults
         defer { suite.tearDown() }
@@ -540,11 +532,11 @@ struct TableTranscriptPaneTests {
 
         let scene = TableTranscriptScene(items: items, appState: appState, nodes: collapsed)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: collapsed)
+        await scene.primeYielding(nodes: collapsed)
 
         // Realize every row once — as a user scrolling the whole transcript would —
         // which measures each exactly and caches it.
-        realizeAllRows(scene, count: collapsed.count)
+        await realizeAllRowsYielding(scene, count: collapsed.count)
         let uncachedBefore = collapsed
             .filter { scene.coordinator.cachedExactHeight(for: $0) == nil }
             .map(\.id)
@@ -576,7 +568,7 @@ struct TableTranscriptPaneTests {
     /// summary node's `contentVersion` every time and removes/reinstates its member
     /// rows; the prune keeps the total pinned to the live row count.
     @Test("cache growth stays bounded across repeated expand/collapse cycles")
-    func cacheGrowthIsBounded() throws {
+    func cacheGrowthIsBounded() async throws {
         let suite = TestDefaultsSuite("table-harness-cachebound")
         let defaults = suite.defaults
         defer { suite.tearDown() }
@@ -588,7 +580,7 @@ struct TableTranscriptPaneTests {
 
         let scene = TableTranscriptScene(items: items, appState: appState, nodes: collapsed)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        scene.prime(nodes: collapsed)
+        await scene.primeYielding(nodes: collapsed)
 
         // Four caches, at most one entry per live row each.
         let ceiling = 4 * expanded.count
@@ -599,9 +591,11 @@ struct TableTranscriptPaneTests {
             token += 1
             scene.coordinator.update(
                 nodes: nodes, atBottom: .constant(true), activityToggleToken: token, linkRoot: "")
-            // Realize every row so the caches are filled to their maximum each cycle.
+            // Realize every row so the caches are filled to their maximum each
+            // cycle, handing the main actor back after each row.
             for row in 0..<nodes.count {
                 _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: row)
+                await Task.yield()
             }
             peak = max(peak, scene.coordinator.totalCachedEntryCount)
         }
@@ -1578,9 +1572,10 @@ struct TableTranscriptScene {
     /// with `DispatchQueue.main.async` runs between turns, as it does between a
     /// live app's run-loop turns, and the turns that follow lay out what it
     /// did. Use it only where no assertion depends on such a block still being
-    /// queued. The async tests in `TableTranscriptPaneTests` read the frame an
-    /// update leaves before they settle, so they use this one; a suite whose
-    /// subject is when a deferred block runs keeps `settle()`.
+    /// queued. The async tests in `TableTranscriptPaneTests` read either the
+    /// frame an update leaves before they settle or cache and composition state
+    /// that no deferred block's timing changes, so they use this one; a suite
+    /// whose subject is when a deferred block runs keeps `settle()`.
     func settleYielding() async {
         var previous = geometry
         var unchangedTurns = 0

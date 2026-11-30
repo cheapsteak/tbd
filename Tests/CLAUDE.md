@@ -613,8 +613,9 @@ samples of a pass-2b stall of 40–100 s on the 3-core runner show this:
   and `precomputeBottomWindow` was another 18%.
 - **`TranscriptEstimatorAccuracyTests` held it later.** Inside
   `measureEveryKind()`, `estimate` took 41%, realizing every row 27% and
-  `AppState` init 16%, and two tests each ran it. While the generated corpus
-  ran, `MessageBlockMeasurer.blockHeights` was the whole of the main thread.
+  `AppState` init 16%. The sampled build ran it twice, once for each of the
+  two tests that read its result. While the generated corpus ran,
+  `MessageBlockMeasurer.blockHeights` was the whole of the main thread.
 - **Timing-sensitive tests missed their deadlines behind it**:
   `MacNotificationManagerClickTests`' held-click tests at about 75 s, and a 45 s
   `FireRecorder` wait in `SessionHistoryTailFirstOpenTests`. Both turned `main`
@@ -634,7 +635,9 @@ suspend to drain, never pump" below. Two suites are the precedent:
 - **`TranscriptEstimatorAccuracyTests`, for measuring loops.** Each loop yields
   after every row or message, and its two fixture tests share one
   `measureEveryKind()` per process, held as a task so the second awaits the
-  first's run.
+  first's run. A failed `#require` inside the run is recorded against the test
+  that started it alone, so a test that awaited a failed run records an issue
+  naming that test, and the failed run is cleared rather than shared.
 - **`TableTranscriptPaneTests`, for run-loop driving.** Its async tests settle
   with `TableTranscriptScene.settleYielding()`, which yields before every turn,
   and prime, park and realize through `primeYielding(nodes:)`,
@@ -646,6 +649,11 @@ depends on such a block still being queued. That is why `settle()` stays
 synchronous: synchronous tests call it, and so do
 `TranscriptRealizeAboveViewportTests` and `PromptRailJumpTests`, whose subject
 is when a held anchor's deferred re-pin runs.
+
+A yield also lets another test turn the run loop, and that turn can lay out
+this test's offscreen window, so geometry set by hand and never settled can
+move at a yield. `TranscriptEstimatorAccuracyTests` takes its table out of the
+window before it measures for that reason.
 
 **So a new fixture keeps both threads free.** Do no long synchronous CPU work
 on the cooperative pool. Do no work on the main actor that does not need the
