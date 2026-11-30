@@ -1978,7 +1978,7 @@ struct ModelProfileSpawnTests {
     private func makeLoginFixture(
         identityPollTimeout: Duration = .milliseconds(250),
         touches: HolderTouchRecorder? = nil
-    ) -> LoginFixture {
+    ) async -> LoginFixture {
         let db = try! TBDDatabase(inMemory: true)
         let configDirManager = isolatedConfigDirManager()
         let subscriptions = StateSubscriptionManager()
@@ -1996,7 +1996,7 @@ struct ModelProfileSpawnTests {
         let processSignaller: any ProcessSignaller
         let processTableReader: @Sendable () -> ProcessTableSnapshot?
         if let touches {
-            registry = touches.registryDouble(launch: holder)
+            registry = await touches.registryDouble(launch: holder)
             processSignaller = touches.signaller
             processTableReader = touches.processTableReader
         } else {
@@ -2054,7 +2054,7 @@ struct ModelProfileSpawnTests {
     /// profileID persisted on the DB row.
     @Test("login session: label=login, profileID persisted, config dir inline-exported")
     func loginSessionSpawn() async throws {
-        let fixture = makeLoginFixture()
+        let fixture = await makeLoginFixture()
         let (router, db, holder) = (fixture.router, fixture.db, fixture.holder)
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
@@ -2088,7 +2088,7 @@ struct ModelProfileSpawnTests {
     /// profile must be logged in, so this one is.
     @Test("login session flag off: label stays Claude Code")
     func loginSessionFlagOff() async throws {
-        let fixture = makeLoginFixture()
+        let fixture = await makeLoginFixture()
         let (router, db) = (fixture.router, fixture.db)
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
@@ -2112,7 +2112,7 @@ struct ModelProfileSpawnTests {
     /// one on a prompt. See docs/specs/2026-10-14-session-title-sync-design.md.
     @Test("login session: bare --name, never recorded, counted or titled on a prompt")
     func loginSessionIsNeverTitled() async throws {
-        let fixture = makeLoginFixture()
+        let fixture = await makeLoginFixture()
         let (router, db, holder) = (fixture.router, fixture.db, fixture.holder)
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
@@ -2160,7 +2160,7 @@ struct ModelProfileSpawnTests {
 
     @Test("login session: missing/unknown profile fails loud, nothing spawned")
     func loginSessionUnknownProfile() async throws {
-        let fixture = makeLoginFixture()
+        let fixture = await makeLoginFixture()
         let (router, db, holder) = (fixture.router, fixture.db, fixture.holder)
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
@@ -2182,7 +2182,7 @@ struct ModelProfileSpawnTests {
 
     @Test("login session: requires overrideProfileID")
     func loginSessionRequiresProfile() async throws {
-        let fixture = makeLoginFixture()
+        let fixture = await makeLoginFixture()
         let (router, db) = (fixture.router, fixture.db)
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
@@ -2202,13 +2202,13 @@ struct ModelProfileSpawnTests {
     /// The fixture wires every seam `HolderTouchRecorder` covers into
     /// `touches`: the router's screen resolver and injection courier, its
     /// process probes and process-table reader, the lifecycle's signaller, and
-    /// the registry's own signaller and reader builds. The last assertion
+    /// the registry's own signaller and adoptions. The last assertion
     /// shows each of them was wired, so the empty record speaks for all of
     /// them.
     @Test("login session: the screen is never read and nothing is typed into it")
     func loginSessionTypesNothing() async throws {
         let touches = HolderTouchRecorder()
-        let fixture = makeLoginFixture(touches: touches)
+        let fixture = await makeLoginFixture(touches: touches)
         defer { Task { await cleanup(fixture.db) } }
         let (_, wt) = try await seedRepoAndWorktree(fixture.db)
         let profile = try await seedOAuthProfile(fixture.db, name: "Manual")
@@ -2256,7 +2256,7 @@ struct ModelProfileSpawnTests {
     /// `.modelProfilesChanged` so the Settings badge flips to "Logged in as …".
     @Test("login session: the badge refresh fires when the profile's credential appears")
     func loginSessionIdentityWatcherBroadcasts() async throws {
-        let fixture = makeLoginFixture(identityPollTimeout: TestDeadlines.saturatedPass)
+        let fixture = await makeLoginFixture(identityPollTimeout: TestDeadlines.saturatedPass)
         defer { Task { await cleanup(fixture.db) } }
         let (_, wt) = try await seedRepoAndWorktree(fixture.db)
         let profile = try await seedOAuthProfile(fixture.db, name: "Badge")

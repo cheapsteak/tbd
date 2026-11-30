@@ -13,13 +13,10 @@ import TestSupport
 ///
 /// The quiesce reads what the pty holds and stops there, and a child writing
 /// a frame larger than the pty buffer is routinely mid-sequence at that point,
-/// with the rest a moment behind. The snapshot that follows feeds the
-/// emulator bytes of its own — a `DECRQM` query per mode, and on an alt screen
-/// a toggle to the primary — and the first `ESC` among them ends the child's
-/// sequence early. The rest of it then prints as text twice over: in the
-/// daemon's emulator when the drain resumes, and in the viewer, which starts
-/// reading the pty with its parser in the ground state. So the quiesce waits
-/// for the rest before the snapshot is taken.
+/// with the rest a moment behind. If the attach cut that sequence short, its
+/// rest would print as text twice over: in the daemon's emulator when the
+/// drain resumes, and in the viewer, which starts reading the pty with its
+/// parser in the ground state.
 ///
 /// Driven through a `HolderReader` over a socketpair, never started, as
 /// `HolderScreenContractTests` does: `suspendDraining` on an idle reader runs
@@ -30,15 +27,12 @@ import TestSupport
 /// the attach looked. A reader that does not wait has taken its snapshot
 /// before reading again, so the rest reaches whoever reads the pty next.
 ///
-/// The two emulators meet this differently, and the screen tests run against
-/// both. The SwiftTerm emulator's snapshot feeds its own terminal, so the
-/// quiesce waits for the sequence to end first. The libghostty emulator's
-/// snapshot only reads its terminal and ends with the open sequence's bytes,
-/// so its quiesce does not wait: the viewer's parser is left where the
-/// daemon's was, and the rest, read from the pty, finishes the sequence there.
-/// The one sequence it waits for is one longer than libghostty keeps the bytes
-/// of, which the snapshot could end only by dropping the rest. The other
-/// bounded-wait tests are the SwiftTerm emulator's.
+/// The libghostty emulator's snapshot only reads its terminal and ends with
+/// the open sequence's bytes, so the quiesce does not wait: the viewer's
+/// parser is left where the daemon's was, and the rest, read from the pty,
+/// finishes the sequence there. The one sequence it waits for is one longer
+/// than libghostty keeps the bytes of, which the snapshot could end only by
+/// dropping the rest, so the bounded-wait tests leave such a sequence open.
 @Suite(.fastPassBounded) struct HolderAttachSequenceBoundaryTests {
 
     /// One kind of sequence a child can be part-way through, split where an
@@ -150,8 +144,8 @@ import TestSupport
         #expect(
             !screen.contains(sequence.leak),
             """
-            the snapshot's queries cut \(sequence.name) short, so the daemon's screen printed \
-            its rest as text: \(screen.debugDescription)
+            the attach cut \(sequence.name) short, so the daemon's screen printed its rest as \
+            text: \(screen.debugDescription)
             """)
     }
 
@@ -184,9 +178,8 @@ import TestSupport
     }
 
     /// A sequence longer than libghostty keeps the bytes of cannot be carried,
-    /// so the libghostty attach waits for it, as the SwiftTerm attach waits
-    /// for any. When the rest arrives the snapshot is taken at ground, and the
-    /// writer has no need for the opener that would drop it.
+    /// so the attach waits for it. When the rest arrives the snapshot is taken
+    /// at ground, and the writer has no need for the opener that would drop it.
     @Test("a libghostty attach waits for a sequence too long to carry")
     func libghosttyWaitsForASequenceTooLongToCarry() async throws {
         let budget: Duration = .milliseconds(20)
@@ -242,11 +235,18 @@ import TestSupport
             "the snapshot does not end with the short title, for the viewer to finish")
     }
 
-    /// The wait for a sequence too long to carry is bounded like any other.
-    /// When it runs out, the snapshot ends with the opener that takes in the
-    /// rest, and the viewer still gets the screen.
+    // MARK: - The wait is bounded
+
+    /// A child can leave a sequence open for good. The attach waits a bounded
+    /// time for it and then hands the pty over anyway, because an attach that
+    /// never returned would be worse than a sequence the viewer drops. When the
+    /// wait runs out, the snapshot ends with the opener that takes in the rest,
+    /// and the viewer still gets the screen.
     @Test("a libghostty attach still hands the pty over when a sequence too long to carry never ends")
     func libghosttysWaitIsBounded() async throws {
+        // Four polls' worth of budget, which tells a wait that ran out from
+        // one that never started; each `ImmediateClock` sleep costs a
+        // `megaYield`, so no more than that.
         let budget: Duration = .milliseconds(20)
         let harness = try Harness(reads: [], waitingAtMost: budget, emulator: .ghostty)
         defer { harness.tearDown() }
@@ -271,40 +271,6 @@ import TestSupport
         #expect(!painted.contains("tttt"), "the viewer printed the open title: \(painted.debugDescription)")
     }
 
-    /// A line, then a window title longer than the 64 KiB libghostty keeps of
-    /// an open sequence, left open.
-    private static let overlongTitle = Data(
-        Array("BEFORE\r\n\(esc)]2;".utf8) + [UInt8](repeating: UInt8(ascii: "t"), count: 70_000))
-
-    // MARK: - The wait is bounded (SwiftTerm)
-
-    /// A child can leave a sequence open for good. The attach waits a bounded
-    /// time for it and then hands the pty over anyway, because an attach that
-    /// never returned would be worse than a remainder printed as text.
-    @Test("an attach still hands the pty over when the child never finishes the sequence")
-    func theWaitIsBounded() async throws {
-        // Four polls' worth of budget, which tells a wait that ran out from
-        // one that never started; each `ImmediateClock` sleep costs a
-        // `megaYield`, so no more than that.
-        let budget: Duration = .milliseconds(20)
-        let harness = try Harness(reads: [], waitingAtMost: budget)
-        defer { harness.tearDown() }
-        await harness.reader.feedChildOutputForTesting(Data("BEFORE\r\n\(Self.esc)]0;never-ends".utf8))
-
-        let vended = try await harness.reader.suspendDraining()
-        defer { close(vended) }
-        let waited = harness.elapsed
-        let abandoned = await harness.reader.abandonedSequenceBoundaryWaits
-        let preamble = await harness.reader.snapshotPreamble()
-
-        #expect(waited == budget, "the attach waited \(waited) for a sequence that never ends")
-        #expect(abandoned == 1, "the attach gave up waiting without logging that it had")
-        let viewer = ViewerTerminal(columns: 40, rows: 8)
-        viewer.feed(preamble)
-        let painted = viewer.screenText()
-        #expect(painted.contains("BEFORE"), "the viewer painted: \(painted.debugDescription)")
-    }
-
     /// A child that exits part-way through a sequence will never finish it,
     /// so the attach stops waiting the moment the pty says so, and says
     /// nothing about a remainder that cannot come.
@@ -313,7 +279,7 @@ import TestSupport
         let budget: Duration = .milliseconds(20)
         let harness = try Harness(reads: [.fail(EIO)], waitingAtMost: budget)
         defer { harness.tearDown() }
-        await harness.reader.feedChildOutputForTesting(Data("BEFORE\r\n\(Self.esc)]0;cut-off".utf8))
+        await harness.reader.feedChildOutputForTesting(Self.overlongTitle)
 
         close(try await harness.reader.suspendDraining())
         let waited = harness.elapsed
@@ -330,7 +296,7 @@ import TestSupport
         // child gone.
         let harness = try Harness(reads: [.deliver([]), .fail(EIO)], waitingAtMost: budget)
         defer { harness.tearDown() }
-        await harness.reader.feedChildOutputForTesting(Data("BEFORE\r\n\(Self.esc)]0;cut-off".utf8))
+        await harness.reader.feedChildOutputForTesting(Self.overlongTitle)
 
         close(try await harness.reader.suspendDraining())
         let waited = harness.elapsed
@@ -349,7 +315,7 @@ import TestSupport
     func aCancelledAttachDoesNotWait() async throws {
         let harness = try Harness(reads: [], waitingAtMost: .milliseconds(20))
         defer { harness.tearDown() }
-        await harness.reader.feedChildOutputForTesting(Data("BEFORE\r\n\(Self.esc)]0;never-ends".utf8))
+        await harness.reader.feedChildOutputForTesting(Self.overlongTitle)
 
         let reader = harness.reader
         let handOver = Task {
@@ -382,7 +348,7 @@ import TestSupport
             waitingAtMost: .milliseconds(20),
             on: SteppingClock(step: .milliseconds(1)))
         defer { harness.tearDown() }
-        await harness.reader.feedChildOutputForTesting(Data("BEFORE\r\n\(Self.esc)]0;never-ends".utf8))
+        await harness.reader.feedChildOutputForTesting(Self.overlongTitle)
 
         close(try await harness.reader.suspendDraining())
         let reads = harness.script.reads
@@ -393,6 +359,11 @@ import TestSupport
     }
 
     // MARK: - Support
+
+    /// A line, then a window title longer than the 64 KiB libghostty keeps of
+    /// an open sequence, left open.
+    private static let overlongTitle = Data(
+        Array("BEFORE\r\n\(esc)]2;".utf8) + [UInt8](repeating: UInt8(ascii: "t"), count: 70_000))
 
     /// Everything a vended descriptor will give right now. The descriptor is
     /// non-blocking (the flag lives on the open file description the reader
@@ -511,14 +482,14 @@ import TestSupport
         var elapsed: Duration { measure() }
 
         /// The child finishes its sequence just after the quiesce looks.
-        init(deliveringOnFirstRead rest: [UInt8], emulator: HolderEmulatorKind = .swiftTerm) throws {
+        init(deliveringOnFirstRead rest: [UInt8], emulator: HolderEmulatorKind = .ghostty) throws {
             try self.init(reads: [.deliver(rest)], emulator: emulator)
         }
 
         init(
             reads: [ReadScript.Step],
             waitingAtMost budget: Duration = HolderReader.defaultSequenceBoundaryBudget,
-            emulator: HolderEmulatorKind = .swiftTerm
+            emulator: HolderEmulatorKind = .ghostty
         ) throws {
             try self.init(
                 reads: reads, waitingAtMost: budget, on: ImmediateClock<Duration>(), emulator: emulator)
@@ -526,7 +497,7 @@ import TestSupport
 
         init<C: Clock>(
             reads: [ReadScript.Step], waitingAtMost budget: Duration, on clock: C,
-            emulator: HolderEmulatorKind = .swiftTerm
+            emulator: HolderEmulatorKind = .ghostty
         ) throws where C.Duration == Duration {
             var pair: [Int32] = [-1, -1]
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
@@ -537,7 +508,7 @@ import TestSupport
             measure = { origin.duration(to: clock.now) }
             // The reader owns `pair[0]` and its `deinit` closes it, which is
             // safe because the reader is never started.
-            reader = HolderReader(
+            reader = try HolderReader(
                 sessionID: UUID(),
                 ptyFD: pair[0],
                 columns: 40,

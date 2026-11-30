@@ -158,7 +158,7 @@ struct HolderJiggleTests {
     private static func attachReader(to fixture: HolderProcessFixture) async throws -> HolderReader {
         let (_, ptyFD) = try await fixture.client.handOverPTY()
         await fixture.client.close()
-        let reader = HolderReader(
+        let reader = try HolderReader(
             sessionID: fixture.sessionID, ptyFD: ptyFD, columns: 80, rows: 24,
             observedChildFromStart: true)
         try await reader.start()

@@ -59,11 +59,11 @@ import Testing
     /// before it starts — `ingest` must run with nothing else feeding the
     /// emulator, which before `start()` is guaranteed.
     private func makeSeededReader(
-        sessionID: UUID, emulator: HolderEmulatorKind = .swiftTerm
+        sessionID: UUID, emulator: HolderEmulatorKind = .ghostty
     ) throws -> (HolderReader, Int32) {
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
-        let reader = HolderReader(
+        let reader = try HolderReader(
             sessionID: sessionID, ptyFD: pair[0], columns: 80, rows: 24,
             scrollbackLines: 200, emulator: emulator, observedChildFromStart: true)
         return (reader, pair[1])

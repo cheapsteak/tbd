@@ -8,7 +8,7 @@ import Testing
 /// it.**
 ///
 /// A holder-backed session's screen is the daemon's own headless emulator, and
-/// a cell that no program ever wrote holds `CharData.Null` — code 0. Rendering
+/// a cell that no program ever wrote holds no character — code 0. Rendering
 /// that cell literally puts `U+0000` into the string. Nothing displays it,
 /// nothing in a diff shows it, and every consumer that matches on the text
 /// silently fails to find the characters on either side of it.
@@ -29,9 +29,8 @@ import Testing
 /// holder suites read a session's screen with. No drain thread and no real pty
 /// are involved, so nothing here is timing-dependent.
 ///
-/// Every test runs against both emulators the daemon can build. libghostty
-/// stores no code in a cell nobody wrote either, so the same projection is
-/// owed: `GhosttyScreenProjection` for `screen`, and
+/// Every test runs against every emulator the daemon can build. The
+/// projection is libghostty's: `GhosttyScreenProjection` for `screen`, and
 /// `GhosttyTerminalState.viewportLines` for `renderScreen`.
 @Suite struct HolderRenderProjectionTests {
 
@@ -170,12 +169,12 @@ import Testing
         let reader: HolderReader
         private let ours: Int32
 
-        init(columns: Int, rows: Int, emulator: HolderEmulatorKind = .swiftTerm) throws {
+        init(columns: Int, rows: Int, emulator: HolderEmulatorKind = .ghostty) throws {
             var pair: [Int32] = [-1, -1]
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
             ours = pair[1]
             // The reader owns `pair[0]` and closes it in `tearDown`.
-            reader = HolderReader(
+            reader = try HolderReader(
                 sessionID: UUID(),
                 ptyFD: pair[0],
                 columns: columns,

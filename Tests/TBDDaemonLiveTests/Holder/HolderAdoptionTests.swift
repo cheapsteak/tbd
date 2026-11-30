@@ -43,7 +43,7 @@ struct HolderAdoptionTests {
         // what a daemon's death looks like from the holder's side: the dup goes
         // away, and the holder, the pty and the job are all untouched.
         let (_, ptyFD) = try await fixture.client.handOverPTY()
-        let previous = HolderReader(
+        let previous = try HolderReader(
             sessionID: fixture.sessionID, ptyFD: ptyFD, columns: 80, rows: 24,
             observedChildFromStart: true)
         try await previous.start()
@@ -111,7 +111,7 @@ struct HolderAdoptionTests {
         #expect(
             described.launch.columns == 80 && described.launch.rows == 24,
             "the fixture no longer launches at 80x24, so this test proves nothing")
-        let previous = HolderReader(
+        let previous = try HolderReader(
             sessionID: fixture.sessionID, ptyFD: ptyFD, columns: 80, rows: 24,
             observedChildFromStart: true)
         try await previous.start()

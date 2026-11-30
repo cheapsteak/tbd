@@ -21,8 +21,7 @@ import Testing
 /// timing-dependent — including the ages, which are read from an injected
 /// monotonic clock rather than measured.
 ///
-/// The tests run against both emulators the daemon can build, except where a
-/// test names a SwiftTerm behaviour and says why.
+/// The tests run against every emulator the daemon can build.
 @Suite struct HolderScreenContractTests {
 
     private static let esc = "\u{1b}"
@@ -46,9 +45,8 @@ import Testing
         #expect(!screen.output.contains(Self.nul))
     }
 
-    /// A child may legitimately print a `DEL`, and it lands in a cell verbatim:
-    /// the printable run inserter takes every byte from `0x20` through `0x7f`
-    /// without consulting a width, so `0x7f` is stored the way `A` is. The
+    /// A child may legitimately print a `DEL`, and it reaches a cell: the
+    /// emulator's line carries it in place, between its neighbours. The
     /// whitelist refuses it, so a render that mapped only `U+0000` would make
     /// one `printf '\x7f'` throw on **every** later read of the session, until
     /// the line left the scrollback — a session-wide outage caused by the
@@ -56,17 +54,10 @@ import Testing
     /// all, and the byte is visible as a replacement character rather than
     /// silently gone.
     ///
-    /// This is the only disallowed scalar a child can currently get into a
-    /// cell. C1 controls are dropped before insertion — measured: `U+0085`
-    /// through this same path renders as nothing at all, because SwiftTerm
-    /// consults a width table for non-ASCII and inserts nothing at width zero.
-    /// The render substitutes for every disallowed scalar regardless, against
+    /// The render substitutes for every disallowed scalar, against
     /// `TerminalScreen.isDisallowed` rather than a list of the ones known to be
-    /// reachable, so a width table that changes its mind cannot reopen the
-    /// outage. `TerminalScreenTests` pins that predicate.
-    ///
-    /// The libghostty emulator's line reads the same: its cell renders as
-    /// U+FFFD too.
+    /// reachable, so an emulator that starts storing another control cannot
+    /// reopen the outage. `TerminalScreenTests` pins that predicate.
     @Test("a DEL a child stored in a cell renders as U+FFFD instead of breaking the read", arguments: HolderEmulatorKind.allCases)
     func delInACellRendersAsReplacement(emulator: HolderEmulatorKind) async throws {
         let harness = try Harness(columns: 40, rows: 8, emulator: emulator)
@@ -175,12 +166,9 @@ import Testing
         #expect(screen.cursor.column == 4)
     }
 
-    /// `cursorHidden` is not a public property, so the SwiftTerm emulator
-    /// tracks visibility on the delegate: SwiftTerm calls `showCursor`/
-    /// `hideCursor` whenever the child sets or resets mode 25. The libghostty
-    /// emulator reads the mode from the terminal. Asserted in both directions,
-    /// because a reader wired to the mode's default would satisfy either half
-    /// alone.
+    /// The emulator reads mode 25 from the terminal. Asserted in both
+    /// directions, because a reader wired to the mode's default would satisfy
+    /// either half alone.
     @Test("cursor visibility follows DECTCEM", arguments: HolderEmulatorKind.allCases)
     func cursorVisibility(emulator: HolderEmulatorKind) async throws {
         let harness = try Harness(columns: 40, rows: 8, emulator: emulator)
@@ -193,43 +181,11 @@ import Testing
         #expect(try await harness.reader.screen(maxLines: 8).cursor.visible == true)
     }
 
-    /// What a *reset* does to the tracked flag, pinned because the tracking is
-    /// by notification rather than by reading the emulator: a reset that
-    /// changed the cursor without saying so would leave this field disagreeing
-    /// with the terminal for as long as the session lived, and nothing else
-    /// here would notice.
-    ///
-    /// A soft reset (`DECSTR`, `CSI ! p`) shows the cursor and tells the
-    /// delegate, so the reading follows it out of hidden. A full reset (`RIS`,
-    /// `ESC c`) restores the visibility it found, so a hidden cursor stays
-    /// hidden across one. Both are asserted from hidden, which is the only
-    /// starting point at which either could diverge.
-    ///
-    /// SwiftTerm only. The libghostty emulator tracks nothing by notification:
-    /// it reads DECTCEM from the terminal in the same hold as the screen, so
-    /// the reading cannot disagree with the terminal, and what each reset does
-    /// to the cursor is libghostty's own behaviour, not this reader's.
-    @Test("a soft reset shows the cursor and the tracking follows; a full reset preserves it")
-    func cursorVisibilityAcrossResets() async throws {
-        let harness = try Harness(columns: 40, rows: 8)
-        defer { harness.tearDown() }
-
-        await harness.reader.ingest(preamble: Self.data("\(Self.esc)[?25l"))
-        #expect(try await harness.reader.screen(maxLines: 8).cursor.visible == false)
-        await harness.reader.ingest(preamble: Self.data("\(Self.esc)[!p"))
-        #expect(try await harness.reader.screen(maxLines: 8).cursor.visible == true)
-
-        await harness.reader.ingest(preamble: Self.data("\(Self.esc)[?25l"))
-        #expect(try await harness.reader.screen(maxLines: 8).cursor.visible == false)
-        await harness.reader.ingest(preamble: Self.data("\(Self.esc)c"))
-        #expect(try await harness.reader.screen(maxLines: 8).cursor.visible == false)
-    }
-
     /// **A screen read must not feed the terminal.** This is the case that
-    /// separates a tracked flag from a `DECRQM` probe.
+    /// separates reading a mode from probing for it with `DECRQM`.
     ///
     /// `screen` runs on every `terminal.output`, including against a reader
-    /// whose drain thread is mid-stream. SwiftTerm's parser carries its state
+    /// whose drain thread is mid-stream. The emulator's parser carries its state
     /// across `feed` calls and an `ESC` in any state aborts the pending
     /// sequence, so a probe issued while the last read ended mid-sequence would
     /// truncate the child's — routine, since a TUI repaint larger than the pty
@@ -240,7 +196,7 @@ import Testing
     /// would have aborted the `ESC[38;5;`, leaving `196m` to print as literal
     /// text — so the whole line, not just its colour, is the assertion. The
     /// halves are fed as the child's output, as the drain reads them; a
-    /// handback preamble starts from a reset on the libghostty emulator.
+    /// handback preamble starts from a reset.
     @Test("reading a screen does not abort a sequence split across two reads", arguments: HolderEmulatorKind.allCases)
     func readingDoesNotAbortASplitSequence(emulator: HolderEmulatorKind) async throws {
         let harness = try Harness(columns: 40, rows: 8, emulator: emulator)
@@ -558,7 +514,7 @@ import Testing
 
         init(
             columns: Int, rows: Int,
-            emulator: HolderEmulatorKind = .swiftTerm,
+            emulator: HolderEmulatorKind = .ghostty,
             observedChildFromStart: Bool = true,
             monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = {
                 ContinuousClock.now
@@ -568,7 +524,7 @@ import Testing
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
             ours = pair[1]
             // The reader owns `pair[0]` and closes it in `tearDown`.
-            reader = HolderReader(
+            reader = try HolderReader(
                 sessionID: UUID(),
                 ptyFD: pair[0],
                 columns: columns,

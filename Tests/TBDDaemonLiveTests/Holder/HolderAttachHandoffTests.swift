@@ -27,8 +27,7 @@ import TBDKernel
 /// is in the snapshot, everything after it is still queued on the tty for the
 /// viewer to read, and nothing falls between the two.
 ///
-/// Each test runs once per emulator the daemon can build, chosen through the
-/// registry's flag closure as the daemon chooses it.
+/// Each test runs once per emulator the daemon can build.
 ///
 /// **Tier 3.** A real `TBDHolder`, a real pty, and a real job.
 @Suite(.serialized)
@@ -40,14 +39,12 @@ struct HolderAttachHandoffTests {
     /// test would then be measuring backpressure instead of the hand-over.
     private static let echoJob = "while IFS= read -r line; do printf 'GOT:%s\\n' \"$line\"; done"
 
-    // MARK: - The emulator the flag names
+    // MARK: - The emulator
 
-    /// A spawn reads the flag closure before the fork, so a new session runs
-    /// the emulator the flag names at that moment, and that emulator drains the
-    /// job. The adoption half of the same read is asserted by `AttachFixture`,
+    /// A spawned session runs the libghostty emulator, and that emulator
+    /// drains the job. The adoption half is asserted by `AttachFixture`,
     /// which every test here starts with.
-    @Test(arguments: HolderEmulatorKind.allCases)
-    func aSpawnedSessionRunsTheEmulatorTheFlagNames(emulator: HolderEmulatorKind) async throws {
+    @Test func aSpawnedSessionRunsTheLibghosttyEmulator() async throws {
         let home = HolderProcessFixture.scratchHome()
         let executable = try #require(
             HolderProcessFixture.locateExecutable(), "TBDHolder must be built beside the test bundle")
@@ -55,15 +52,14 @@ struct HolderAttachHandoffTests {
             owner: HolderOwnerToken(rawValue: "acme-installation"),
             environment: HolderProcessFixture.environment(home: home),
             listTerminals: { [] },
-            spawner: HolderSpawner(executableURL: executable),
-            emulatorKind: { emulator })
+            spawner: HolderSpawner(executableURL: executable))
         let terminalID = UUID()
         let handle = try await registry.spawn(
             terminalID: terminalID, launch: HolderProcessFixture.launch(command: Self.echoJob))
         defer { tearDownSpawned(registry: registry, handle: handle, home: home) }
 
         let reader = try #require(await registry.reader(for: terminalID), "the spawn published no reader")
-        #expect(reader.emulatorKind == emulator, "the spawned session runs \(reader.emulatorKind)")
+        #expect(reader.emulatorKind == .ghostty, "the spawned session runs \(reader.emulatorKind)")
         try await reader.write(Data("SPAWNED\n".utf8))
         #expect(await pollUntil("the job's answer on the spawned session's screen") {
             await reader.renderScreen().contains("GOT:SPAWNED")
@@ -314,10 +310,10 @@ struct HolderAttachHandoffTests {
 
     // MARK: - The capture must not type into the child
 
-    /// Reading the terminal's mode state means asking the terminal, and the
-    /// terminal answers by *sending* — which, in the daemon, normally means
-    /// writing to the pty. Down that path a `DECRQM` answer arrives at the job
-    /// as if somebody had typed it.
+    /// The capture reads the terminal's mode state. A capture that asked the
+    /// terminal instead would get its answer by *sending* — which, in the
+    /// daemon, means writing to the pty. Down that path a `DECRQM` answer
+    /// would arrive at the job as if somebody had typed it.
     ///
     /// The probe puts its tty in raw mode first, so the only way anything can
     /// reach the screen is the job printing what it actually read. Echo would
@@ -562,15 +558,15 @@ struct HolderAttachHandoffTests {
 
     // MARK: - Mode state survives the hand-over
 
-    /// The preamble carries mode state the daemon can only learn by *asking*
-    /// its terminal, which is the half of the snapshot that a broken `DECRQM`
-    /// round trip would silently drop.
+    /// The preamble carries mode state, the half of the snapshot no cell
+    /// shows, which a writer that read no modes would silently drop. The
+    /// emulator reads the mode from its terminal and owes the viewer its
+    /// escape.
     ///
     /// Mouse tracking rather than, say, cursor visibility: its default is off,
-    /// so a capture that answered nothing at all would emit nothing, while the
+    /// so a capture that read no modes would emit nothing, while the
     /// default-on modes would coincidentally emit the right escape for the
-    /// wrong reason. The libghostty emulator reads the mode from its terminal
-    /// instead of asking, and owes the viewer the same escape.
+    /// wrong reason.
     @Test(arguments: HolderEmulatorKind.allCases)
     func theSnapshotCarriesModeStateItHadToAskTheTerminalFor(emulator: HolderEmulatorKind) async throws {
         let fixture = try await AttachFixture.start(
@@ -587,9 +583,8 @@ struct HolderAttachHandoffTests {
         #expect(
             preamble.contains("\u{1b}[?1000h"),
             """
-            the preamble did not set mouse tracking, so the terminal's answer to the DECRQM query \
-            was never read and every mode the daemon cannot see through a public property is being \
-            reported as off
+            the preamble did not set mouse tracking, so the snapshot drops a mode the child set \
+            and the viewer reads it as off
             """)
     }
 
@@ -653,8 +648,7 @@ private struct AttachFixture {
             owner: process.owner,
             environment: HolderProcessFixture.environment(home: process.home),
             listTerminals: { [] },
-            attachGenerationBase: 0,
-            emulatorKind: { emulator })
+            attachGenerationBase: 0)
         let fixture = AttachFixture(
             process: process,
             registry: registry,
@@ -662,8 +656,8 @@ private struct AttachFixture {
                 terminal: TBDShared.Terminal(
                     id: process.sessionID, worktreeID: UUID(), tmuxWindowID: "",
                     tmuxPaneID: "", transport: .holder)))
-        // The adoption read the flag closure: the reader runs the emulator it
-        // named.
+        // The registry builds every reader with the daemon's one emulator, the
+        // kind the test runs against.
         #expect(fixture.reader.emulatorKind == emulator, "the adopted reader runs \(fixture.reader.emulatorKind)")
         return fixture
     }

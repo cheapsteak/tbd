@@ -1,95 +1,29 @@
 import Darwin
 import Foundation
-import GRDB
 import Testing
 
 @testable import TBDDaemonLib
-@testable import TBDShared
 
-/// Which emulator a holder-backed session's reader gets, from the
-/// `ghostty_daemon_emulator_enabled` flag to the emulator built.
+/// The emulator a holder-backed session's reader gets, and what happens when
+/// it cannot be built.
 ///
-/// Each branch of the flag has a test: off gives the SwiftTerm emulator, on
-/// gives the libghostty one, and unset or unreadable follows the shipped
-/// default. The
-/// resolver is the one the daemon hands its registry, read against a real
-/// in-memory database. Design: `docs/specs/2026-11-13-swiftterm-retirement-design.md`
-/// ("The flag", "Testing").
+/// The daemon builds one emulator, libghostty-vt's. When libghostty cannot
+/// make a terminal there is nothing to fall back to, so the reader's
+/// initializer throws, and the registry closes the pty it was handed rather
+/// than leak it. Design: `docs/specs/2026-11-13-swiftterm-retirement-design.md`
+/// ("D – SwiftTerm goes").
 @Suite struct HolderEmulatorKindTests {
-
-    // MARK: - The flag picks the kind
-
-    @Test func theFlagOffPicksSwiftTerm() {
-        #expect(HolderEmulatorKind(ghosttyDaemonEmulatorEnabled: false) == .swiftTerm)
-    }
-
-    @Test func theFlagOnPicksLibghostty() {
-        #expect(HolderEmulatorKind(ghosttyDaemonEmulatorEnabled: true) == .ghostty)
-    }
-
-    /// Nobody has chosen, so the column is NULL and the kind is the one the
-    /// shipped default picks. Pinned against the constant rather than a kind,
-    /// so the flip changes this test's answer without changing the test.
-    @Test func anUnsetFlagFollowsTheShippedDefault() async throws {
-        let db = try TBDDatabase(inMemory: true)
-        #expect(
-            await HolderEmulatorKind.configured(by: db.config)
-                == HolderEmulatorKind(ghosttyDaemonEmulatorEnabled: Config.ghosttyDaemonEmulatorDefault))
-    }
-
-    /// An explicit choice in either direction reaches the registry, in the
-    /// order it was made.
-    @Test func anExplicitChoiceIsTheKindTheDaemonReads() async throws {
-        let db = try TBDDatabase(inMemory: true)
-        try await db.config.setGhosttyDaemonEmulator(true)
-        #expect(await HolderEmulatorKind.configured(by: db.config) == .ghostty)
-        try await db.config.setGhosttyDaemonEmulator(false)
-        #expect(await HolderEmulatorKind.configured(by: db.config) == .swiftTerm)
-    }
-
-    /// A read that fails costs the flag, never the reader: the kind is the
-    /// one the shipped default picks. The table goes after a choice against
-    /// the default was stored, so a stored value that somehow survived would
-    /// give the other kind.
-    @Test func anUnreadableFlagTakesTheShippedDefault() async throws {
-        let db = try TBDDatabase(inMemory: true)
-        let chosen = !Config.ghosttyDaemonEmulatorDefault
-        try await db.config.setGhosttyDaemonEmulator(chosen)
-        #expect(
-            await HolderEmulatorKind.configured(by: db.config)
-                == HolderEmulatorKind(ghosttyDaemonEmulatorEnabled: chosen),
-            "the choice never reached the resolver, so the fallback below proves nothing")
-
-        try await db.writerForTests.write { try $0.execute(sql: "DROP TABLE config") }
-        await #expect(throws: (any Error).self, "the config read still works") {
-            try await db.config.get()
-        }
-
-        #expect(
-            await HolderEmulatorKind.configured(by: db.config)
-                == HolderEmulatorKind(ghosttyDaemonEmulatorEnabled: Config.ghosttyDaemonEmulatorDefault))
-    }
 
     // MARK: - The kind builds its emulator
 
-    /// Each kind builds the emulator it names, and that emulator parses: the
-    /// SwiftTerm one waits for a sequence boundary before a snapshot, and the
-    /// libghostty one, at ground, does not.
+    /// Each kind builds the emulator it names, and that emulator parses. At
+    /// ground the libghostty emulator needs no sequence boundary before a
+    /// snapshot.
     @Test(arguments: HolderEmulatorKind.allCases)
-    func eachKindBuildsItsOwnEmulator(kind: HolderEmulatorKind) {
-        let emulator = Self.build(kind)
+    func eachKindBuildsItsOwnEmulator(kind: HolderEmulatorKind) throws {
+        let emulator = try Self.build(kind)
         #expect(emulator.kind == kind)
-        #expect(emulator.snapshotNeedsSequenceBoundary == (kind == .swiftTerm))
-        emulator.feed(Array("hello".utf8)[...])
-        #expect(emulator.renderScreen() == "hello")
-    }
-
-    /// libghostty that cannot make a terminal still leaves the session an
-    /// emulator: the SwiftTerm one, which says so through its `kind`.
-    @Test func libghosttyThatCannotMakeATerminalFallsBackToSwiftTerm() {
-        let emulator = Self.build(.ghostty, ghosttyTerminalFails: true)
-        #expect(emulator.kind == .swiftTerm)
-        #expect(emulator.snapshotNeedsSequenceBoundary)
+        #expect(!emulator.snapshotNeedsSequenceBoundary)
         emulator.feed(Array("hello".utf8)[...])
         #expect(emulator.renderScreen() == "hello")
     }
@@ -103,29 +37,74 @@ import Testing
         defer { close(pair[1]) }
         // The reader owns `pair[0]` and its `deinit` closes it, which is safe
         // because the reader is never started.
-        let reader = HolderReader(
+        let reader = try HolderReader(
             sessionID: UUID(), ptyFD: pair[0], columns: 40, rows: 8,
             emulator: kind, observedChildFromStart: true)
         #expect(reader.emulatorKind == kind)
+    }
+
+    // MARK: - A terminal libghostty cannot make
+
+    /// libghostty that cannot make a terminal leaves the session no
+    /// emulator, and the reader says so by throwing the factory's error.
+    @Test func aReaderWhoseTerminalCannotBeMadeThrows() throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        defer {
+            close(pair[0])
+            close(pair[1])
+        }
+        // The initializer throws before the reader owns `pair[0]`, so this
+        // test closes both ends.
+        let ptyFD = pair[0]
+        #expect(throws: FactoryFailure.self) {
+            _ = try HolderReader(
+                sessionID: UUID(), ptyFD: ptyFD, columns: 40, rows: 8,
+                makeTerminal: { _, _, _, _ in throw FactoryFailure() },
+                observedChildFromStart: true)
+        }
+    }
+
+    /// The registry's builder closes the pty it was handed when the reader
+    /// cannot be built: nothing else holds it, and a descriptor left open would
+    /// keep the session's pty open in the daemon for as long as it runs.
+    ///
+    /// Read through the other end of a socketpair, which reports end of file
+    /// only once every descriptor for its peer is closed. A peer still open
+    /// would make the non-blocking read fail with `EAGAIN` instead. That holds
+    /// even if the descriptor number is reused before the read.
+    @Test func theRegistryClosesThePtyWhenTheReaderCannotBeBuilt() throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        defer { close(pair[1]) }
+        let flags = fcntl(pair[1], F_GETFL, 0)
+        try #require(fcntl(pair[1], F_SETFL, flags | O_NONBLOCK) == 0)
+
+        let ptyFD = pair[0]
+        #expect(throws: FactoryFailure.self) {
+            _ = try HolderRegistry.makeReader(
+                terminalID: UUID(), ptyFD: ptyFD, grid: (columns: 40, rows: 8),
+                onEndOfOutput: nil, programStatus: nil, observedChildFromStart: true,
+                makeTerminal: { _, _, _, _ in throw FactoryFailure() })
+        }
+
+        var byte: UInt8 = 0
+        let count = Darwin.read(pair[1], &byte, 1)
+        let code = errno
+        #expect(
+            count == 0,
+            "the pty was left open: the read returned \(count), errno \(count < 0 ? code : 0)")
     }
 
     // MARK: - Support
 
     private struct FactoryFailure: Error {}
 
-    /// Builds `kind`'s emulator, through the production factory or, with
-    /// `ghosttyTerminalFails`, through one that throws.
-    private static func build(_ kind: HolderEmulatorKind, ghosttyTerminalFails: Bool = false) -> any HolderEmulator {
-        guard ghosttyTerminalFails else {
-            return kind.makeEmulator(
-                sessionID: UUID(), columns: 40, rows: 8, scrollback: 100,
-                observedChildFromStart: true, monotonicNow: { ContinuousClock.now },
-                programStatus: nil, reply: { _ in })
-        }
-        return kind.makeEmulator(
+    /// Builds `kind`'s emulator through the production factory.
+    private static func build(_ kind: HolderEmulatorKind) throws -> any HolderEmulator {
+        try kind.makeEmulator(
             sessionID: UUID(), columns: 40, rows: 8, scrollback: 100,
             observedChildFromStart: true, monotonicNow: { ContinuousClock.now },
-            programStatus: nil, reply: { _ in },
-            makeGhosttyTerminal: { _, _, _, _ in throw FactoryFailure() })
+            programStatus: nil, reply: { _ in })
     }
 }

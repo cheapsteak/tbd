@@ -5,10 +5,10 @@ import os
 /// The headless terminal behind one holder-backed session, as `HolderReader`
 /// uses it.
 ///
-/// `SwiftTermHolderEmulator` and `GhosttyHolderEmulator` implement it. The
-/// reader picks its emulator through `HolderEmulatorKind` when the reader is
-/// built, and a running session never changes emulator. What every
-/// implementation owes the reader:
+/// `GhosttyHolderEmulator` implements it over a libghostty-vt terminal. The
+/// reader builds its emulator through `HolderEmulatorKind` at construction,
+/// and a running session never changes emulator. What an implementation owes
+/// the reader:
 ///
 /// - **One lock: the terminal's own.** The drain thread feeds while the actor
 ///   renders, resizes and snapshots, so every member that reads or changes the
@@ -17,30 +17,24 @@ import os
 /// - **A feed and its stamp are one step.** `feed` and `feedPreamble` call the
 ///   `HolderEmulatorLedger`'s `stampArrival()` inside the same hold as the
 ///   parse, and nothing else stamps it, so a screen's lines and its age are
-///   read in one hold and always describe the same moment. Each engine needs
-///   its own way to run the stamp inside that hold:
-///   - **SwiftTerm** publishes `terminalLock`. The emulator takes it around
-///     the stamp and `Terminal.feed`, and around every read.
-///   - **libghostty**'s `GhosttyTerminal` takes its private, non-recursive
-///     lock itself, so no caller can wrap a call in it. The emulator feeds
-///     through `GhosttyTerminal.feed(_:muted:resetFirst:underLock:)`, which
-///     runs the stamp in its closure, inside the same hold as
-///     `ghostty_terminal_vt_write`. Reads go through `withLocked`.
-///     `GhosttySnapshotWriter` takes the lock itself, so the emulator calls it
-///     outside any other hold.
+///   read in one hold and always describe the same moment. libghostty's
+///   `GhosttyTerminal` takes its private, non-recursive lock itself, so no
+///   caller can wrap a call in it. The emulator feeds through
+///   `GhosttyTerminal.feed(_:muted:resetFirst:underLock:)`, which runs the
+///   stamp in its closure, inside the same hold as
+///   `ghostty_terminal_vt_write`. Reads go through `withLocked`.
+///   `GhosttySnapshotWriter` takes the lock itself, so the emulator calls it
+///   outside any other hold.
 /// - **Replies and reports are wired at construction.** The reply sink (the
 ///   session's pty) and the OSC 7501 tap reach the emulator through
 ///   `HolderEmulatorKind.makeEmulator`, never through a member here.
-/// - **A reading never feeds the live terminal**, with one exception: the
-///   SwiftTerm emulator's `snapshotPreamble` does, and so says
-///   `snapshotNeedsSequenceBoundary`; the reader then calls it only after
-///   waiting for the child's output to reach a sequence boundary.
+/// - **A reading never feeds the live terminal.** The snapshot writer feeds
+///   only an in-process clone.
 /// - **The child hears from the emulator only in answer to its own output.**
 ///   A resize and a handback preamble send it nothing.
 ///
-/// A known difference, which the corpus parity suite measures rather than
-/// hides: the libghostty emulator answers queries the SwiftTerm one never did
-/// (`CSI ? 996 n`, XTGETTCAP and size reports), and nothing here filters those
+/// The emulator answers every query libghostty answers, `CSI ? 996 n`,
+/// XTGETTCAP and size reports among them, and nothing here filters those
 /// answers.
 protocol HolderEmulator: AnyObject, Sendable {
     /// The child's own output — the drain loop's reads, the quiesce remainder.
@@ -51,22 +45,18 @@ protocol HolderEmulator: AnyObject, Sendable {
     /// A departing viewer's handback preamble. Stamps the ledger and parses in
     /// one hold, like `feed`.
     ///
-    /// OSC 7501 is always silenced for exactly this feed: no report in it is
-    /// delivered and no probe in it is answered, because neither came from
-    /// the child now. An emulator may also drop the other replies the preamble
-    /// provokes, because they answer questions the child never asked. The
-    /// libghostty emulator drops them: it feeds with
-    /// `GhosttyTerminal.feed(_:muted:resetFirst:underLock:)`, which mutes that
-    /// one parse inside the same hold as the stamp. The SwiftTerm emulator
-    /// forwards them, as `feed` does.
+    /// Nothing the preamble provokes reaches the child or the tap: no OSC 7501
+    /// report in it is delivered, no probe in it is answered, and no other
+    /// reply goes out, because none of it came from the child now. The
+    /// emulator feeds with `GhosttyTerminal.feed(_:muted:resetFirst:underLock:)`,
+    /// which mutes that one parse inside the same hold as the stamp.
     ///
     /// No mode the daemon saw before the attach may survive a preamble that
-    /// leaves it unnamed, or the next attach hands it on. The SwiftTerm
-    /// emulator relies on the preamble's reset prelude, which names every mode
-    /// its writer carries. The libghostty emulator resets its terminal first,
-    /// muted, in the same hold, because libghostty's formatter names only the
-    /// modes that differ from their defaults, and ends the sequence its parser
-    /// may still be inside before that, because the reset does not.
+    /// leaves it unnamed, or the next attach hands it on. The emulator resets
+    /// its terminal first, muted, in the same hold, because libghostty's
+    /// formatter names only the modes that differ from their defaults, and
+    /// ends the sequence its parser may still be inside before that, because
+    /// the reset does not.
     func feedPreamble(_ bytes: ArraySlice<UInt8>)
 
     /// Ends any sequence the parser was left inside, before a take-back that
@@ -76,9 +66,9 @@ protocol HolderEmulator: AnyObject, Sendable {
     /// tail. Sends the child nothing and does not stamp the ledger. A cut UTF-8
     /// character first prints as U+FFFD.
     ///
-    /// The SwiftTerm emulator does nothing: its attach waits, within a
-    /// budget, for the child's output to reach a boundary first. The
-    /// libghostty emulator's attach does not, so it ends the sequence here.
+    /// The attach waits for the child's output to reach a boundary only when
+    /// the open sequence is too long to carry (`snapshotNeedsSequenceBoundary`),
+    /// so a take-back can find the parser inside any other sequence.
     ///
     /// Not called where no viewer read the pty, because there the child's
     /// next bytes do finish the sequence: a cancelled attach, a descriptor
@@ -92,30 +82,26 @@ protocol HolderEmulator: AnyObject, Sendable {
     /// started, and from the app's libghostty engine when its snapshot writer
     /// throws; the second from an unacknowledged attach whose reply was lost,
     /// or a lost empty-preamble release. Telling them apart needs the app to
-    /// report whether it read, a protocol change outside this flag.
+    /// report whether it read, which is a protocol change.
     func abandonOpenSequence()
 
-    /// The kind this emulator is. Fixed at construction; it can differ from
-    /// the kind asked for when libghostty could not make its terminal and
-    /// `HolderEmulatorKind.makeEmulator` fell back to SwiftTerm.
+    /// The kind this emulator is. Fixed at construction.
     var kind: HolderEmulatorKind { get }
 
     /// Whether a snapshot taken now needs the child's output to reach a
     /// sequence boundary first, asked by the reader before it waits
     /// (`HolderReader.suspendDraining`) and again after each read of the
     /// wait, which runs until `isAtSequenceBoundary`, until this turns false,
-    /// or until its budget runs out. Always true for SwiftTerm, whose
-    /// `DECRQM` queries would cut a sequence the child is part-way through.
-    /// For libghostty, whose snapshot only reads the live terminal and ends
-    /// with the bytes of a sequence left open for the viewer to finish, true
-    /// only while that sequence is too long for libghostty to have kept its
-    /// bytes, which the snapshot could otherwise end only by dropping its rest.
+    /// or until its budget runs out. The snapshot only reads the live
+    /// terminal and ends with the bytes of a sequence left open for the
+    /// viewer to finish, so this is true only while that sequence is too long
+    /// for libghostty to have kept its bytes, which the snapshot could
+    /// otherwise end only by dropping its rest.
     var snapshotNeedsSequenceBoundary: Bool { get }
 
     /// Reshapes the grid. Never touches the tty, which is the reader's, and
-    /// sends the child nothing: the libghostty emulator mutes the in-band size
-    /// report a child asks for with mode 2048, which the SwiftTerm emulator
-    /// never had to send.
+    /// sends the child nothing: the emulator mutes the in-band size report a
+    /// child asks for with mode 2048.
     func resize(columns: Int, rows: Int)
 
     /// The grid's dimensions.
@@ -151,41 +137,12 @@ protocol HolderEmulator: AnyObject, Sendable {
 
 /// Which terminal parses a holder-backed session's output.
 ///
-/// Read once, when the reader is built, so a running session never changes
+/// Fixed when the reader is built, so a running session never changes
 /// emulator. `CaseIterable` so that the reader's suites can run against every
 /// kind the daemon can build.
 enum HolderEmulatorKind: CaseIterable, Sendable {
-    /// A headless SwiftTerm `Terminal`: `SwiftTermHolderEmulator`.
-    case swiftTerm
-    /// A libghostty-vt terminal: `GhosttyHolderEmulator`. Chosen by the
-    /// `ghostty_daemon_emulator_enabled` flag, default on.
+    /// A libghostty-vt terminal: `GhosttyHolderEmulator`.
     case ghostty
-
-    /// The kind the daemon's libghostty emulator flag picks:
-    /// `Config.ghosttyDaemonEmulatorEnabled`, resolved.
-    init(ghosttyDaemonEmulatorEnabled: Bool) {
-        self = ghosttyDaemonEmulatorEnabled ? .ghostty : .swiftTerm
-    }
-
-    /// The kind the flag picks now, read from the config table: what the
-    /// daemon hands its registry, which asks each time it builds a reader.
-    ///
-    /// A failed read is logged and takes the shipped default, so a database
-    /// fault costs the flag for one reader and never the reader itself.
-    static func configured(by config: ConfigStore) async -> HolderEmulatorKind {
-        let enabled: Bool
-        do {
-            enabled = try await config.get().ghosttyDaemonEmulatorEnabled
-        } catch {
-            logger.error(
-                """
-                could not read ghostty_daemon_emulator_enabled, so this reader takes the shipped \
-                default: \(String(describing: error), privacy: .public)
-                """)
-            enabled = Config.ghosttyDaemonEmulatorDefault
-        }
-        return HolderEmulatorKind(ghosttyDaemonEmulatorEnabled: enabled)
-    }
 
     /// Builds this kind's emulator for one session, with its ledger stamped
     /// as adopted now and its outbound wiring in place.
@@ -199,10 +156,9 @@ enum HolderEmulatorKind: CaseIterable, Sendable {
     /// - Parameter makeGhosttyTerminal: how `.ghostty` builds its terminal. A
     ///   test seam; production passes nothing.
     ///
-    /// **`.ghostty` falls back to SwiftTerm** when libghostty cannot make the
-    /// terminal, with an error in the log naming the session and the reason.
-    /// The session still gets an emulator, and its pty is still drained; the
-    /// built emulator's `kind` says which one it got.
+    /// Throws what `makeGhosttyTerminal` throws when libghostty cannot make
+    /// the terminal. There is no other emulator to fall back to, so the
+    /// reader being built fails with it (`HolderReader.init`).
     func makeEmulator(
         sessionID: UUID,
         columns: Int,
@@ -213,47 +169,24 @@ enum HolderEmulatorKind: CaseIterable, Sendable {
         programStatus: HolderProgramStatusTap?,
         reply: @escaping @Sendable (ArraySlice<UInt8>) -> Void,
         makeGhosttyTerminal: GhosttyHolderEmulator.TerminalFactory = GhosttyHolderEmulator.makeTerminal
-    ) -> any HolderEmulator {
+    ) throws -> any HolderEmulator {
         let ledger = HolderEmulatorLedger(
             sessionID: sessionID,
             observedChildFromStart: observedChildFromStart,
             monotonicNow: monotonicNow)
-        let swiftTerm = {
-            SwiftTermHolderEmulator(
+        switch self {
+        case .ghostty:
+            return try GhosttyHolderEmulator(
                 ledger: ledger,
+                sessionID: sessionID,
                 columns: columns,
                 rows: rows,
                 scrollback: scrollback,
                 programStatus: programStatus,
-                reply: reply)
-        }
-        switch self {
-        case .swiftTerm:
-            return swiftTerm()
-        case .ghostty:
-            do {
-                return try GhosttyHolderEmulator(
-                    ledger: ledger,
-                    sessionID: sessionID,
-                    columns: columns,
-                    rows: rows,
-                    scrollback: scrollback,
-                    programStatus: programStatus,
-                    reply: reply,
-                    makeTerminal: makeGhosttyTerminal)
-            } catch {
-                Self.logger.error(
-                    """
-                    session \(sessionID.uuidString, privacy: .public): libghostty could not make \
-                    the daemon's terminal, so this session uses SwiftTerm: \
-                    \(String(describing: error), privacy: .public)
-                    """)
-                return swiftTerm()
-            }
+                reply: reply,
+                makeTerminal: makeGhosttyTerminal)
         }
     }
-
-    private static let logger = Logger(subsystem: "com.tbd.daemon", category: "holder")
 }
 
 /// What a holder emulator knows about itself that no grid can tell: when it
@@ -266,8 +199,8 @@ enum HolderEmulatorKind: CaseIterable, Sendable {
 /// guarded by the **owning emulator's lock** — the terminal's own, so that a
 /// feed and its stamp are one step and a screen reads lines and age in one
 /// hold. `stampArrival`, `screen` and `modeReading` are called only under that
-/// lock. Every other field is immutable, so the program-status records may run
-/// inside a parse or after it.
+/// lock. Every other field is immutable, so the program-status record may run
+/// after the parse, outside that lock.
 final class HolderEmulatorLedger: @unchecked Sendable {
     /// Where the Program Status Protocol handshake records go — `.notice`, the
     /// one level macOS keeps, because an agent decides once at startup whether
@@ -300,11 +233,11 @@ final class HolderEmulatorLedger: @unchecked Sendable {
     ///   moment ago, so the emulator's view really is fresh again, and
     ///   reporting it as an hour old would make a take-back look like a session
     ///   nobody had watched.
-    /// - **`snapshotPreamble`** does not. The SwiftTerm emulator's `DECRQM`
-    ///   probes feed the `Terminal` directly rather than through `feed`. The
+    /// - **`snapshotPreamble`** does not. The snapshot writer reads the live
+    ///   terminal and feeds only a clone of it, never through `feed`. The
     ///   daemon asking its own emulator a question must never make a stale
-    ///   screen look fresh. Keep it that way — routing a probe through `feed`
-    ///   would make every read reset the age it was taken to measure.
+    ///   screen look fresh. Keep it that way — routing a snapshot through
+    ///   `feed` would make every read reset the age it was taken to measure.
     ///
     /// A screen reading stamps nothing at all.
     private var lastByteAt: ContinuousClock.Instant?
@@ -390,8 +323,8 @@ final class HolderEmulatorLedger: @unchecked Sendable {
 
     /// Records a probe the emulator answered: whether it was there when the
     /// child started, and how long after it began existing the probe came.
-    /// Reads only immutable fields, so it may run inside the parse or after
-    /// it; it only logs.
+    /// Reads only immutable fields, so it may run after the parse, outside the
+    /// owning emulator's lock; it only logs.
     func recordProbeAnswered() {
         Self.programStatusLog.notice(
             """
@@ -399,13 +332,6 @@ final class HolderEmulatorLedger: @unchecked Sendable {
             observedChildFromStart=\(self.observedChildFromStart, privacy: .public) \
             sinceAdoptMs=\(self.milliseconds(since: self.adoptedAt), privacy: .public)
             """)
-    }
-
-    /// Records a probe left unanswered because it arrived inside a handback
-    /// preamble. Reads only immutable fields; it only logs.
-    func recordProbeIgnoredInPreamble() {
-        Self.programStatusLog.notice(
-            "program-status probe ignored terminal=\(self.sessionID.uuidString, privacy: .public) reason=preamble")
     }
 
     /// How long ago this emulator last consumed a byte, in milliseconds, never

@@ -1,14 +1,14 @@
 import Foundation
 import os
 import TBDGhosttyCore
-// Scoped, as `SwiftTermHolderEmulator` does: only the screen model and the
-// protocol's constants are needed from TBDShared.
+// Scoped: only the screen model and the protocol's constants are needed from
+// TBDShared.
 import struct TBDShared.TerminalModeReading
 import struct TBDShared.TerminalScreen
 import enum TBDShared.ProgramStatusProtocol
 
-/// The libghostty-vt implementation of `HolderEmulator`, chosen by the
-/// `ghostty_daemon_emulator_enabled` flag when a reader is built.
+/// The libghostty-vt implementation of `HolderEmulator`, the emulator every
+/// holder reader builds.
 ///
 /// Design: `docs/specs/2026-11-13-swiftterm-retirement-design.md`, stream C.
 /// How it meets each of the protocol's rules:
@@ -27,11 +27,10 @@ import enum TBDShared.ProgramStatusProtocol
 ///   swapped answer is recorded on the ledger, since libghostty has no event
 ///   for a probe it saw. Reports reach the tap rebuilt in the wire form TBD
 ///   parses (`ProgramStatusPayloadBuilder`). Without a tap no `programStatus`
-///   callback is set, and libghostty then answers no probe, as the SwiftTerm
-///   emulator answers none without one.
+///   callback is set, and libghostty then answers no probe.
 /// - **Device identity.** DA1, DA2 and XTVERSION are answered with the frozen
-///   `TerminalDeviceIdentity` bytes, the ones the SwiftTerm emulator answers
-///   with.
+///   `TerminalDeviceIdentity` bytes, the ones the app's engine answers with
+///   too.
 /// - **A handback preamble lands in a cleared, muted terminal.**
 ///   `feedPreamble` ends any sequence the parser was left inside, resets the
 ///   terminal and then parses the preamble, all muted, in the same hold as
@@ -45,8 +44,7 @@ import enum TBDShared.ProgramStatusProtocol
 ///   leaves libghostty's stream parser alone, and the attach does not wait for
 ///   the child to reach a boundary, so the parser can still be inside the
 ///   child's sequence; the CAN before the reset is what ends it. A probe in a
-///   preamble is dropped inside libghostty, unseen, and leaves no record,
-///   where the SwiftTerm emulator records it as ignored.
+///   preamble is dropped inside libghostty, unseen, and leaves no record.
 /// - **A take-back with no preamble abandons the open sequence when a viewer
 ///   may have read the pty** (`viewerMayHaveRead`). That viewer finished
 ///   whatever sequence the attach left open, so the child's next bytes are
@@ -57,11 +55,10 @@ import enum TBDShared.ProgramStatusProtocol
 ///   in `HolderEmulator.abandonOpenSequence`.
 /// - **A resize sends the child nothing.** Every resize is muted
 ///   (`GhosttyTerminal.resize(cols:rows:muted:)`), so a child that asked for
-///   in-band size reports with mode 2048 gets none from the daemon, as it got
-///   none from the SwiftTerm emulator, which has no mode 2048. While a viewer
-///   holds the pty the viewer answers for the terminal, and the daemon must
-///   not write into the child's input; while the daemon holds it, the child
-///   learns the size from `SIGWINCH`.
+///   in-band size reports with mode 2048 gets none from the daemon. While a
+///   viewer holds the pty the viewer answers for the terminal, and the daemon
+///   must not write into the child's input; while the daemon holds it, the
+///   child learns the size from `SIGWINCH`.
 /// - **No reading feeds the terminal.** Modes are read with `mode(_:ansi:)`
 ///   and the snapshot writer feeds only an in-process clone, so the snapshot
 ///   needs no wait for the child's sequence to end: a sequence left open is
@@ -69,14 +66,14 @@ import enum TBDShared.ProgramStatusProtocol
 ///   exception is a sequence longer than libghostty keeps the bytes of, which
 ///   the writer can only end with an opener that drops the rest:
 ///   `snapshotNeedsSequenceBoundary` is true for exactly that case, so the
-///   reader waits only for an over-long sequence to end, where under the
-///   SwiftTerm emulator it waits for any.
+///   reader waits only for an over-long sequence to end.
 final class GhosttyHolderEmulator: HolderEmulator {
     private static let logger = Logger(subsystem: "com.tbd.daemon", category: "holder")
 
     /// Builds the libghostty terminal: columns, rows, scrollback lines and the
-    /// callbacks. A seam, so a test can make construction fail and reach
-    /// `HolderEmulatorKind`'s fallback; production passes `makeTerminal`.
+    /// callbacks. A seam, so a test can make construction fail and reach the
+    /// reader's failure (`HolderReader.init` throws); production passes
+    /// `makeTerminal`.
     typealias TerminalFactory = @Sendable (
         _ columns: Int, _ rows: Int, _ scrollback: Int, _ callbacks: GhosttyTerminalCallbacks
     ) throws -> TBDGhosttyCore.GhosttyTerminal
@@ -109,8 +106,7 @@ final class GhosttyHolderEmulator: HolderEmulator {
     let kind: HolderEmulatorKind = .ghostty
 
     /// Throws what the factory throws, when libghostty cannot make the
-    /// terminal. `HolderEmulatorKind.makeEmulator` then builds the SwiftTerm
-    /// emulator instead.
+    /// terminal. The reader being built then fails with it.
     init(
         ledger: HolderEmulatorLedger,
         sessionID: UUID,
@@ -134,9 +130,8 @@ final class GhosttyHolderEmulator: HolderEmulator {
     /// `writePty` runs after the terminal's lock drops, but every other call
     /// that produced a reply waits for it, the drain thread's next `feed`
     /// included. The reply sink is the reader's bounded, best-effort pty write,
-    /// the same sink the SwiftTerm emulator writes to from inside its parse, so
-    /// a child that is not reading its input costs at most that write's budget
-    /// before the reply is dropped and logged.
+    /// so a child that is not reading its input costs at most that write's
+    /// budget before the reply is dropped and logged.
     private static func callbacks(
         ledger: HolderEmulatorLedger,
         programStatus: HolderProgramStatusTap?,
@@ -151,8 +146,7 @@ final class GhosttyHolderEmulator: HolderEmulator {
         }
         return GhosttyTerminalCallbacks(
             writePty: { bytes in
-                // In parse order: the answer rides with the replies around it,
-                // as the SwiftTerm emulator writes its answer inside the parse.
+                // In parse order: the answer rides with the replies around it.
                 let swapped = ProgramStatusProbeAnswer.swappingLibghosttyAnswers(in: bytes, with: probeReply)
                 if probeReply != nil {
                     for _ in 0..<swapped.answers { ledger.recordProbeAnswered() }
@@ -199,9 +193,9 @@ final class GhosttyHolderEmulator: HolderEmulator {
     private static let abandonSequence: [UInt8] = [0x18] + Array("\u{1b}]8;;\u{1b}\\".utf8)
 
     /// Muted, on every call, so libghostty's in-band size report (mode 2048)
-    /// never reaches the child from the daemon, as none ever did from the
-    /// SwiftTerm emulator. A viewer that holds the pty answers for the
-    /// terminal, and the daemon must not write into the child's input then.
+    /// never reaches the child from the daemon. A viewer that holds the pty
+    /// answers for the terminal, and the daemon must not write into the
+    /// child's input then.
     func resize(columns: Int, rows: Int) {
         terminal.resize(cols: max(1, columns), rows: max(1, rows), muted: true)
     }
@@ -254,10 +248,10 @@ final class GhosttyHolderEmulator: HolderEmulator {
         }
     }
 
-    /// The handback writer's bytes, which rebuild the terminal in a libghostty
-    /// or a SwiftTerm viewer. The writer takes the terminal's lock itself and
-    /// only reads the live terminal, so nothing reaches the child and the
-    /// ledger is not stamped.
+    /// The handback writer's bytes, which rebuild the terminal in a fresh
+    /// viewer. The writer takes the terminal's lock itself and only reads the
+    /// live terminal, so nothing reaches the child and the ledger is not
+    /// stamped.
     ///
     /// When the writer fails, the attach still goes ahead: the error is logged
     /// and the viewer gets the writer's reset prelude alone, which every
