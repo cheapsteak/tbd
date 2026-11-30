@@ -56,9 +56,10 @@
 #
 # A library's artifacts are built from three things: its own source directory,
 # the modules of the first-party libraries it depends on, and what every library
-# is built from — the manifest and the resolved dependency set. (The toolchain
-# and the job's CI_SWIFTPM_FLAGS are in the cache key, so a restored entry
-# always matches them.) So the answer is:
+# is built from — the manifest, the resolved dependency set, and the compile
+# flags `scripts/swift-safe` adds to every compile command. (The toolchain and
+# the job's CI_SWIFTPM_FLAGS are in the cache key, so a restored entry always
+# matches them.) So the answer is:
 #
 #   - every library, when a path every library is built from changed
 #     (`SHARED_PATHS` below);
@@ -159,11 +160,10 @@ set -uo pipefail
 # claims the directory; its dependencies here are exactly its first-party
 # dependencies there, and each of those is in this table; and none of its
 # source files imports a first-party module its declared dependencies do not
-# reach. A dependency that is no row here is covered another way or not at all:
-# GhosttyVt, the binary target TBDGhosttyCore and TBDGhosttyTerminal link, is
-# pinned by URL and checksum in `Package.swift`, and every external product is
-# pinned in `Package.resolved`, both of which are `SHARED_PATHS`. The harness
-# fails on any other.
+# reach. A dependency that is no row here must be pinned by a shared path
+# instead: GhosttyVt, the binary target TBDGhosttyCore and TBDGhosttyTerminal
+# link, is pinned by URL and checksum in `Package.swift`, and every external
+# product is pinned in `Package.resolved`. The harness fails on any other kind.
 #
 # `Sources/TBDDaemon` does not name the `TBDDaemon` target: it is where the
 # TBDDaemonLib *library* lives (`path: "Sources/TBDDaemon"` in `Package.swift`),
@@ -192,7 +192,8 @@ WIPE_MODULES=(
 # What every library above is built from, so a change to any of them answers
 # every library. `Package.swift` and `Package.resolved` can move a library's
 # module boundary or its dependencies without touching a single file under
-# `Sources/`.
+# `Sources/`. `scripts/swift-safe` adds flags to every compile command — the
+# link SDK, for one — so a change to it recompiles every module.
 #
 # The compared paths are the table's source directories followed by these, in
 # that order, one marker line each. The cache-save decision step in
@@ -204,6 +205,7 @@ WIPE_MODULES=(
 SHARED_PATHS=(
   Package.swift
   Package.resolved
+  scripts/swift-safe
 )
 
 MARKER_HEADER_PREFIX='#'

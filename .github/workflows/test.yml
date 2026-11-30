@@ -697,7 +697,10 @@ jobs:
             exit 0
           fi
           # The first-party libraries whose interface changes cascade into every
-          # downstream module, plus the package manifests. This list is the same
+          # downstream module, plus what every library is built from: the
+          # package manifests and `scripts/swift-safe`, which adds flags to
+          # every compile command, so that a change to it recompiles every
+          # module as a manifest change does. This list is the same
           # set of paths `scripts/ci/first-party-wipe-needed.sh --list-paths`
           # prints, and the two MUST stay identical — both answer "did a
           # first-party library move?" and a run that answers them differently
@@ -721,10 +724,10 @@ jobs:
           # has landed on the base since.
           status=0
           git diff --quiet "origin/$BASE_REF...HEAD" -- \
-            Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved || status=$?
+            Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved scripts/swift-safe || status=$?
           case "$status" in
-            0) decide false "no first-party library or package-manifest change" ;;
-            1) decide true "touched a first-party library or the package manifest" ;;
+            0) decide false "no first-party library, package-manifest or swift-safe change" ;;
+            1) decide true "touched a first-party library, the package manifest or swift-safe" ;;
             *) echo "::warning::git diff against origin/$BASE_REF failed ($status); this run will not save a cache."
                decide false "git diff failed" ;;
           esac
@@ -822,7 +825,20 @@ jobs:
           # `…-deps-<hash>-` prefix. They build with SwiftPM's defaults, so what
           # they take from an entry is its dependency checkouts, and those do
           # not depend on the flags.
-          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          #
+          # The `-src-` hash covers `scripts/swift-safe` as well as the
+          # sources, because the wrapper adds flags of its own to every compile
+          # command, and an entry built under other ones compiles again in full
+          # just as one built with other CI_SWIFTPM_FLAGS does. A change to
+          # those flags that touches no source file would otherwise keep the old
+          # key, and the cost is measured: #1525 changed them, and its runs and
+          # its merge to main restored the old entry by an exact hit, compiled
+          # every module, and skipped the save, which left that entry in place
+          # as main's — 7 full rebuilds, 166 build-minutes. It is in the key
+          # only, not the fallback prefix, so a change to the wrapper still
+          # restores the dependency checkouts by prefix, and, missing the exact
+          # key, leaves the save below free to store a fresh entry.
+          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'scripts/swift-safe') }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
 
@@ -875,8 +891,9 @@ jobs:
       # `scripts/ci/first-party-wipe-needed.sh` compares it against the tree
       # being built now and answers `skip`, or `wipe` and the libraries to
       # remove: those whose own sources changed, every library that depends on
-      # one of them, and all of them when the manifest or the resolved
-      # dependency set changed. A library it leaves out was built from
+      # one of them, and all of them when the manifest, the resolved
+      # dependency set or `scripts/swift-safe`, which adds flags to every
+      # compile command, changed. A library it leaves out was built from
       # byte-identical sources on top of byte-identical dependencies, so its
       # archive and its module are both current; why that keeps the marker
       # true for the entry this run saves is in the script's header. Every
@@ -1177,10 +1194,11 @@ jobs:
       #    stands between a fresh PR and a cold build. A `workflow_dispatch`
       #    never saves, because nothing can read what it would write — see the
       #    restore step above.
-      #  - For a `pull_request`, whether it touched a first-party library or the
-      #    package manifest. The primary key hashes every source file, so a PR's
-      #    own entry is restorable by that same PR's later pushes and by nothing
-      #    else; it earns 1.5 GB of a 10 GB store only when the next push would
+      #  - For a `pull_request`, whether it touched a first-party library, the
+      #    package manifest or `scripts/swift-safe`. The primary key hashes
+      #    every source file and `scripts/swift-safe`, so a PR's own entry is
+      #    restorable by that same PR's later pushes and by nothing else; it
+      #    earns 1.5 GB of a 10 GB store only when the next push would
       #    otherwise rebuild nearly everything. Touching TBDKernel, TBDShared,
       #    TBDDaemonLib or TBDTerminalSerialization is exactly that case — an
       #    interface change cascades into every downstream module, and this job
@@ -1191,10 +1209,11 @@ jobs:
       #    the dependency set the restore-keys prefix is scoped to, which leaves
       #    main's entry no longer a fallback this PR can use at all; touching
       #    Package.swift re-plans the build graph, which cascades the way a
-      #    library change does. A PR
-      #    that touches neither rebuilds a small delta on top of main's entry
-      #    for about what restoring its own would have cost, so it keeps main's
-      #    entry alive for everyone instead of evicting it.
+      #    library change does, and touching `scripts/swift-safe` changes the
+      #    flags every compile command carries, which recompiles every module.
+      #    A PR that touches none of these rebuilds a small delta on top of
+      #    main's entry for about what restoring its own would have cost, so it
+      #    keeps main's entry alive for everyone instead of evicting it.
       #
       # A pull request's save happens here too, for one policy in one step and
       # because the PR runs it adds are the ones a next push wants most. A

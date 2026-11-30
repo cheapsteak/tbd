@@ -82,7 +82,7 @@ mkrepo() {
            "$d/Sources/TBDDaemon/Server" \
            "$d/Sources/TBDTerminalSerialization" "$d/Sources/TBDGhosttyCore" \
            "$d/Sources/TBDGhosttyTerminal" "$d/Sources/TBDGhosttyShaderTypes/include" \
-           "$d/Sources/TBDApp" "$d/Tests/TBDDaemonTests"
+           "$d/Sources/TBDApp" "$d/Tests/TBDDaemonTests" "$d/scripts"
   echo "public enum Kernel {}"        > "$d/Sources/TBDKernel/Kernel.swift"
   echo "public struct Shared {}"      > "$d/Sources/TBDShared/Shared.swift"
   echo "struct Router {}"             > "$d/Sources/TBDDaemon/Server/Router.swift"
@@ -95,6 +95,7 @@ mkrepo() {
   echo "import Testing"               > "$d/Tests/TBDDaemonTests/DaemonTests.swift"
   echo "// swift-tools-version:6.0"   > "$d/Package.swift"
   echo '{"pins":[]}'                  > "$d/Package.resolved"
+  echo "#!/usr/bin/env python3"       > "$d/scripts/swift-safe"
   (
     cd "$d" || exit 1
     git -c init.defaultBranch=main init -q .
@@ -324,8 +325,9 @@ test_one_corrupted_id_wipes_that_library_and_its_dependents() {
 }
 
 # A manifest change can move a library's module boundary without touching a
-# single file under `Sources/`, so the manifest and the resolved file answer
-# every library — and do so even beside a change that alone would answer less.
+# single file under `Sources/`, and `scripts/swift-safe` adds flags to every
+# compile command, so these three answer every library — and do so even beside
+# a change that alone would answer less.
 test_package_swift_change_wipes_every_library() {
   decide_after_changes "Package.swift"
   assert_eq "a Package.swift change wipes every library" "wipe $ALL" "$RUN_OUT"
@@ -336,6 +338,12 @@ test_package_resolved_change_wipes_every_library() {
   decide_after_changes "Package.resolved"
   assert_eq "a Package.resolved change wipes every library" "wipe $ALL" "$RUN_OUT"
   assert_contains "the reason names the resolved file" "$RUN_ERR" "Package.resolved"
+}
+
+test_swift_safe_change_wipes_every_library() {
+  decide_after_changes "scripts/swift-safe"
+  assert_eq "a scripts/swift-safe change wipes every library" "wipe $ALL" "$RUN_OUT"
+  assert_contains "the reason names the wrapper" "$RUN_ERR" "scripts/swift-safe"
 }
 
 test_shared_path_beside_a_library_change_wipes_every_library() {
@@ -465,6 +473,7 @@ test_compared_paths_resolve_in_this_repository() {
   assert_contains "TBDGhosttyCore resolves here" "$out" "Sources/TBDGhosttyCore "
   assert_contains "TBDGhosttyTerminal resolves here" "$out" "Sources/TBDGhosttyTerminal "
   assert_contains "TBDGhosttyShaderTypes resolves here" "$out" "Sources/TBDGhosttyShaderTypes "
+  assert_contains "scripts/swift-safe resolves here" "$out" "scripts/swift-safe "
 }
 
 # ---------------------------------------------------------------------------
@@ -503,7 +512,7 @@ test_the_listings_describe_the_table() {
   assert_eq "--list-paths begins with the table's directories" \
     "$(printf '%s\n' "$modules" | awk '{ print $2 }')" "$(printf '%s\n' "$paths" | head -n 7)"
   assert_eq "--list-paths ends with what every library is built from" \
-    "Package.swift Package.resolved" "$(printf '%s\n' "$paths" | tail -n +8 | tr '\n' ' ' | sed 's/ $//')"
+    "Package.swift Package.resolved scripts/swift-safe" "$(printf '%s\n' "$paths" | tail -n +8 | tr '\n' ' ' | sed 's/ $//')"
 }
 
 # ---------------------------------------------------------------------------

@@ -4,9 +4,10 @@
 #
 # WHY THIS EXISTS. The `test` job saves its ~1.5 GB SwiftPM cache entry only
 # when the run is a push to main, or a pull request that touched a first-party
-# library or the package manifest. Half of that decision is a shell step
-# (`Decide whether this run may save the SwiftPM cache`) and half is the save
-# step's `if:` expression. Get either wrong in the "never save" direction and
+# library, the package manifest or `scripts/swift-safe`. Half of that decision
+# is a shell step (`Decide whether this run may save the SwiftPM cache`) and
+# half is the save step's `if:` expression. Get either wrong in the "never save"
+# direction and
 # nothing goes red — every later run simply restores nothing and pays a ~12
 # minute cold build, for as long as it takes someone to notice. Get it wrong in
 # the "always save" direction and the 10 GB store churns main's entry out again.
@@ -14,9 +15,9 @@
 # exercised here instead. The same holds for WHEN it saves — right after the
 # build and the marker recording, before any test pass, so that a run cancelled
 # during its tests has still saved — and the step order is pinned here too. So
-# is WHAT the key names: the `test` job's build flags, without which an entry
-# compiled with other flags would be restored and, on an exact hit, never
-# replaced.
+# is WHAT the key names: the `test` job's build flags and `scripts/swift-safe`,
+# which adds flags of its own, without which an entry compiled with other flags
+# would be restored and, on an exact hit, never replaced.
 #
 # NOTHING HERE TOUCHES A REAL REPO, REMOTE OR CACHE, with one deliberate
 # exception noted below. Each case builds a throwaway git repo in a temp dir,
@@ -143,7 +144,7 @@ mkrepo() {
   mkdir -p "$root/Sources/TBDKernel" "$root/Sources/TBDShared" "$root/Sources/TBDDaemon/Server" \
            "$root/Sources/TBDTerminalSerialization" "$root/Sources/TBDGhosttyCore" \
            "$root/Sources/TBDGhosttyTerminal" "$root/Sources/TBDGhosttyShaderTypes/include" \
-           "$root/Sources/TBDApp" "$root/docs"
+           "$root/Sources/TBDApp" "$root/docs" "$root/scripts"
   echo base > "$root/Sources/TBDKernel/Base.swift"
   echo base > "$root/Sources/TBDShared/Base.swift"
   # TBDDaemonLib's sources, under the directory Package.swift gives that target.
@@ -157,6 +158,7 @@ mkrepo() {
   echo base > "$root/docs/notes.md"
   echo base > "$root/Package.swift"
   echo base > "$root/Package.resolved"
+  echo base > "$root/scripts/swift-safe"
   "${GIT_FIXTURE[@]}" -C "$root" add -A
   "${GIT_FIXTURE[@]}" -C "$root" commit -q -m base
   git -C "$root" update-ref refs/remotes/origin/main HEAD
@@ -217,7 +219,7 @@ with_repo() {
 test_the_extraction_found_the_real_step() {
   local script; script="$(cat "$SCRIPT")"
   assert_contains "extracted the step's shell" "$script" 'library_touched'
-  assert_contains "and the paths it gates on" "$script" 'Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved'
+  assert_contains "and the paths it gates on" "$script" 'Sources/TBDKernel Sources/TBDShared Sources/TBDDaemon Sources/TBDTerminalSerialization Sources/TBDGhosttyCore Sources/TBDGhosttyTerminal Sources/TBDGhosttyShaderTypes Package.swift Package.resolved scripts/swift-safe'
   assert_contains "and the three-dot diff" "$script" 'origin/$BASE_REF...HEAD'
 }
 
@@ -358,6 +360,14 @@ case_package_swift() {
   assert_eq "Package.swift -> true" "true" "$(decision "$1" pull_request main)"
 }
 
+# `scripts/swift-safe` adds flags to every compile command, so a change to it
+# recompiles every module the way a manifest change does, and earns the entry.
+test_a_pr_touching_swift_safe_answers_true() { with_repo case_swift_safe; }
+case_swift_safe() {
+  change_file "$1" scripts/swift-safe
+  assert_eq "scripts/swift-safe -> true" "true" "$(decision "$1" pull_request main)"
+}
+
 # The discriminating half. A first-party source change that is NOT one of the
 # gated directories must still answer false, or the gate is just "any change".
 test_a_pr_touching_another_first_party_target_answers_false() { with_repo case_app; }
@@ -484,8 +494,8 @@ restore_keys() {
 }
 
 # `keyed` when the key and its one fallback prefix both carry the build flags,
-# the prefix ending with them and being the key's own prefix; otherwise what is
-# wrong.
+# the prefix ending with them and being the key's own prefix, and the key's
+# `-src-` hash covering `scripts/swift-safe`; otherwise what is wrong.
 key_verdict() {
   local keys key prefix
   keys="$(restore_keys "${1:-$WORKFLOW}")"
@@ -496,18 +506,21 @@ key_verdict() {
   if [[ "$key" != *"$FLAGS_SEGMENT"* ]]; then echo "key lacks the flags"; return; fi
   if [[ "$prefix" != *"$FLAGS_SEGMENT" ]]; then echo "prefix lacks the flags"; return; fi
   if [[ "$key" != "$prefix"* ]]; then echo "prefix is not the key's"; return; fi
+  if [[ "${key#*-src-}" != *"'scripts/swift-safe'"* ]]; then echo "key lacks swift-safe"; return; fi
   echo "keyed"
 }
 
 # WHAT the key names. Every compile command carries the `test` job's
-# CI_SWIFTPM_FLAGS, so an entry built with other flags is compiled again in
-# full, and an exact-key hit on one would also skip the save (`cache-hit`):
-# every later run with the same sources would restore it and compile everything
-# again. Nothing goes red for that either, so the key and its fallback prefix
-# must both carry the flags.
+# CI_SWIFTPM_FLAGS and the flags `scripts/swift-safe` adds, so an entry built
+# with other flags is compiled again in full, and an exact-key hit on one would
+# also skip the save (`cache-hit`): every later run with the same sources would
+# restore it and compile everything again. Nothing goes red for that either, so
+# the key and its fallback prefix must both carry CI_SWIFTPM_FLAGS, and the
+# key's source hash must cover the wrapper. The wrapper stays out of the
+# prefix, which only has to scope the dependency checkouts.
 test_the_cache_key_carries_the_build_flags() {
   local d
-  assert_eq "the key and its fallback prefix both carry the build flags" "keyed" "$(key_verdict)"
+  assert_eq "the key and its fallback prefix both carry the build flags, and the key the wrapper" "keyed" "$(key_verdict)"
   d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
   FIXTURE_ROOTS+=("$d")
   # MUTATION: the fallback prefix without them, which restores an entry
@@ -519,6 +532,11 @@ test_the_cache_key_carries_the_build_flags() {
   sed 's/-flags-\${{ env\.CI_SWIFTPM_FLAGS }}-src-/-src-/' "$WORKFLOW" > "$d/key.yml"
   assert_eq "mutation: a key without the flags is caught" "key lacks the flags" \
     "$(key_verdict "$d/key.yml")"
+  # MUTATION: the key's source hash without the wrapper, so a change to the
+  # flags it adds keeps the old key and its exact hit.
+  sed "s/, 'scripts\/swift-safe') }}\$/) }}/" "$WORKFLOW" > "$d/wrapper.yml"
+  assert_eq "mutation: a key whose source hash leaves out scripts/swift-safe is caught" "key lacks swift-safe" \
+    "$(key_verdict "$d/wrapper.yml")"
 }
 
 # --- run ---------------------------------------------------------------------
