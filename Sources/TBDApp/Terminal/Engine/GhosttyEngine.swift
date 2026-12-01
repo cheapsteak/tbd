@@ -189,8 +189,9 @@ final class GhosttyEngine: TerminalEngine {
 
     // MARK: - The view's hooks
 
-    /// SwiftTerm's link detection for the ⌘-hover underline, which keeps the screen it last read.
-    private let hoverLinks = SwiftTermLinkDetector.HoverLinks()
+    /// The link detection for the ⌘-hover underline, which keeps the lines it built from the
+    /// screen it last read.
+    private let hoverLinks = TerminalLinkDetector.HoverLinks()
 
     private func installForwarders() {
         terminalView.onSend = { [weak self] bytes in
@@ -308,7 +309,7 @@ final class GhosttyEngine: TerminalEngine {
             }
             return .opened
         }
-        guard !clicked.activatesWindow, let link = SwiftTermLinkDetector.link(in: clicked) else { return .nothing }
+        guard !clicked.activatesWindow, let link = TerminalLinkDetector.link(in: clicked) else { return .nothing }
         return .opensOnRelease(open: { [weak self] in
             guard let self else { return }
             ghosttyEngineLog.debug("file-click[mouseUp/detected]: \(link, privacy: .public)")
