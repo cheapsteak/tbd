@@ -9,6 +9,7 @@
  */
 
 import type { HostEnv } from '../env.ts';
+import type { OpenResult } from '../host.ts';
 import type { PhoneGroupLayout, PhoneRow, PhoneSessionRef } from '../protocol/types.ts';
 import { emptyPrompts } from './prompts.ts';
 import type { PromptsState } from './prompts.ts';
@@ -43,15 +44,36 @@ export type MenuState = { name: 'account'; askProfileID: string | null } | { nam
  * - `{ worktreeID, toast }`: waits for the worktree row with that ID to list a session, and
  *   opens its first one. `toast` is a template: when it is not null, opening shows it with
  *   every `{name}` replaced by the row's name, so `'Created {name}'` reads "Created fix-login".
+ * - `{ worktreeID, terminalID, link: true, requestID }` (`LinkOpen`): a worktree link the user
+ *   opened, which the loader passed on in its `open` request `requestID` (`onOpen` in
+ *   `actions/shell.ts`). It waits for the worktree's row, and opens the tab `terminalID` names
+ *   when the row lists it, and the row's first session otherwise. A row that lists no session
+ *   may be a worktree just made, whose first session is still on its way, so it waits on, with
+ *   `seenEmpty` set; when a list that arrives later still shows the row with no session, or
+ *   `EMPTY_ROW_WAIT_MS` passes with none, as for a worktree with only shell tabs, it opens
+ *   nothing and toasts so (`followLink` in `events.ts`). Once the list is
+ *   complete without the row, it is dropped as `missing`. Either way the list's answer goes in
+ *   `linkAnswer`. It matches IDs whatever the case of their letters, since a link may carry a
+ *   UUID in either case.
  *
  * Opening it clears `pendingOpen`. So does a navigation the user makes, `openSession` or a move
  * to another history entry (`onRoute` in `actions/shell.ts`), so a fork or create the user has
  * moved away from never takes them to it. A navigation made while the fork or create is still
  * in flight counts too, though no open waits yet: its action takes a mark (`navMark`) when it
  * sends the request and passes it to `openPending` with the reply, which drops the open when the
- * user has navigated since (`nav`).
+ * user has navigated since (`nav`). A link open that leaves `pendingOpen` any way but through
+ * `linkAnswer` is answered `cancelled`.
  */
-export type PendingOpen = { ref: PhoneSessionRef; restore?: true } | { worktreeID: string; toast: string | null };
+export type PendingOpen = { ref: PhoneSessionRef; restore?: true } | { worktreeID: string; toast: string | null } | LinkOpen;
+
+/**
+ * A worktree link the user opened, waiting for the list (`PendingOpen`). `seenEmpty` is set
+ * once the laptop's current list has shown its row with no session.
+ */
+export type LinkOpen = { worktreeID: string; terminalID: string | null; link: true; requestID: number; seenEmpty?: true };
+
+/** How the list settled a link open (`UIState.linkAnswer`). A cancel is the shell's to tell. */
+export type LinkAnswer = { requestID: number; result: Exclude<OpenResult, 'cancelled'> };
 
 export interface UIState {
   route: Route;
@@ -66,9 +88,16 @@ export interface UIState {
   toast: { id: number; text: string } | null;
   pendingOpen: PendingOpen | null;
   /**
-   * How many navigations the user has made: each `openSession` that changed the route, and each
+   * How the list settled the last link open it settled (`LinkOpen`), or null before the first.
+   * Each answer is a new object, so the shell sends the loader one whenever this changes
+   * (`actions/shell.ts`).
+   */
+  linkAnswer: LinkAnswer | null;
+  /**
+   * How many navigations the user has made: each `openSession` that changed the route, each
    * move to a history entry (`onRoute`), the back chevron's included, even onto the screen that
-   * shows. A route change an event or a pending open makes does not count. `navMark` reads it.
+   * shows, and each worktree link the user opened (`onOpen`). A route change an event or a
+   * pending open makes does not count. `navMark` reads it.
    */
   nav: number;
   /** Why the laptop refused the last action on a session, shown with it, by `refKey` of the session. */
@@ -103,8 +132,14 @@ export interface AppState {
    * and stays true across drops, so the list stays on screen while the loader reconnects.
    * `error` is a refused subscribe's message, shown with "Try again" while `subscribed` is false.
    * It clears when the next subscribe goes out, from a channel up or from "Try again".
+   *
+   * `current` says the list is the laptop's as of this connection: since the latest channel up,
+   * a subscribe has answered with a snapshot, or with a replay whose missed events have all
+   * arrived. It turns false at each channel up and down. A list kept from before a drop may lack
+   * what the laptop made while the phone was away, so a link open is answered `missing` only
+   * while `current` holds (`followLink` in `events.ts`).
    */
-  conn: { up: boolean; subscribed: boolean; error: string | null };
+  conn: { up: boolean; subscribed: boolean; error: string | null; current: boolean };
   /** The loader's view of the screen, null until its first `env` message. */
   env: HostEnv | null;
   sessions: SessionsData;
@@ -136,7 +171,7 @@ export function emptyRecord<V>(): Record<string, V> {
 
 export function initialState(): AppState {
   return {
-    conn: { up: false, subscribed: false, error: null },
+    conn: { up: false, subscribed: false, error: null, current: false },
     env: null,
     sessions: { layout: [], rows: emptyRecord() },
     ui: {
@@ -148,6 +183,7 @@ export function initialState(): AppState {
       lastRowID: null,
       toast: null,
       pendingOpen: null,
+      linkAnswer: null,
       nav: 0,
       refusal: emptyRecord(),
       drafts: emptyRecord(),

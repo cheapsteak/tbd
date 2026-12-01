@@ -3,6 +3,12 @@
 // connection with its header strip and app frame. Which screen follows what is decided in
 // views.js; the work is done by the modules it wires together. The app frame's history entries
 // are history.js's: each new frame is attached to the page's history, and its requests go there.
+//
+// A worktree link arrives as a hand-off fragment (`#open=…`) or through Open a link… in the
+// strip's menu. The page holds it in memory (openRequest.js), picks a laptop for it, and sends
+// it to each app frame of that laptop after the frame's first route, until the app answers.
+// When the app has no such worktree, a sheet offers the other paired laptops
+// (docs/specs/2026-11-24-phone-worktree-links-design.md).
 
 import { systemClock, withVisibleTimeout } from './clock.js';
 import { LaptopConnection } from './connection.js';
@@ -11,16 +17,18 @@ import { AppFrame, readEnv } from './frame.js';
 import { PageHistory, windowHistory } from './history.js';
 import { unwrapPhoneKeyPair } from './keys.js';
 import {
-  deviceNameFromUserAgent, linkErrorMessage, normalizeDeviceName, readPairingLink, takePairingFragment,
+  deviceNameFromUserAgent, handOffURL, hasOpenFragment, linkErrorMessage, normalizeDeviceName, openLinkErrorMessage,
+  readPairingLink, readWorktreeLink, takeOpenFragment, takePairingFragment,
 } from './links.js';
 import { MESSAGES } from './messages.js';
+import { OpenRequests } from './openRequest.js';
 import { PairingError, startPairing } from './pairing.js';
 import { checkPresence } from './presence.js';
 import { startScanner } from './qr.js';
 import { laptopIDFromKey, openStore } from './store.js';
 import {
   h, renderCode, renderConfirm, renderConnecting, renderLaptops, renderLinkSheet, renderLoading, renderMenu, renderMessage,
-  renderName, renderPairStart, renderPaste, renderStrip,
+  renderMissingSheet, renderName, renderNotPaired, renderPairStart, renderPaste, renderStrip,
 } from './ui.js';
 import {
   bootRoute, connectionScreen, fatalScreen, lastConnectedText, pairingFailureScreen, presenceLine, sortLaptops,
@@ -39,6 +47,8 @@ import {
 /** @typedef {import('./history.js').FrameHistory} FrameHistory */
 /** @typedef {import('./pairing.js').PairingFailure} PairingFailure */
 /** @typedef {import('./links.js').PairingLinkData} PairingLinkData */
+/** @typedef {import('./links.js').OpenTarget} OpenTarget */
+/** @typedef {import('./frame.js').OpenResult} OpenResult */
 /** @typedef {import('./presence.js').FetchLike} FetchLike */
 /** @typedef {import('./presence.js').PresenceChecks} PresenceChecks */
 /** @typedef {import('./ui.js').RowHandle} RowHandle */
@@ -48,6 +58,19 @@ import {
  * is drawn; from then on its nodes stay in the strip until it closes. `recheck` asks the relay
  * for every laptop's presence again (`checkPresence`), and `abort` cancels what is still out.
  * @typedef {{ abort(): void, recheck(): void, nodes: HTMLElement[] }} Menu
+ */
+
+/**
+ * A link taken out of the page's address: a pairing link, or a worktree link's target.
+ * @typedef {{ kind: 'pair', link: string } | { kind: 'open', target: OpenTarget }} AddressLink
+ */
+
+/**
+ * The sheet over the app frame, if one shows: the link sheet or the missing-worktree sheet. Its
+ * nodes, what a dismissal (Cancel, Close, a tap on the scrim, Escape) does, what closing it
+ * undoes, and how it asks for presence again on a return to the page.
+ * @typedef {{ kind: 'link' | 'missing', nodes: HTMLElement[], dismiss: () => void, leave: () => void,
+ *   recheck: () => void }} Sheet
  */
 
 /**
@@ -78,21 +101,21 @@ const RELAY_HELP = 'Check that this phone is online. If it is, the relay may be 
 export async function boot(options) {
   const win = options.window;
   if (isFramed(win)) return;
-  // The pairing secret leaves the address bar, and the history entry, before anything else.
-  // A link opened while the page is already open only changes the fragment, so the page does
-  // not load again: it is taken out of the address the moment it arrives, whatever the page
-  // is doing (still opening the store, or showing that the store is lost), and only then
-  // does the page decide whether to act on it.
+  // The pairing secret, or a worktree link's IDs, leave the address bar, and the history entry,
+  // before anything else. A link opened while the page is already open only changes the
+  // fragment, so the page does not load again: it is taken out of the address the moment it
+  // arrives, whatever the page is doing (still opening the store, or showing that the store is
+  // lost), and only then does the page decide whether to act on it.
   const link = takeLinkFromAddress(win);
   /** @type {LoaderPage | null} */
   let page = null;
   win.addEventListener('hashchange', () => {
     const opened = takeLinkFromAddress(win);
-    if (opened !== null) page?.openLink(opened);
+    if (opened !== null && page !== null) takeAddressLink(page, opened);
   });
   page = new LoaderPage(options);
   page.showLoading();
-  if (link !== null) page.openLink(link);
+  if (link !== null) takeAddressLink(page, link);
   let store;
   try {
     store = await withVisibleTimeout(
@@ -105,15 +128,38 @@ export async function boot(options) {
 }
 
 /**
- * Takes a pairing link (`#p=…`) out of the page's address, replacing the history entry, so
- * the secret is in neither the address bar nor the history.
+ * Takes a pairing link (`#p=…`) or a hand-off fragment (`#open=…`) out of the page's address,
+ * replacing the history entry, so neither the secret nor the worktree is left in the address
+ * bar or the history. A hand-off fragment goes even when its IDs fail the rule.
+ *
+ * A pairing link's entry is left with no state: the page removes the app frame before it acts
+ * on the link. A hand-off fragment's entry keeps its state, because the app frame stays: under
+ * a running app, the `popstate` that came with the link has already made the entry this
+ * laptop's, with the screen of the entry before it (history.js).
  * @param {Window} win
- * @returns {string | null} the link, or null when the address holds none
+ * @returns {AddressLink | null} the link, or null when the address holds none to act on
  */
 function takeLinkFromAddress(win) {
-  const { link, cleanURL } = takePairingFragment(win.location.href);
-  if (link !== null) win.history.replaceState(null, '', cleanURL);
-  return link;
+  const href = win.location.href;
+  const pairing = takePairingFragment(href);
+  if (pairing.link !== null) {
+    win.history.replaceState(null, '', pairing.cleanURL);
+    return { kind: 'pair', link: pairing.link };
+  }
+  const { request, cleanURL } = takeOpenFragment(href);
+  if (cleanURL === href) return null;
+  win.history.replaceState(win.history.state, '', cleanURL);
+  return request === null ? null : { kind: 'open', target: request };
+}
+
+/**
+ * Hands a link from the address to the page.
+ * @param {LoaderPage} page
+ * @param {AddressLink} link
+ */
+function takeAddressLink(page, link) {
+  if (link.kind === 'pair') page.openLink(link.link);
+  else page.openWorktree(link.target);
 }
 
 /**
@@ -218,11 +264,31 @@ class LoaderPage {
   #stripHead = [];
   /** @type {HTMLButtonElement | null} */
   #stripButton = null;
-  /** @type {HTMLElement[]} */
-  #sheet = [];
+  /** @type {Sheet | null} */
+  #sheet = null;
+
+  /** The worktree link held for the app frames, in memory only. */
+  #opens = new OpenRequests();
+  /**
+   * @type {string | null} The laptop the held worktree link is for, or null while no laptop has
+   *   been chosen for it (or none is held).
+   */
+  #openLaptop = null;
+  /** Bumped by each missing-worktree sheet asked for, so a store read that ends late is dropped. */
+  #missingAsk = 0;
+  /**
+   * @type {number | null} The ID of the held worktree link whose missing-worktree sheet waits for
+   *   the link sheet to close, or null.
+   */
+  #missingAfterLink = null;
 
   /** @type {import('./pairing.js').PairingRun | null} */
   #pairing = null;
+  /**
+   * Set from the name screen until the paired laptop's connection starts or the pairing ends
+   * another way (`#leave` clears it): a worktree link that arrives meanwhile waits for that laptop.
+   */
+  #pairingUnderway = false;
 
   /** @param {BootOptions} options */
   constructor(options) {
@@ -239,7 +305,13 @@ class LoaderPage {
     this.#probe = element(this.#doc, 'safe-probe');
     this.#visibility = documentVisibility(this.#doc);
     // Made with the page, so it counts every browser move, including those while no frame runs.
-    this.#history = new PageHistory({ port: windowHistory(this.#win) });
+    // A worktree link followed under a running app moves the browser to an entry whose address
+    // still holds the link's fragment: its `popstate` comes before the `hashchange` that takes
+    // the fragment out.
+    this.#history = new PageHistory({
+      port: windowHistory(this.#win),
+      isLinkEntry: () => hasOpenFragment(this.#win.location.href),
+    });
 
     this.#doc.addEventListener('visibilitychange', () => {
       if (this.#doc.visibilityState === 'visible') this.#resume();
@@ -277,6 +349,23 @@ class LoaderPage {
   }
 
   /**
+   * A worktree link, already taken out of the page's address. It replaces any link held. When
+   * a laptop shows, the link is for that laptop, and goes to its app at once if the app runs.
+   * When none shows, the page routes again as a fresh start with a link does (`#route`): from
+   * the Laptops screen, the pair screen or the not-paired screen, say. Two cases only hold it:
+   * before the store is open, since the start routes then, and while a pairing is underway (the
+   * name and code screens), so the user is never taken out of it, and the laptop paired gets
+   * the link. Once the store is lost it is dropped.
+   * @param {OpenTarget} target
+   */
+  openWorktree(target) {
+    if (this.#dead) return;
+    const laptop = this.#current;
+    this.#beginOpen(target, laptop);
+    if (laptop === null && this.#store !== null && !this.#pairingUnderway) this.#route();
+  }
+
+  /**
    * Runs the page on its open store: a pairing link that came first, or else the route.
    * @param {Store} store
    */
@@ -293,17 +382,26 @@ class LoaderPage {
     this.#route();
   }
 
-  /** Where the page goes without a link: by how many laptops there are. */
+  /**
+   * Where the page goes without a pairing link: by how many laptops there are, and whether a
+   * worktree link is held.
+   */
   async #route() {
     const list = await this.#loadLaptops();
     if (list === null) return;
-    const route = bootRoute(list);
-    if (route.kind === 'connect') {
-      this.#connect(route.record);
-    } else if (route.kind === 'pair') {
-      this.#showPair(null);
-    } else {
-      this.#showLaptops(list);
+    const route = bootRoute(list, { opening: this.#opens.held() !== null });
+    switch (route.kind) {
+      case 'connect':
+        this.#connect(route.record);
+        return;
+      case 'pair':
+        this.#showPair(null);
+        return;
+      case 'notPaired':
+        this.#showNotPaired();
+        return;
+      default:
+        this.#showLaptops(list, route.line === 'pick' ? MESSAGES.pickLaptop : null);
     }
   }
 
@@ -317,6 +415,7 @@ class LoaderPage {
   #leave() {
     this.#stopConnection();
     this.#cancelPairing();
+    this.#pairingUnderway = false;
     this.#current = null;
     this.#renderStrip();
     return this.#epoch;
@@ -411,8 +510,11 @@ class LoaderPage {
     if (list !== null) this.#showLaptops(list);
   }
 
-  /** @param {{ laptops: LaptopRecord[], damaged: DamagedLaptop[] }} list */
-  #showLaptops(list) {
+  /**
+   * @param {{ laptops: LaptopRecord[], damaged: DamagedLaptop[] }} list
+   * @param {string | null} [line] heads the screen, such as why to pick a laptop
+   */
+  #showLaptops(list, line = null) {
     const epoch = this.#leave();
     if (this.#dead) return;
     /** @type {Map<string, RowHandle>} Each laptop's row as now drawn, by laptop ID. */
@@ -437,7 +539,7 @@ class LoaderPage {
         ...list.laptops.map((record) => ({
           name: record.laptopName,
           line: presenceLine(presence.status(record.id), record.lastConnectedAt, now, 'list'),
-          onOpen: () => this.#connect(record),
+          onOpen: () => this.#choose(record),
           ...forgetActions(record.id),
         })),
         ...list.damaged.map((damaged) => {
@@ -445,7 +547,7 @@ class LoaderPage {
           return { name, line: { dot: null, text: MESSAGES.keyMissing(name) }, onOpen: null, ...forgetActions(damaged.key) };
         }),
       ];
-      const drawn = renderLaptops({ rows, onPair: () => this.#goPair(null) });
+      const drawn = renderLaptops({ rows, onPair: () => this.#goPair(null), line });
       rowsByID = new Map(list.laptops.map((record, i) => [record.id, drawn.rows[i]]));
       return drawn.root;
     };
@@ -564,6 +666,14 @@ class LoaderPage {
       else this.#showPair(linkErrorMessage(error));
       return;
     }
+    this.#nameNew(link);
+  }
+
+  /**
+   * The name screen for a pairing link that read, with this phone's default name.
+   * @param {PairingLinkData} link
+   */
+  #nameNew(link) {
     const nav = this.#win.navigator;
     this.#showName(link, deviceNameFromUserAgent(nav.userAgent, nav.maxTouchPoints), null);
   }
@@ -575,6 +685,7 @@ class LoaderPage {
    */
   #showName(link, value, error) {
     this.#leave();
+    this.#pairingUnderway = true;
     const { root, field } = renderName({
       laptopName: link.fields.name,
       value,
@@ -608,6 +719,7 @@ class LoaderPage {
    */
   async #pair(link, phoneName) {
     const epoch = this.#leave();
+    this.#pairingUnderway = true;
     const laptopName = link.fields.name;
     const onCancel = () => this.#goLaptops();
     this.#mount(renderCode({ laptopName, phoneName, code: null, onCancel }));
@@ -629,6 +741,7 @@ class LoaderPage {
     } catch (error) {
       if (this.#pairing !== run || epoch !== this.#epoch) return;
       this.#pairing = null;
+      this.#pairingUnderway = false;
       const reason = error instanceof PairingError ? error.reason : 'invalid';
       this.#showPairFailure(reason, link, phoneName);
       return;
@@ -658,6 +771,10 @@ class LoaderPage {
       return;
     }
     if (epoch !== this.#epoch) return;
+    // A worktree link held for another laptop ends here, as a switch to another laptop does:
+    // through Pair a laptop or a pairing link in Open a link…, the user moved to a new one. A
+    // link no laptop has been chosen for, such as one that came during the pairing, goes to it.
+    if (this.#openLaptop !== null && this.#openLaptop !== record.id) this.#endOpen();
     // The laptop's device link joins the new room just after `paired`, so a `peer-absent`
     // right away reads as connecting for a while, not offline.
     this.#connect(record, { pair: result.pair, absentGraceMs: PAIRED_GRACE_MS });
@@ -729,6 +846,8 @@ class LoaderPage {
   async #connect(record, { pair, absentGraceMs = 0 } = {}) {
     const epoch = this.#leave();
     this.#current = record;
+    // A worktree link held goes to the laptop the page connects to.
+    if (this.#opens.held() !== null) this.#openLaptop = record.id;
     this.#renderStrip();
     this.#showConnScreen('connecting');
     let keyPair = pair;
@@ -886,6 +1005,8 @@ class LoaderPage {
     this.#screen.hidden = true;
     this.#frameHost.hidden = false;
     this.#lastEnvKey = null;
+    // Events come only from the current connection, so `#current` is its laptop.
+    const laptopID = /** @type {LaptopRecord} */ (this.#current).id;
     const frame = new AppFrame({
       host: this.#frameHost,
       runnerURL: RUNNER_URL,
@@ -894,17 +1015,18 @@ class LoaderPage {
       sendApp: (body) => connection.sendApp(/** @type {Record<string, unknown>} */ (body)),
       onOpenLink: (url) => this.#showLinkSheet(url),
       onHistory: (request) => this.#frameHistory?.apply(request),
+      onOpenResult: (answer) => this.#onOpenResult(laptopID, answer),
       onFault: () => this.#endConnection('reload'),
       visibility: this.#visibility,
       clock: this.#clock,
     });
     this.#frame = frame;
-    // Events come only from the current connection, so `#current` is its laptop. The frame
-    // opens on the screen of the entry the browser is on; its route waits on the port until
-    // the app listens.
-    const laptopID = /** @type {LaptopRecord} */ (this.#current).id;
+    // The frame opens on the screen of the entry the browser is on, and then gets any worktree
+    // link held: a reload, a new bundle and a retry each send it again. Both wait on the port
+    // until the app listens.
     this.#frameHistory = this.#history.attach(laptopID, (state, move) => frame.sendRoute(state, move));
     this.#frameSha = sha256;
+    this.#sendOpen();
     this.#renderStrip();
     this.#sendEnv();
   }
@@ -1087,6 +1209,10 @@ class LoaderPage {
         onPick: () => this.#pick(record),
       })),
       onPair: () => this.#goPair(null),
+      onOpenLink: () => {
+        const laptop = this.#current;
+        if (laptop !== null) this.#showOpenPaste(laptop, null, '');
+      },
       onManage: () => this.#goLaptops(),
       onDismiss: () => this.#closeMenu(true),
     });
@@ -1146,7 +1272,205 @@ class LoaderPage {
       this.#closeMenu(true);
       return;
     }
+    this.#choose(record);
+  }
+
+  /**
+   * The user picked a laptop, on the Laptops screen or in the strip's menu. A move to another
+   * laptop than the one a held worktree link is for is a switch, and ends the link; a link that
+   * no laptop has been chosen for yet goes to the laptop picked.
+   * @param {LaptopRecord} record
+   */
+  #choose(record) {
+    if (this.#openLaptop !== null && this.#openLaptop !== record.id) this.#endOpen();
     this.#connect(record);
+  }
+
+  // --- worktree links ---------------------------------------------------------------------
+
+  /**
+   * Holds a worktree link for `laptop`, in place of any link held, and sends it to the app if
+   * the app runs. A missing-worktree sheet about the link it replaces closes.
+   * @param {OpenTarget} target
+   * @param {LaptopRecord | null} laptop the laptop the link is for, or null while none is chosen
+   */
+  #beginOpen(target, laptop) {
+    this.#opens.begin(target.worktree, target.terminal);
+    this.#openLaptop = laptop?.id ?? null;
+    if (this.#sheet?.kind === 'missing') this.#closeSheet();
+    this.#sendOpen();
+  }
+
+  /**
+   * Sends the held worktree link to the app frame, if one runs. A frame's first route has gone
+   * out by the time the frame is set, so the link always follows it.
+   */
+  #sendOpen() {
+    const open = this.#opens.forFrame();
+    if (open !== null && this.#frame !== null) this.#frame.sendOpen(open);
+  }
+
+  /** Drops the held worktree link. */
+  #endOpen() {
+    this.#opens.end();
+    this.#openLaptop = null;
+  }
+
+  /**
+   * The app's answer to a worktree link. An answer to a link that is not the one held is
+   * dropped. `opened` and `cancelled` end the link; `missing` shows the other laptops.
+   * @param {string} laptopID the laptop whose app answered
+   * @param {{ id: number, result: OpenResult }} answer
+   */
+  #onOpenResult(laptopID, { id, result }) {
+    const outcome = this.#opens.answer(id, result, laptopID);
+    if (outcome === 'done') this.#openLaptop = null;
+    else if (outcome === 'missing') this.#showMissingSheet();
+  }
+
+  /**
+   * The sheet for a worktree the current laptop does not have, drawn by the page because it
+   * owns the list of laptops: every other paired laptop, read afresh, with its status as the
+   * strip's menu shows it, and "Not here" on one that already answered so. A tap on a laptop
+   * switches to it and keeps the link; Close, the scrim and Escape end the link. A store read
+   * that fails still shows the sheet, with no laptops.
+   *
+   * It closes an open strip menu. While the link sheet asks about a URL the user tapped in the
+   * app, it waits, and shows once that sheet closes, if the link is still held then.
+   */
+  async #showMissingSheet() {
+    const frame = this.#frame;
+    const current = this.#current;
+    const held = this.#opens.held();
+    if (frame === null || current === null || held === null) return;
+    this.#missingAsk += 1;
+    const ask = this.#missingAsk;
+    /** @type {LaptopRecord[]} */
+    let laptops;
+    try {
+      laptops = (await this.#readLaptops()).laptops;
+    } catch {
+      // A store that is really lost has already said so through `onClosed`.
+      laptops = [];
+    }
+    const now = this.#opens.held();
+    if (ask !== this.#missingAsk || this.#frame !== frame || now === null || now.id !== held.id) return;
+    if (this.#sheet?.kind === 'link') {
+      this.#missingAfterLink = now.id;
+      return;
+    }
+    this.#closeMenu(false);
+    const shown = this.#current ?? current;
+    const at = this.#clock.now();
+    const { nodes, first, rows } = renderMissingSheet({
+      laptopName: shown.laptopName,
+      laptops: laptops.map((record) => ({
+        name: record.laptopName,
+        line: presenceLine(undefined, record.lastConnectedAt, at, 'menu'),
+        current: record.id === shown.id,
+        tried: now.tried.has(record.id),
+        onPick: () => this.#connect(record),
+      })),
+      onClose: () => this.#closeMissingSheet(),
+    });
+    const rowsByID = new Map(laptops.map((record, i) => [record.id, rows[i]]));
+    /** @type {Sheet | null} */
+    let sheet = null;
+    const presence = this.#watchPresence(
+      laptops.filter((record) => record.id !== shown.id && !now.tried.has(record.id)),
+      { style: 'menu', isCurrent: () => sheet !== null && this.#sheet === sheet, rowFor: (id) => rowsByID.get(id) },
+    );
+    sheet = this.#openSheet('missing', nodes, {
+      dismiss: () => this.#closeMissingSheet(),
+      leave: () => presence.abort(),
+      recheck: () => presence.recheck(),
+    });
+    first.focus({ preventScroll: true });
+  }
+
+  /** The user closed the missing-worktree sheet: the link ends. */
+  #closeMissingSheet() {
+    this.#endOpen();
+    this.#closeSheet();
+  }
+
+  /**
+   * The screen for a worktree link in a browser with no paired laptop. Copy link copies the
+   * link's hand-off address on this site, for the browser where the user paired; Pair this
+   * browser drops the link and pairs.
+   */
+  #showNotPaired() {
+    this.#leave();
+    if (this.#dead) return;
+    const screen = renderNotPaired({
+      onCopy: () => this.#copyHandOff(screen),
+      onPair: () => {
+        this.#endOpen();
+        this.#goPair(null);
+      },
+    });
+    this.#mount(screen.root);
+  }
+
+  /**
+   * Copies the held link's hand-off address on this site. Where the clipboard refuses, the
+   * screen shows the address in a read-only field, selected, to copy by hand. `writeText` is
+   * called inside the tap, as Safari requires.
+   * @param {{ copied: () => void, showAddress: (url: string) => void }} screen
+   */
+  async #copyHandOff(screen) {
+    const target = this.#opens.forFrame();
+    if (target === null) return;
+    const url = handOffURL(this.#win.location.href, target);
+    try {
+      await this.#win.navigator.clipboard.writeText(url);
+    } catch {
+      screen.showAddress(url);
+      return;
+    }
+    screen.copied();
+  }
+
+  /**
+   * The paste screen of Open a link…. A worktree link becomes the held link, for `laptop`, the
+   * laptop that showed, and the page connects to it again; a pairing link goes on to pairing.
+   * Back returns to `laptop`.
+   * @param {LaptopRecord} laptop
+   * @param {string | null} error
+   * @param {string} value
+   */
+  #showOpenPaste(laptop, error, value) {
+    this.#leave();
+    const { root, field } = renderPaste({
+      mode: 'open',
+      error,
+      value,
+      onBack: () => this.#connect(laptop),
+      onSubmit: (text) => this.#takeOpenPaste(text, laptop),
+    });
+    this.#mount(root);
+    if (error === null) field.focus();
+  }
+
+  /**
+   * @param {string} text
+   * @param {LaptopRecord} laptop
+   */
+  #takeOpenPaste(text, laptop) {
+    const target = readWorktreeLink(text);
+    if (target !== null) {
+      this.#beginOpen(target, laptop);
+      this.#connect(laptop);
+      return;
+    }
+    let link;
+    try {
+      link = readPairingLink(text.trim(), this.#clock.now());
+    } catch (error) {
+      this.#showOpenPaste(laptop, openLinkErrorMessage(error), text);
+      return;
+    }
+    this.#nameNew(link);
   }
 
   // --- the app frame's environment and links ----------------------------------------------
@@ -1174,7 +1498,6 @@ class LoaderPage {
 
   /** @param {string} url */
   #showLinkSheet(url) {
-    this.#closeSheet();
     const { nodes, open } = renderLinkSheet({
       url,
       onOpen: () => {
@@ -1184,17 +1507,46 @@ class LoaderPage {
       },
       onCancel: () => this.#closeSheet(),
     });
-    this.#sheet = nodes;
-    this.#doc.body.append(...nodes);
+    this.#openSheet('link', nodes, { dismiss: () => this.#closeSheet(), leave: () => this.#afterLinkSheet() });
     // Without scrolling: a URL near the length cap runs past the sheet's height, and scrolling
     // Open into view would carry the title, the scheme and the host off the top. The sheet
     // stays at its top, so the URL reads from its start, and Open is a scroll away.
     open.focus({ preventScroll: true });
   }
 
+  /**
+   * The link sheet closed, however it closed: a missing-worktree sheet that waited for it shows
+   * now, while its worktree link is still the one held and the app still runs.
+   */
+  #afterLinkSheet() {
+    const id = this.#missingAfterLink;
+    this.#missingAfterLink = null;
+    if (id !== null && this.#opens.held()?.id === id) this.#showMissingSheet();
+  }
+
+  /**
+   * Shows a sheet over the app frame, in place of any other.
+   * @param {Sheet['kind']} kind
+   * @param {HTMLElement[]} nodes
+   * @param {{ dismiss: () => void, leave?: () => void, recheck?: () => void }} handlers
+   * @returns {Sheet}
+   */
+  #openSheet(kind, nodes, { dismiss, leave = () => {}, recheck = () => {} }) {
+    this.#closeSheet();
+    /** @type {Sheet} */
+    const sheet = { kind, nodes, dismiss, leave, recheck };
+    this.#sheet = sheet;
+    this.#doc.body.append(...nodes);
+    return sheet;
+  }
+
+  /** Removes the sheet that shows, if any. A held worktree link stays. */
   #closeSheet() {
-    for (const node of this.#sheet) node.remove();
-    this.#sheet = [];
+    const sheet = this.#sheet;
+    if (sheet === null) return;
+    this.#sheet = null;
+    for (const node of sheet.nodes) node.remove();
+    sheet.leave();
   }
 
   // --- lifecycle --------------------------------------------------------------------------
@@ -1211,13 +1563,14 @@ class LoaderPage {
     this.#pairing?.probe();
     this.#recheckLaptops?.();
     this.#menu?.recheck();
+    this.#sheet?.recheck();
   }
 
   /** @param {KeyboardEvent} event */
   #onKeyDown(event) {
     if (event.key !== 'Escape') return;
-    if (this.#sheet.length > 0) {
-      this.#closeSheet();
+    if (this.#sheet !== null) {
+      this.#sheet.dismiss();
     } else if (this.#menu !== null) {
       this.#closeMenu(true);
     }

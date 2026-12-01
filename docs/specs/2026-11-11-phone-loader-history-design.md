@@ -187,6 +187,15 @@ The loader's existing `replaceState` that clears a pairing link from the address
   before came from an earlier page load.
 - **`popstate` while a frame runs.** The loader counts a move.
   - When the entry is ours and for this laptop, it sends `route` with the entry's `app`.
+  - When the entry is not ours and the page's address carries a worktree link's hand-off
+    fragment (`#open=`), the browser has just added the entry for a link followed under the
+    running app ([`2026-11-24-phone-worktree-links-design.md`](2026-11-24-phone-worktree-links-design.md)).
+    The loader writes it as a push of the screen the app shows would: for this laptop and this
+    page load, with the `app` of the entry the browser was on before when that entry was this
+    laptop's, and `null` otherwise, and a `step` one more than that entry's when it was this
+    page load's, and 0 otherwise. It then sends `route` with that `app`, so the app stays on its
+    screen while the link is passed on. To know the entry before, the loader keeps the fields of
+    the entry the browser was on after each of its own writes and each browser move.
   - Otherwise it rewrites the entry to this laptop's list and sends `route` with `null`, so the
     entry matches the screen. It keeps the entry's `doc` and `step` when the entry is ours and
     from this page load, and sets this page load's `doc` and `step` 0 otherwise.
@@ -281,6 +290,12 @@ other message on the port.
   entries can then sit in a row, and one back press from the later one changes nothing on screen;
   the next leaves the page. The loader cannot remove an entry, and skipping one would take a
   browser move the user did not make, so the design accepts it.
+- **A worktree link's entry.** A link followed under a running app adds an entry with the screen
+  of the entry before it (section 4). When the link changes nothing on screen, as when the laptop
+  has no such worktree, the two entries show the same screen, and one back press from the later
+  one changes nothing on screen. The design accepts it for the reason above: the other choice,
+  the list in the link's entry, would move the user off their screen for a link that may open
+  nothing.
 - **Back on a loader screen.** While a connection screen, the laptops list or pairing shows, back
   and forward still move through the app's entries, and the screen stays (section 4). After three
   worktree moves, the first three back presses on the laptops list change nothing visible. The
@@ -314,6 +329,9 @@ only WebKit fires the second `load`.
     extra fields are not stored;
   - no call passes a URL;
   - a `popstate` with no frame, and one onto another laptop's entry;
+  - a `popstate` onto the entry a worktree link added: it takes the screen of the entry before,
+    with its `step` one on, or 0 after an entry from an earlier page load, and a write that
+    throws leaves it reading as the list;
   - a `pushState`, `replaceState` or `history.back()` that throws: the entry stays as it was, and
     any `route` owed still goes out, naming the screen of that entry.
 - **`frame.js` unit tests** for the new port messages, in and out.

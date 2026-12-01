@@ -12,7 +12,7 @@ import enum TBDGhosttyCore.TerminalDeviceIdentity
 import TBDShared
 
 /// What the libghostty holder emulator owes the child and the next viewer
-/// beyond the suites both emulators run: the device identity it answers with,
+/// beyond the shared reader suites: the device identity it answers with,
 /// a resize that sends the child nothing, a handback that leaves no stale
 /// mode for the next attach, a take-back that leaves no sequence open, a
 /// snapshot that waits only for a sequence too long to carry, and an attach
@@ -29,9 +29,9 @@ import TBDShared
 
     // MARK: - Device identity
 
-    /// DA1, DA2 and XTVERSION are answered with the frozen bytes the SwiftTerm
-    /// emulator answers with, byte for byte, so a program that decides what
-    /// the terminal is from them decides the same under either emulator.
+    /// DA1, DA2 and XTVERSION are answered with the frozen bytes of
+    /// `TerminalDeviceIdentity`, byte for byte, so a program that decides what
+    /// the terminal is from them decides the same whoever answers.
     @Test func deviceQueriesAreAnsweredWithTheFrozenIdentity() async throws {
         let harness = try Harness()
         defer { harness.tearDown() }
@@ -52,8 +52,7 @@ import TBDShared
     /// A child that asked for in-band size reports (mode 2048) gets none from
     /// a resize the daemon makes while a viewer holds the pty: the viewer
     /// answers for the terminal then, and the daemon must not write into the
-    /// child's input. The SwiftTerm emulator has no mode 2048, so it never
-    /// sent one either.
+    /// child's input.
     @Test func aResizeWhileAViewerHoldsThePtySendsTheChildNothing() async throws {
         let harness = try Harness()
         defer { harness.tearDown() }
@@ -75,9 +74,9 @@ import TBDShared
 
     /// The same at the emulator, for every resize: nothing reaches the reply
     /// sink, and the grid still takes the new size.
-    @Test func theEmulatorsResizeReachesNoReplySink() {
+    @Test func theEmulatorsResizeReachesNoReplySink() throws {
         let replies = ReplyBox()
-        let emulator = Self.makeEmulator(reply: { replies.append($0) })
+        let emulator = try Self.makeEmulator(reply: { replies.append($0) })
         #expect(emulator.kind == .ghostty)
         emulator.feed(Array("\(Self.esc)[?2048h".utf8)[...])
         let before = replies.all
@@ -254,8 +253,8 @@ import TBDShared
     /// needs, so the reader need not wait. Inside a sequence longer than
     /// libghostty keeps the bytes of, it could only drop the rest, so the
     /// reader waits for the sequence to end.
-    @Test func theSnapshotNeedsABoundaryOnlyInsideASequenceTooLongToCarry() {
-        let emulator = Self.makeEmulator()
+    @Test func theSnapshotNeedsABoundaryOnlyInsideASequenceTooLongToCarry() throws {
+        let emulator = try Self.makeEmulator()
         #expect(emulator.kind == .ghostty)
         #expect(!emulator.snapshotNeedsSequenceBoundary, "at ground")
 
@@ -299,8 +298,8 @@ import TBDShared
     /// The control: the production writer writes the screen after the same
     /// prelude, so the fallback's output is the prelude because the writer
     /// failed, not because every snapshot is.
-    @Test func theProductionWriterWritesTheScreenAfterThePrelude() {
-        let emulator = Self.makeEmulator()
+    @Test func theProductionWriterWritesTheScreenAfterThePrelude() throws {
+        let emulator = try Self.makeEmulator()
         emulator.feed(Array("on screen".utf8)[...])
 
         let preamble = emulator.snapshotPreamble(maxScrollbackLines: 100)
@@ -340,8 +339,8 @@ import TBDShared
     /// The libghostty emulator through the production factory, with no tap.
     private static func makeEmulator(
         reply: @escaping @Sendable (ArraySlice<UInt8>) -> Void = { _ in }
-    ) -> any HolderEmulator {
-        HolderEmulatorKind.ghostty.makeEmulator(
+    ) throws -> any HolderEmulator {
+        try HolderEmulatorKind.ghostty.makeEmulator(
             sessionID: UUID(), columns: 40, rows: 8, scrollback: 100,
             observedChildFromStart: true, monotonicNow: { ContinuousClock.now },
             programStatus: nil, reply: reply)
@@ -378,7 +377,7 @@ import TBDShared
             let flags = fcntl(ours, F_GETFL, 0)
             _ = fcntl(ours, F_SETFL, flags | O_NONBLOCK)
             // The reader owns `pair[0]` and closes it in its `deinit`.
-            reader = HolderReader(
+            reader = try HolderReader(
                 sessionID: UUID(),
                 ptyFD: pair[0],
                 columns: 80,
@@ -387,7 +386,6 @@ import TBDShared
                 programStatus: answersProbes ? HolderProgramStatusTap(deliver: { _ in }) : nil,
                 emulator: .ghostty,
                 observedChildFromStart: true)
-            try #require(reader.emulatorKind == .ghostty, "libghostty could not make a terminal")
         }
 
         /// Everything written back to the "child" so far. Replies are written

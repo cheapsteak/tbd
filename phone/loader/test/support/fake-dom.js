@@ -196,6 +196,11 @@ export class FakeElement extends CountingTarget {
     this.ownerDocument.activeElement = this;
   }
 
+  /** Selects a field's whole text: recorded as `selectedAll`. */
+  select() {
+    /** @type {any} */ (this).selectedAll = true;
+  }
+
   /** Called after the element is appended. */
   attached() {}
 }

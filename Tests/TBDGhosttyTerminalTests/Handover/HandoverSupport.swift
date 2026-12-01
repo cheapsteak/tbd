@@ -1,6 +1,6 @@
 // The two engines as the handover suites drive them. The SwiftTerm side follows the libghostty
 // proof of concept's `STerm` (spikes/libghostty-vt/check/Sources/vtcheck/STerm.swift on branch
-// spike/libghostty-vt-poc), which drives SwiftTerm the way the daemon's emulator does.
+// spike/libghostty-vt-poc), which drives SwiftTerm the way the daemon's SwiftTerm emulator (its opt-out) does.
 import Foundation
 import SwiftTerm
 import TBDGhosttyCore

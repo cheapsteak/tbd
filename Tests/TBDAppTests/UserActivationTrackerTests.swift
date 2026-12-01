@@ -121,4 +121,41 @@ struct UserActivationTrackerTests {
         tracker.recordMouseUp()
         #expect(tracker.isActive)
     }
+
+    @Test("a repeated key down grants nothing; a fresh one grants one exit")
+    func repeatedKeyDownGrantsNothing() {
+        let tracker = UserActivationTracker(clock: EventDrivenTestClock())
+        tracker.recordKeyDown(isRepeat: true)
+        #expect(!tracker.isActive)
+
+        tracker.recordKeyDown(isRepeat: false)
+        #expect(tracker.isActive)
+        tracker.consume()
+        tracker.recordKeyDown(isRepeat: true)
+        #expect(!tracker.isActive)
+    }
+
+    @Test("another button's release does not renew a used-up press")
+    func chordGivesOneExit() {
+        let tracker = UserActivationTracker(clock: EventDrivenTestClock())
+        tracker.recordMouseDown(button: 0)
+        tracker.consume()
+        tracker.recordMouseDown(button: 2)
+        tracker.consume()
+        tracker.recordMouseUp(button: 2)
+        tracker.recordMouseUp(button: 0)
+        #expect(!tracker.isActive)
+    }
+
+    @Test("a left click and a middle click each grant an exit")
+    func eachButtonClickWorks() {
+        let tracker = UserActivationTracker(clock: EventDrivenTestClock())
+        for button in [0, 2] {
+            tracker.recordMouseDown(button: button)
+            tracker.recordMouseUp(button: button)
+            #expect(tracker.isActive)
+            tracker.consume()
+            #expect(!tracker.isActive)
+        }
+    }
 }

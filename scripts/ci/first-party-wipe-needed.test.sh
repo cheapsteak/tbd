@@ -554,6 +554,9 @@ test_the_listings_describe_the_table() {
 # The manifest is read by a line parser, not by SwiftPM, so that this harness
 # can run where there is no Swift toolchain; a declaration or a dependency it
 # does not recognise turns this red rather than dropping out of the comparison.
+# A target declared outside the package's `targets: [` list, or added to it
+# after the package is declared, can escape both it and the separate reader of
+# target names, so every such declaration turns this red too.
 
 WIPE_STEP_NAME='Force-rebuild first-party libraries (workaround SPM #7715)'
 
@@ -671,6 +674,40 @@ declared_targets() {
   ' "${1:-$PACKAGE}"
 }
 
+# Every line of PACKAGE (or the manifest given as $1) outside the package's
+# `targets: [` list that calls a target declaration — `.target(`,
+# `.testTarget(`, `.executableTarget(`, `.systemLibrary(` or `.binaryTarget(` —
+# or adds to that list after the fact (`targets.append`, `targets.insert`,
+# `targets +=`, `targets =`), one `outside: <line>` each, `//` comments
+# stripped. The readers above can miss such a target — the parser reads only a
+# declaration that opens a line of its own, the name reader only lines from
+# `targets: [` on that start with a declaration or a `name:` — so a target
+# bound to a `let` above the package and named in the list, or one added by
+# `package.targets.append(...)`, is one neither of them reads, and `unread`
+# would pass without it. The list runs from the first line that is
+# `targets: [` alone to the next `]` at that line's indentation; a manifest
+# with no such line has every line outside it.
+declarations_outside_targets() {
+  awk '
+    !seen && /^[ \t]*targets: \[[ \t]*$/ {
+      seen = 1; inlist = 1
+      match($0, /^[ \t]*/)
+      closer = "^" substr($0, 1, RLENGTH) "],?[ \t]*$"
+      next
+    }
+    inlist { if ($0 ~ closer) inlist = 0; next }
+    {
+      code = $0
+      sub(/\/\/.*$/, "", code)
+      if (code ~ /\.(target|testTarget|executableTarget|systemLibrary|binaryTarget)\(/ ||
+          code ~ /targets[ \t]*[+]?=|targets\.(append|insert)\(/) {
+        sub(/^[ \t]+/, "", code); sub(/[ \t]+$/, "", code)
+        print "outside: " code
+      }
+    }
+  ' "${1:-$PACKAGE}"
+}
+
 # Whether $1 is one of the newline-separated lines of $2.
 is_listed() {
   case "
@@ -745,6 +782,9 @@ undeclared_imports() {
 #   `uncompared <module>` – a library the wipe step lists that is no row;
 #   `unread <target>` – a target the manifest declares that the parser did
 #     not read, so no check below can see it;
+#   `outside: <line>` – a manifest line that declares a target outside the
+#     `targets: [` list, or adds to that list after the fact, where both
+#     readers can miss the target and `unread` cannot vouch for it;
 #   `unmatched <module>` – a row the manifest declares no library target for,
 #     at the row's directory;
 #   `shared <path>` – a row's directory more than one library target claims;
@@ -781,6 +821,7 @@ table_drift() {
   for name in $(declared_targets "$manifest"); do
     is_listed "$name" "$targets" || echo "unread $name"
   done
+  declarations_outside_targets "$manifest"
   while read -r name path deps; do
     [ -n "$name" ] || continue
     if [ -z "$(printf '%s\n' "$rows" | awk -v n="$name" -v p="$path" '$1 == "target" && $2 == n && $3 == p')" ]; then
@@ -908,6 +949,25 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   ' > "$d/hidden.swift"
   assert_eq "mutation: a library above a row that the parser misses is caught" \
     "unread TestSupport" "$(table_drift "$WORKFLOW" "$d/hidden.swift")"
+  # MUTATION: a target bound to a `let` above the package and named in its
+  # `targets: [` list, which neither reader reads, so `unread` is silent.
+  awk '
+    /^let package = Package\(/ {
+      print "let extraTarget: Target = .target("
+      print "    name: \"TBDExtra\","
+      print "    dependencies: [\"TBDShared\"]"
+      print ")"
+    }
+    { print }
+    /^    targets: \[[ \t]*$/ { print "        extraTarget," }
+  ' "$PACKAGE" > "$d/bound.swift"
+  assert_eq "mutation: a target declared outside the targets list is caught" \
+    "outside: let extraTarget: Target = .target(" "$(table_drift "$WORKFLOW" "$d/bound.swift")"
+  # MUTATION: targets added to the list after the package is declared.
+  { cat "$PACKAGE"; printf '%s\n' 'package.targets.append(extraTarget)' 'package.targets += [otherTarget]'; } > "$d/appended.swift"
+  assert_eq "mutation: targets added to the list after the fact are caught" \
+    "$(printf 'outside: package.targets.append(extraTarget)\noutside: package.targets += [otherTarget]')" \
+    "$(table_drift "$WORKFLOW" "$d/appended.swift")"
   # MUTATION: a `dependencies:` value that is no list literal, on a row the
   # table gives no dependencies, which a parser reading it as empty would pass.
   awk '

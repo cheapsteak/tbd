@@ -82,7 +82,7 @@ async function harness(options: { sessions?: PhoneSession[]; profiles?: PhonePro
     },
   };
   const store = createStore({ ...initialState(), sessions: applySnapshot(snapshot(options.sessions)) });
-  const actions: Actions = createActions({ store, client, link: { openLink: () => {} }, entries: backToList(() => actions), now: () => 0 });
+  const actions: Actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: backToList(() => actions), now: () => 0 });
   const of = (method: Method): Sent[] => sent.filter((s) => s.method === method);
   const last = (method: Method): Sent => {
     const found = of(method).at(-1);

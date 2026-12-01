@@ -727,7 +727,9 @@ jobs:
           # TBDDaemonLib, TBDApp or the daemon's test targets, so a change
           # confined to one re-emits that library and recompiles everything
           # above it. `scripts/cache-save-policy.test.sh` fails when this step
-          # gates on any other list.
+          # diffs a list typed into it in place of the listing, or diffs with
+          # no pathspec at all. A path added beside the listed ones is caught
+          # only when one of its cases changes a file under that path.
           #
           # A listing that fails or names nothing cannot be told apart from
           # "this PR changed nothing" either, so it answers false and warns,
@@ -921,21 +923,25 @@ jobs:
           # and every later run does the same until another hashed file
           # changes. A new kind of compile input there joins the list.
           #
-          # It also covers every file, of any kind, in each source directory
-          # the #7715 wipe below compares — the directories of the table in
-          # `scripts/ci/first-party-wipe-needed.sh`, one `'<dir>/**'` each.
-          # The wipe's marker records each directory's git tree id, so a
-          # migration, the committed phone bundle or a `CLAUDE.md` there moves
-          # the marker as surely as a Swift file does. Left out of the key,
-          # such a change keeps the old one: the run restores the entry by an
-          # exact hit, wipes the libraries built from that directory because
-          # the marker no longer matches, and skips the save, and every later
-          # run restores that entry and wipes them again. Of the 400 commits to
-          # main from 2026-10-07 to 2026-11-30, 5 changed such a file and
-          # nothing else the key hashes: three the phone bundle,
-          # `Sources/TBDDaemon/Resources/phone-app/app.js`, and two
-          # `Sources/TBDDaemon/CLAUDE.md`. `scripts/cache-save-policy.test.sh`
-          # fails when a directory of that table, or one of the compile-input
+          # It also covers the contents of every file, of any kind, in each
+          # source directory the #7715 wipe below compares — the directories
+          # of the table in `scripts/ci/first-party-wipe-needed.sh`, one
+          # `'<dir>/**'` each. The wipe's marker records each directory's git
+          # tree id, so a migration, the committed phone bundle or a
+          # `CLAUDE.md` there moves the marker as surely as a Swift file does.
+          # Left out of the key, such a change keeps the old one: the run
+          # restores the entry by an exact hit, wipes the libraries built from
+          # that directory because the marker no longer matches, and skips the
+          # save, and every later run restores that entry and wipes them again.
+          # Of the 400 commits to main from 2026-10-07 to 2026-11-30, 5 changed
+          # such a file and nothing else the key hashes: three the phone
+          # bundle, `Sources/TBDDaemon/Resources/phone-app/app.js`, and two
+          # `Sources/TBDDaemon/CLAUDE.md`. `hashFiles` digests contents only,
+          # while a tree id also moves with a file's name and mode, so a pure
+          # rename or a mode change in one of those directories can keep the
+          # old key and fall into the same loop until another hashed file
+          # changes; every file under `Sources/` and `Tests/` is mode 100644
+          # today. `scripts/cache-save-policy.test.sh` fails when a directory of that table, or one of the compile-input
           # patterns above, is missing here. Only files outside those
           # directories that compile into nothing — resources and docs
           # elsewhere — stay out of the key, since a change to one neither
@@ -984,7 +990,7 @@ jobs:
       # TBDDaemonLib and TBDTerminalSerialization, and 13.6 minutes (27 runs)
       # when it also removed the three libghostty libraries, which that change
       # could not have made stale: removing those recompiles TBDApp and
-      # TBDAppTests, about 500 files.
+      # TBDAppTests, about 960 Swift files between them.
       #
       # The bug's precondition is that a library's inputs differ from the
       # inputs its cached artifacts were built from, so the wipe is

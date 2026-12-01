@@ -1,8 +1,9 @@
 /**
  * The shell's actions: the channel and the subscription, navigation, sheets, menus, toasts,
- * the sessions list's folding and filter chips, and links. `main.tsx` wires the client to three
- * of them, `onEvent`, `onChannelUp` and `onChannelDown`, and the loader's route messages to a
- * fourth, `onRoute`.
+ * the sessions list's folding and filter chips, and links. `main.tsx` wires the client to four
+ * of them, `onEvent`, `onSkipped`, `onChannelUp` and `onChannelDown`, the loader's route
+ * messages to a fifth, `onRoute`, and its open messages, each a worktree link the user opened,
+ * to a sixth, `onOpen`.
  *
  * Navigation keeps the history entries the loader holds for the app (`ctx.entries`) in step
  * with the route, so the phone's back button steps back through the worktrees the user moved
@@ -14,17 +15,22 @@
  * - so does a move an event makes, such as the shown session leaving the list;
  * - the back chevron (`back`) asks the loader to go back, and the route message that answers
  *   sets the screen, as one does for the browser's own back and forward (`onRoute`).
+ *
+ * The loader holds each worktree link it passed on until the app answers it, so every link open
+ * (`LinkOpen`) is answered exactly once, whichever way it ends (`answerLinks`).
  */
 
 import { AppError } from '../client/client.ts';
 import type { AppEvent, PhoneSessionRef, SessionsSubscribeParams, SessionsSubscribeResult } from '../protocol/types.ts';
-import { applyEvent, applySessions, withPendingOpen } from '../state/events.ts';
+import {
+  applyEvent, applySessions, EMPTY_ROW_WAIT_MS, emptyRowWait, withCurrentList, withEmptyRowWaited, withPendingOpen,
+} from '../state/events.ts';
 import { shownFilterOn, TAKEN_WAIT_MS, tapExpired, tapFailed, tapTaken, withTap } from '../state/remoteFilter.ts';
-import { findSession, restoreRef, sameRoute } from '../state/route.ts';
+import { findSession, linkOpen, restoreRef, sameRoute } from '../state/route.ts';
 import { decodeRoute } from '../state/routeState.ts';
 import { applySnapshot, isComplete } from '../state/sessionsData.ts';
 import { emptyRecord, nextToast, SESSIONS_ROUTE } from '../state/store.ts';
-import type { AppState, MenuState, PendingOpen, Route, SessionsData, SheetState, UIState } from '../state/store.ts';
+import type { AppState, LinkOpen, MenuState, PendingOpen, Route, SessionsData, SheetState, UIState } from '../state/store.ts';
 import type { ActionContext, Actions } from './index.ts';
 import { errorText } from './sheets.ts';
 
@@ -38,6 +44,11 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
    * from a send until the reply to its last send has been handled.
    */
   const filterChains = new Map<string, Promise<void>>();
+  /**
+   * The request ID of every link open the loader has sent (`onOpen`), so one it sends again is
+   * dropped and never answered twice.
+   */
+  const linkIDs = new Set<number>();
   /** Runs `run` once `ms` milliseconds have passed (`ActionContext.after`). */
   const runAfter = ctx.after ?? ((ms: number, run: () => void): void => {
     setTimeout(run, ms);
@@ -59,16 +70,47 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
    * tap did: a pending open that became the route, or an open session that left every row. It
    * opens or closes the transcript, and keeps the history entry in step (`record`). A restore
    * (`PendingOpen`) adds no entry, because the entry it came from names its session already: one
-   * that lands rewrites that entry, and one the complete list dropped rewrites it to the list,
-   * which shows.
+   * that lands rewrites that entry, and one the complete list dropped, or another open replaced,
+   * rewrites it to the list, which shows. Then it answers each link open that ended
+   * (`answerLinks`).
    */
   function updateAndFollowRoute(fn: (s: AppState) => AppState): void {
     const before = store.get();
     store.update(fn);
     const after = store.get();
+    followRoute(before, after);
+    answerLinks(before, after);
+    waitOnEmptyRow(before, after);
+  }
+
+  /**
+   * Bumped by each wait for a linked row's first session (`waitOnEmptyRow`) and by each channel
+   * drop, so a wait that ran out after a newer one began, or after a drop, does nothing.
+   */
+  let emptyRowWaits = 0;
+
+  /**
+   * Starts the wait for the first session of a row that a link open names (`EMPTY_ROW_WAIT_MS`),
+   * when the update from `before` to `after` began one: the laptop's current list shows the row
+   * with no session, and did not before, for this open. When it runs out, the open settles as a
+   * worktree with none (`withEmptyRowWaited`), unless it has ended, or the wait is stale.
+   */
+  function waitOnEmptyRow(before: AppState, after: AppState): void {
+    const requestID = emptyRowWait(after);
+    if (requestID === null || emptyRowWait(before) === requestID) return;
+    emptyRowWaits += 1;
+    const wait = emptyRowWaits;
+    runAfter(EMPTY_ROW_WAIT_MS, () => {
+      if (wait === emptyRowWaits) updateAndFollowRoute((s) => withEmptyRowWaited(s, requestID));
+    });
+  }
+
+  /** `updateAndFollowRoute`'s transcript and history entry, for the move from `before` to `after`. */
+  function followRoute(before: AppState, after: AppState): void {
     const route = after.ui.route;
     const restore = restoreRef(before.ui.pendingOpen);
-    const restoreEnded = restore !== null && after.ui.pendingOpen === null;
+    // A restore that waits stays the same object: one that opened, was dropped or was replaced ended.
+    const restoreEnded = restore !== null && after.ui.pendingOpen !== before.ui.pendingOpen;
     if (sameRoute(before.ui.route, route)) {
       if (restoreEnded) ctx.entries.replace(route);
       return;
@@ -77,6 +119,22 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
     else self().closeTranscript();
     if (restoreEnded && sameRoute(route, { screen: 'session', ref: restore })) ctx.entries.replace(route);
     else record(before, after);
+  }
+
+  /**
+   * Tells the loader how each link open (`LinkOpen`) that ended between `before` and `after`
+   * ended: as the list settled it (`UIState.linkAnswer`), `opened` or `missing`, or `cancelled`
+   * when it left `pendingOpen` any other way, as a navigation the user made or a newer open that
+   * took its place leaves it. A link open that the update both made and settled is answered too.
+   */
+  function answerLinks(before: AppState, after: AppState): void {
+    const answer = after.ui.linkAnswer === before.ui.linkAnswer ? null : after.ui.linkAnswer;
+    const waited = linkOpen(before.ui.pendingOpen);
+    if (waited !== null) {
+      const stillWaits = linkOpen(after.ui.pendingOpen)?.requestID === waited.requestID;
+      if (!stillWaits && answer?.requestID !== waited.requestID) ctx.link.sendOpenResult(waited.requestID, 'cancelled');
+    }
+    if (answer !== null) ctx.link.sendOpenResult(answer.requestID, answer.result);
   }
 
   /**
@@ -96,6 +154,20 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
    * Kept here and not in the store, since nothing renders it: `retrySubscribe` reads it.
    */
   let subscribesInFlight = 0;
+
+  /**
+   * The `seq` a replay's missed events run up to, while some have still to arrive, or null. The
+   * list is the laptop's current one (`conn.current`) once the event with it has come: folded
+   * in, or skipped as one this build cannot read.
+   */
+  let catchUpSeq: number | null = null;
+
+  /** Whether the event numbered `seq` ends a replay's catch-up (`catchUpSeq`); it clears it when it does. */
+  function catchesUp(seq: number): boolean {
+    if (catchUpSeq === null || seq < catchUpSeq) return false;
+    catchUpSeq = null;
+    return true;
+  }
 
   /**
    * Sends `sessions.subscribe`: with the stream and the last `seq` the client saw, so the
@@ -119,12 +191,20 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
 
   /**
    * A subscribe reply. A snapshot replaces the list, and the route follows it; a replay leaves
-   * the list as it is, because the events it replays follow and update it.
+   * the list as it is, because the events it replays follow and update it. The list is the
+   * laptop's current one (`conn.current`) with a snapshot, and with a replay once the events it
+   * replays have arrived: at once when it missed none, or with the event whose `seq` is the
+   * reply's (`onEvent`). No event of this connection can come before its reply, so the client's
+   * last `seq` is still the one the subscribe sent.
    */
   function subscribed(result: SessionsSubscribeResult): void {
+    const lastSeq = ctx.client.lastSeq;
+    const missed = result.replayed && (lastSeq === null || lastSeq < result.seq);
+    catchUpSeq = missed ? result.seq : null;
     updateAndFollowRoute((s) => {
       const next = { ...s, conn: { ...s.conn, subscribed: true, error: null } };
-      return result.replayed ? next : applySessions(next, applySnapshot(result));
+      if (!result.replayed) return applySessions({ ...next, conn: { ...next.conn, current: true } }, applySnapshot(result));
+      return missed ? next : withCurrentList(next);
     });
   }
 
@@ -140,9 +220,25 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
   }
 
   return {
-    /** One event from the client, folded into the state; a change of route it makes opens or closes the transcript. */
+    /**
+     * One event from the client, folded into the state; a change of route it makes opens or
+     * closes the transcript. The last event a replay owes makes the list current (`subscribed`).
+     */
     onEvent(event: AppEvent): void {
-      updateAndFollowRoute((s) => applyEvent(s, event));
+      const caughtUp = catchesUp(event.seq);
+      updateAndFollowRoute((s) => {
+        const next = applyEvent(s, event);
+        return caughtUp ? withCurrentList(next) : next;
+      });
+    },
+
+    /**
+     * An event the client took but cannot read (`onSkipped` in `client/client.ts`), such as one
+     * whose name this build does not know. Nothing of it reaches the state, but when it is the
+     * last event a replay owes, its coming makes the list current, as any other event's does.
+     */
+    onSkipped(seq: number): void {
+      if (catchesUp(seq)) updateAndFollowRoute(withCurrentList);
     },
 
     /**
@@ -150,15 +246,20 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
      * go out first: `sessions.subscribe`, then the transcript's resume, which does not wait
      * for the subscribe reply. It clears a refused subscribe's error, so the loading screen
      * shows while the new subscribe is in flight, in place of the old message and "Try again".
+     * The list it keeps is no longer current (`conn.current`) until the new subscribe answers.
      */
     onChannelUp(): void {
-      setConn({ up: true, error: null });
+      catchUpSeq = null;
+      setConn({ up: true, error: null, current: false });
       subscribe();
       self().resumeTranscriptOnUp();
     },
 
+    /** The channel went down. The list stays on screen, and is no longer current (`conn.current`). */
     onChannelDown(): void {
-      setConn({ up: false });
+      catchUpSeq = null;
+      emptyRowWaits += 1;
+      setConn({ up: false, current: false });
     },
 
     /**
@@ -178,10 +279,10 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
     /**
      * Shows `ref`'s session and opens its transcript, clearing the menu, the sheet and any
      * pending open: the user chose where to go, so a fork or create still on its way no longer
-     * takes them anywhere. A ref no row lists does nothing: the laptop acts only on sessions its
-     * list shows. Nor does the session the route shows already: a tap on it goes nowhere, so it
-     * keeps the transcript as it is, leaves a pending open waiting, and is not a navigation
-     * (`navMark`).
+     * takes them anywhere, and a link open still waiting is answered `cancelled`. A ref no row
+     * lists does nothing: the laptop acts only on sessions its list shows. Nor does the session
+     * the route shows already: a tap on it goes nowhere, so it keeps the transcript as it is,
+     * leaves a pending open waiting, and is not a navigation (`navMark`).
      */
     openSession(ref: PhoneSessionRef): void {
       const s = store.get();
@@ -194,6 +295,7 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
       }));
       self().openTranscript(ref);
       record(s, store.get());
+      answerLinks(s, store.get());
     },
 
     /**
@@ -222,7 +324,7 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
      *
      * When the screen it names shows already, the screen stays, and the rest is as for any route
      * message: the menu and the sheet close, any pending open is cleared, and it counts as a
-     * navigation.
+     * navigation. A link open it clears is answered `cancelled` (`answerLinks`).
      */
     onRoute(state: string | null): void {
       const s = store.get();
@@ -255,6 +357,24 @@ export function shellActions(ctx: ActionContext, self: () => Actions) {
         }
       }
       if (rewrite) ctx.entries.replace(SESSIONS_ROUTE);
+      answerLinks(s, store.get());
+    },
+
+    /**
+     * The loader's open message: the user opened a link to worktree `worktree`, and to its tab
+     * `terminal` when that is not null, which the loader sent as request `id`. It waits as a link
+     * open (`LinkOpen`) until the list settles it, and settles at once when the list can already,
+     * as `openPending` does. It takes the place of any open still waiting, and a link open it
+     * replaces is answered `cancelled` (`answerLinks`). A link is the user's own move, as a tap
+     * is, so it counts as a navigation (`navMark`): a fork or create still in flight never takes
+     * the user away from it. An `id` the app has had already is dropped, so no request is
+     * answered twice.
+     */
+    onOpen(id: number, worktree: string, terminal: string | null): void {
+      if (linkIDs.has(id)) return;
+      linkIDs.add(id);
+      const open: LinkOpen = { worktreeID: worktree, terminalID: terminal, link: true, requestID: id };
+      updateAndFollowRoute((s) => withPendingOpen({ ...s, ui: { ...s.ui, nav: s.ui.nav + 1 } }, open));
     },
 
     /**

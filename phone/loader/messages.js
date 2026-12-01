@@ -26,4 +26,17 @@ export const MESSAGES = Object.freeze({
   offlineRow: 'Offline',
   reconnecting: 'Reconnecting…',
   homeScreenHint: "Add this page to your Home Screen. Safari then keeps this phone's keys, even after a week without a visit.",
+  // Worktree links, in the words of docs/specs/2026-11-24-phone-worktree-links-design.md.
+  notPaired: "This browser isn't paired with TBD.",
+  notPairedHelp: 'Paired in Safari? Open this link in Safari. Paired in the Home Screen app? Copy the link, open the app, then use Open a link… in the laptop menu.',
+  copyLink: 'Copy link',
+  copied: 'Copied',
+  pairThisBrowser: 'Pair this browser',
+  pickLaptop: 'Pick the laptop that has this worktree',
+  /** @param {string} laptop */
+  noSuchWorktree: (laptop) => `No such worktree on ${laptop}. It may be archived, or on another laptop.`,
+  notHere: 'Not here',
+  close: 'Close',
+  openALink: 'Open a link…',
+  notTBDLink: "That isn't a TBD link.",
 });

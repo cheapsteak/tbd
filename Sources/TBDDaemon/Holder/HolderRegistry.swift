@@ -692,12 +692,6 @@ actor HolderRegistry {
     /// probe; nil (tests that do not exercise the protocol) leaves OSC 7501
     /// unhandled in the daemon's emulators.
     private let programStatus: ProgramStatusStore?
-    /// Which emulator a reader this registry builds gets: the daemon's
-    /// `ghostty_daemon_emulator_enabled` flag, read each time a reader is
-    /// built, on a spawn and on every adoption. So a new session takes a change
-    /// at once, every session takes it when the next daemon re-adopts it, and
-    /// a running session never changes emulator.
-    private let emulatorKind: @Sendable () async -> HolderEmulatorKind
     private let clock: any Clock<Duration>
 
     /// Set by `adoptAll`'s budget timer, read by its loop between holders.
@@ -787,11 +781,9 @@ actor HolderRegistry {
         attachGenerationBase: UInt64 = HolderRegistry.randomAttachGenerationBase(),
         programStatus: ProgramStatusStore? = nil,
         spawnFabricator: (any HolderSpawnFabricator)? = nil,
-        emulatorKind: @escaping @Sendable () async -> HolderEmulatorKind = { .swiftTerm },
         clock: any Clock<Duration> = ContinuousClock()
     ) {
         self.programStatus = programStatus
-        self.emulatorKind = emulatorKind
         self.owner = owner
         self.environment = environment
         self.listTerminals = listTerminals
@@ -1119,9 +1111,6 @@ actor HolderRegistry {
         guard slots[terminalID] == nil else {
             throw Error.sessionAlreadyRegistered(terminalID: terminalID)
         }
-        // Read before the fork, so nothing waits on it between the child's
-        // first output and the reader that drains it.
-        let emulator = await emulatorKind()
 
         let spawned = try await spawner.spawn(
             sessionID: terminalID, launch: launch, owner: owner, environment: environment)
@@ -1132,7 +1121,6 @@ actor HolderRegistry {
                 terminalID: terminalID,
                 over: spawned.client,
                 expecting: owner,
-                emulator: emulator,
                 // The job has only just been forked, and nothing has read its
                 // pty yet, so whatever it says about its modes on startup lands
                 // in this emulator — and so does every cell it ever paints,
@@ -1716,16 +1704,11 @@ actor HolderRegistry {
         let clock = self.clock
         let notifyEndOfOutput = endOfOutputNotifier(for: terminalID)
         let statusTap = self.programStatusTap(for: terminalID)
-        let chooseEmulator = self.emulatorKind
         let task = Task<Adoption, Swift.Error> {
-            // Read inside the task, not before it: the slot below is claimed
-            // with no suspension between the vacancy check and the claim.
-            let emulator = await chooseEmulator()
-            return try await Self.attach(
+            try await Self.attach(
                 terminalID: terminalID,
                 socketPath: socketPath,
                 expecting: expected,
-                emulator: emulator,
                 busyRetryBudget: budget,
                 receiveTimeout: receiveTimeout,
                 clock: clock,
@@ -2062,7 +2045,6 @@ actor HolderRegistry {
         terminalID: UUID,
         socketPath: String,
         expecting owner: HolderOwnerToken,
-        emulator: HolderEmulatorKind,
         busyRetryBudget: Duration,
         receiveTimeout: Duration,
         clock: any Clock<Duration>,
@@ -2078,7 +2060,6 @@ actor HolderRegistry {
                     terminalID: terminalID,
                     socketPath: socketPath,
                     expecting: owner,
-                    emulator: emulator,
                     receiveTimeout: receiveTimeout,
                     observedChildFromStart: observedChildFromStart,
                     onEndOfOutput: onEndOfOutput,
@@ -2104,7 +2085,6 @@ actor HolderRegistry {
         terminalID: UUID,
         socketPath: String,
         expecting owner: HolderOwnerToken,
-        emulator: HolderEmulatorKind,
         receiveTimeout: Duration,
         observedChildFromStart: Bool,
         onEndOfOutput: (@Sendable () -> Void)?,
@@ -2115,7 +2095,6 @@ actor HolderRegistry {
             terminalID: terminalID,
             over: HolderClient(socketPath: socketPath, receiveTimeout: receiveTimeout),
             expecting: owner,
-            emulator: emulator,
             observedChildFromStart: observedChildFromStart,
             onEndOfOutput: onEndOfOutput,
             programStatus: programStatus,
@@ -2146,7 +2125,6 @@ actor HolderRegistry {
         terminalID: UUID,
         over client: HolderClient,
         expecting owner: HolderOwnerToken,
-        emulator: HolderEmulatorKind,
         observedChildFromStart: Bool,
         onEndOfOutput: (@Sendable () -> Void)? = nil,
         programStatus: HolderProgramStatusTap? = nil,
@@ -2192,14 +2170,14 @@ actor HolderRegistry {
                 \(launched.columns, privacy: .public)x\(launched.rows, privacy: .public)
                 """)
         }
-        let reader = HolderReader(
-            sessionID: terminalID,
+        // The spawn path disposes of the holder when this throws, and an
+        // adoption reports it as it reports any failed hand-over.
+        let reader = try Self.makeReader(
+            terminalID: terminalID,
             ptyFD: ptyFD,
-            columns: grid.columns,
-            rows: grid.rows,
+            grid: grid,
             onEndOfOutput: onEndOfOutput,
             programStatus: programStatus,
-            emulator: emulator,
             observedChildFromStart: observedChildFromStart)
         // BEFORE the drain starts, and that ordering is the whole of the
         // handback's fidelity: the preamble's reset prelude erases the display
@@ -2218,6 +2196,49 @@ actor HolderRegistry {
             throw error
         }
         return Adoption(reader: reader, description: description, holderPID: holderPID)
+    }
+
+    /// Builds the reader for a pty `take` was handed, and closes `ptyFD` when
+    /// the reader cannot be built.
+    ///
+    /// A reader owns its descriptor only once it exists. One whose emulator
+    /// cannot be built, because libghostty could not make its terminal, throws
+    /// before it finishes initializing, so its `deinit` never runs and never
+    /// closes `ptyFD`. Nothing else holds it, so this closes it before it
+    /// rethrows; a descriptor left open here would hold the session's pty
+    /// open in the daemon for as long as the daemon runs.
+    ///
+    /// - Parameter makeTerminal: how the reader's emulator makes its
+    ///   libghostty terminal. A test seam; `take` passes nothing.
+    static func makeReader(
+        terminalID: UUID,
+        ptyFD: Int32,
+        grid: (columns: Int, rows: Int),
+        onEndOfOutput: (@Sendable () -> Void)?,
+        programStatus: HolderProgramStatusTap?,
+        observedChildFromStart: Bool,
+        makeTerminal: GhosttyHolderEmulator.TerminalFactory = GhosttyHolderEmulator.makeTerminal
+    ) throws -> HolderReader {
+        do {
+            return try HolderReader(
+                sessionID: terminalID,
+                ptyFD: ptyFD,
+                columns: grid.columns,
+                rows: grid.rows,
+                onEndOfOutput: onEndOfOutput,
+                programStatus: programStatus,
+                makeTerminal: makeTerminal,
+                observedChildFromStart: observedChildFromStart)
+        } catch {
+            Darwin.close(ptyFD)
+            Self.logger.error(
+                """
+                session \(terminalID.uuidString, privacy: .public): libghostty could not make \
+                the daemon's terminal, so the session has no reader: \
+                \(String(describing: error), privacy: .public)
+                """)
+            throw error
+        }
     }
 
     // MARK: - Adopting for an attach
@@ -3753,13 +3774,15 @@ actor HolderRegistry {
     /// The Program Status Protocol (OSC 7501) tap for one session's reader, or
     /// nil when this registry has no store.
     ///
-    /// `deliver` runs on the drain thread inside a parse, under the emulator's
-    /// lock, so it only enqueues: `ProgramStatusStore.enqueue` yields to the
-    /// store's inbox and returns, and the store's `run()` loop validates and
-    /// applies in order. `.currentRow` because this reader reads the current
-    /// holder process, so the row's current incarnation is the report's.
-    /// `observedAt` is stamped here, on the parse thread, so the store's
-    /// staleness check sees parse order.
+    /// `deliver` runs once the emulator's lock has dropped, before the feed
+    /// that carried the report returns, and every other delivery for the
+    /// session waits for it (`HolderProgramStatusTap`), so it only enqueues:
+    /// `ProgramStatusStore.enqueue` yields to the store's inbox and returns,
+    /// and the store's `run()` loop validates and applies in order.
+    /// `.currentRow` because this reader reads the current holder process, so
+    /// the row's current incarnation is the report's. `observedAt` is stamped
+    /// here, and reports are delivered in the order they were parsed, so the
+    /// store's staleness check sees parse order.
     private func programStatusTap(for terminalID: UUID) -> HolderProgramStatusTap? {
         guard let store = programStatus else { return nil }
         return HolderProgramStatusTap(deliver: { payload in

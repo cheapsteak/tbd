@@ -129,7 +129,15 @@ test_each_part_alone() {
   expect "the loader's own tests run the loader alone"  "$LOADER" phone/loader/test/e2e/screens.spec.js
   expect "the app's source runs the app alone"          "$APP" phone/app/src/main.tsx
   expect "the committed bundle runs the app alone"      "$APP" Sources/TBDDaemon/Resources/phone-app/app.js
-  expect "the deep-link page runs the loader"           "$LOADER" docs/open/index.html
+  expect "the deep-link page runs the loader alone"     "$LOADER" docs/open/index.html
+  # Only that directory: a near-miss beside it runs no part.
+  local path
+  for path in \
+    docs/opener/index.html \
+    docs/open.md
+  do
+    expect "$path runs no part" "$NONE" "$path"
+  done
 }
 
 # The app's tests read these files to check the app against them, so a change

@@ -89,9 +89,10 @@ Each file that names a kernel declaration adds `import TBDKernel`, whether the d
 
 ### CI and scripts
 
-- **The SwiftPM #7715 wipe.** `TBDKernel` joins the library table (`WIPE_MODULES`) in `scripts/ci/first-party-wipe-needed.sh` as a row built from `Sources/TBDKernel`, and `TBDShared`'s row names it as a dependency. `Sources/TBDKernel` also joins the matching path list in `test.yml`'s cache-save decision step. `TBDKernel` joins the wipe step's module list.
+- **The SwiftPM #7715 wipe.** `TBDKernel` joins the library table (`WIPE_MODULES`) in `scripts/ci/first-party-wipe-needed.sh` as a row built from `Sources/TBDKernel`, and `TBDShared`'s row names it as a dependency. `TBDKernel` joins the wipe step's module list.
   - Why: it is a first-party library that `TBDShared` depends on. A symbol added to it is the change that #7715 breaks on, and a change to it recompiles every module above it.
-  - `first-party-wipe-needed.test.sh` and `cache-save-policy.test.sh` already check that those lists agree.
+  - The row is also what `test.yml`'s cache-save decision step reads. That step diffs the paths the script's `--list-paths` prints, so a pull request that changes `Sources/TBDKernel` may save its own cache entry. The cache key's `-src-` hash carries a `'Sources/TBDKernel/**'` pattern, so a change to a file there makes a new key.
+  - `first-party-wipe-needed.test.sh` holds the table against the wipe step's module list and against `Package.swift`. `cache-save-policy.test.sh` checks that the decision step diffs the listed paths and that the cache key hashes every directory in the table.
 - **SwiftLint.** The custom rules that select `Sources` targets by path also cover `Sources/TBDKernel`, so the moved files are linted exactly as before. A rule that excludes `Constants.swift` also excludes `KernelPaths.swift`, because the three paths moved from one to the other.
 - **Comments.** The comment in `scripts/restart-bundle-lib.sh` that says the helpers depend on `TBDShared` alone changes to name `TBDKernel`.
 - **The `tbd-project` skill.** Its `file-map.md` lists the moved files under a new `Sources/TBDKernel/` section.

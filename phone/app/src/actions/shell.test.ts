@@ -4,7 +4,8 @@
 // and links, and the sessions list's filter chips. A fake client records each request and hands
 // back a promise the test settles; the transcript actions are replaced on the actions object,
 // which `self()` returns, so the test sees each call. A fake `entries` records what the shell asks of the loader's history, and a test
-// plays the loader's answers by calling `onRoute`. A fake `after` keeps each wait, and a test
+// plays the loader's answers by calling `onRoute`, and its link opens by calling `onOpen`; a
+// fake link records each answer the shell gives one. A fake `after` keeps each wait, and a test
 // runs it when it chooses, so nothing sleeps.
 
 import { test } from 'node:test';
@@ -15,12 +16,14 @@ import type {
   SessionsSubscribeResult,
 } from '../protocol/types.ts';
 import { refKey } from '../protocol/wire.ts';
+import { EMPTY_ROW_WAIT_MS } from '../state/events.ts';
 import { pendingValues, TAKEN_WAIT_MS } from '../state/remoteFilter.ts';
 import { encodeRoute } from '../state/routeState.ts';
 import { applySnapshot } from '../state/sessionsData.ts';
 import { sessionsView } from '../state/sessionsView.ts';
 import { createStore, emptyRecord, initialState, SESSIONS_ROUTE } from '../state/store.ts';
-import type { AppState, Route } from '../state/store.ts';
+import type { AppState, LinkOpen, Route } from '../state/store.ts';
+import type { OpenResult } from '../host.ts';
 import { createActions } from './index.ts';
 import type { ActionContext, Actions } from './index.ts';
 import { promptActions } from './prompts.ts';
@@ -78,6 +81,8 @@ function harness() {
     },
   };
   const links: string[] = [];
+  /** Each answer to a link open the shell sent the loader, as `[id, result]`. */
+  const openResults: Array<[number, OpenResult]> = [];
   const entryCalls: EntryCall[] = [];
   const entries: ActionContext['entries'] = {
     push(route) { entryCalls.push(['push', route]); },
@@ -87,7 +92,8 @@ function harness() {
   const store = createStore();
   const waits: Array<{ ms: number; run: () => void }> = [];
   const ctx: ActionContext = {
-    store, client, link: { openLink: (url) => { links.push(url); } }, entries, now: () => 0,
+    store, client, link: { openLink: (url) => { links.push(url); }, sendOpenResult: (id, result) => { openResults.push([id, result]); } },
+    entries, now: () => 0,
     after: (ms, run) => { waits.push({ ms, run }); },
   };
   const actions = createActions(ctx);
@@ -97,7 +103,7 @@ function harness() {
   actions.resumeTranscriptOnUp = () => { calls.push(['resumeTranscriptOnUp', sent.length]); };
   actions.onShowDetailsChanged = () => { calls.push(['onShowDetailsChanged', store.get().ui.showDetails]); };
   const requests = () => sent.map((s): [Method, unknown] => [s.method, s.params]);
-  return { sent, requests, client, store, actions, calls, links, entryCalls, waits, state: (): AppState => store.get() };
+  return { sent, requests, client, store, actions, calls, links, openResults, entryCalls, waits, state: (): AppState => store.get() };
 }
 
 type Harness = ReturnType<typeof harness>;
@@ -116,6 +122,11 @@ async function subscribed(rows: PhoneRow[]) {
   h.calls.length = 0;
   h.entryCalls.length = 0;
   return h;
+}
+
+/** A link open as the shell keeps it while it waits (`LinkOpen`). */
+function linkOpen(worktreeID: string, terminalID: string | null, requestID: number): LinkOpen {
+  return { worktreeID, terminalID, link: true, requestID };
 }
 
 /**
@@ -400,12 +411,13 @@ test('a subscribe the client refuses before posting still resumes the transcript
   const client = new AppClient({
     post: (body) => { posted.push(body); },
     onEvent: () => {},
+    onSkipped: () => {},
     onUp: () => actions!.onChannelUp(),
     onDown: () => actions!.onChannelDown(),
     now: () => 0,
     newID: () => ids.shift() ?? 'spent',
   });
-  actions = createActions({ store, client, link: { openLink: () => {} }, entries: NO_ENTRIES, now: () => 0 });
+  actions = createActions({ store, client, link: { openLink: () => {}, sendOpenResult: () => {} }, entries: NO_ENTRIES, now: () => 0 });
   const calls: string[] = [];
   actions.resumeTranscriptOnUp = () => { calls.push('resumeTranscriptOnUp'); };
   client.request('profiles.list', {}).catch(() => {});
@@ -1090,6 +1102,422 @@ test('a restore counts as the navigation it is, so a create in flight never repl
   assert.deepEqual(h.state().ui.pendingOpen, { ref: R, restore: true });
 });
 
+// MARK: - Link opens
+
+test('a link open before the first snapshot waits for the list, then opens with a new entry and answers opened once', async () => {
+  const h = harness();
+  h.actions.onRoute(null);
+  h.actions.onOpen(1, WT, 'T-R');
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen(WT, 'T-R', 1));
+  assert.deepEqual(h.openResults, []);
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve(snapshot([row('W1', [OTHER]), row(WT, [R2, R], 'fix-login')]));
+  await flush();
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.equal(h.state().ui.lastRowID, WT);
+  assert.deepEqual(h.calls, [['resumeTranscriptOnUp', 1], ['openTranscript', R]]);
+  // An open from the list is a move to another worktree: back returns to the list.
+  assert.deepEqual(h.entryCalls, [['push', shows(R)]]);
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+  // Later lists answer nothing more.
+  h.actions.onEvent(changed([row(WT, [R2, R], 'renamed')]));
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+});
+
+test('a link open the list shows opens at once, matching the IDs whatever their case', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [R2, R])]);
+  h.actions.onOpen(2, WT.toLowerCase(), 't-r');
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.equal(h.state().ui.pendingOpen, null);
+  assert.deepEqual(h.calls, [['openTranscript', R]]);
+  assert.deepEqual(h.entryCalls, [['push', shows(R)]]);
+  assert.deepEqual(h.openResults, [[2, 'opened']]);
+});
+
+test('a link open keeps the history rules: another worktree adds an entry, the same one rewrites it, the session that shows asks nothing', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [R2, R])]);
+  h.actions.openSession(OTHER);
+  h.actions.onOpen(1, WT, 'T-R2');
+  h.actions.onOpen(2, WT, 'T-R');
+  h.actions.onOpen(3, WT, 'T-R');
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.entryCalls, [['push', shows(OTHER)], ['push', shows(R2)], ['replace', shows(R)]]);
+  assert.deepEqual(h.openResults, [[1, 'opened'], [2, 'opened'], [3, 'opened']]);
+});
+
+test('a link to a row with no session waits for the next list; when that still shows none, it toasts, stays on the list, adds no entry, and answers opened', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(4, WT, null);
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.openResults, []);
+  assert.deepEqual(h.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS]);
+  h.actions.onEvent(changed([row('W1', [OTHER], 'renamed')]));
+  assert.equal(h.state().ui.route, SESSIONS_ROUTE);
+  assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.entryCalls, []);
+  assert.deepEqual(h.openResults, [[4, 'opened']]);
+  // The wait that runs out after it does nothing more.
+  h.waits[0]!.run();
+  assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(h.openResults, [[4, 'opened']]);
+});
+
+test('a link to a row with only shell tabs on an idle laptop settles once the wait runs out, with no event', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(4, WT, null);
+  assert.deepEqual(h.openResults, []);
+  assert.deepEqual(h.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS]);
+  h.waits[0]!.run();
+  assert.equal(h.state().ui.route, SESSIONS_ROUTE);
+  assert.equal(h.state().ui.pendingOpen, null);
+  assert.deepEqual(h.state().ui.toast, { id: 1, text: 'fix-login has no sessions to open' });
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.entryCalls, []);
+  assert.deepEqual(h.openResults, [[4, 'opened']]);
+  assert.equal(h.waits.length, 1, 'no second wait');
+  // A link before the first snapshot starts its wait when the list comes.
+  const early = harness();
+  early.actions.onRoute(null);
+  early.actions.onOpen(7, WT, null);
+  early.actions.onChannelUp();
+  assert.deepEqual(early.waits, []);
+  early.sent[0]!.resolve(snapshot([row(WT, [], 'fix-login')]));
+  await flush();
+  assert.deepEqual(early.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS]);
+  early.waits[0]!.run();
+  assert.deepEqual(early.openResults, [[7, 'opened']]);
+});
+
+test('a link to a worktree whose row comes before its first session opens that session when it comes', async () => {
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(5, WT, null);
+  assert.deepEqual(h.openResults, []);
+  h.actions.onEvent(changed([row(WT, [R], 'fix-login')]));
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.calls, [['openTranscript', R]]);
+  assert.deepEqual(h.entryCalls, [['push', shows(R)]]);
+  assert.deepEqual(h.openResults, [[5, 'opened']]);
+  // The wait, run out after the session came, does nothing.
+  h.waits[0]!.run();
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.openResults, [[5, 'opened']]);
+});
+
+test('the wait for a linked row\'s first session ends with the link: a cancel, a newer link, or a channel drop leaves it doing nothing', async () => {
+  // A tap cancels the link; its wait, run out later, toasts nothing and answers nothing more.
+  const h = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h.actions.onOpen(6, WT, null);
+  h.actions.openSession(OTHER);
+  assert.deepEqual(h.openResults, [[6, 'cancelled']]);
+  h.waits[0]!.run();
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.state().ui.route, shows(OTHER));
+  assert.deepEqual(h.openResults, [[6, 'cancelled']]);
+
+  // A newer link to the same row takes the place of the first, with a wait of its own.
+  const h2 = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h2.actions.onOpen(1, WT, null);
+  h2.actions.onOpen(2, WT, null);
+  assert.deepEqual(h2.openResults, [[1, 'cancelled']]);
+  assert.equal(h2.waits.length, 2);
+  h2.waits[0]!.run();
+  assert.equal(h2.state().ui.toast, null);
+  assert.deepEqual(h2.openResults, [[1, 'cancelled']]);
+  h2.waits[1]!.run();
+  assert.deepEqual(h2.openResults, [[1, 'cancelled'], [2, 'opened']]);
+
+  // A drop: the wait that runs out meanwhile does nothing. The list current again starts a new
+  // one, and the old one stays spent even once the list is current.
+  const h3 = await subscribed([row('W1', [OTHER]), row(WT, [], 'fix-login')]);
+  h3.client.stream = 's1';
+  h3.client.lastSeq = 10;
+  h3.actions.onOpen(3, WT, null);
+  h3.actions.onChannelDown();
+  h3.waits[0]!.run();
+  assert.equal(h3.state().ui.toast, null);
+  assert.deepEqual(h3.openResults, []);
+  h3.actions.onChannelUp();
+  h3.sent[1]!.resolve({ stream: 's1', seq: 10, replayed: true, omittedRows: 0, more: false });
+  await flush();
+  assert.equal(h3.state().conn.current, true);
+  assert.deepEqual(h3.waits.map((w) => w.ms), [EMPTY_ROW_WAIT_MS, EMPTY_ROW_WAIT_MS]);
+  h3.waits[0]!.run();
+  assert.deepEqual(h3.openResults, []);
+  h3.waits[1]!.run();
+  assert.deepEqual(h3.openResults, [[3, 'opened']]);
+  assert.equal(h3.state().ui.toast?.text, 'fix-login has no sessions to open');
+});
+
+test('a link open the complete list does not show answers missing and leaves the user where they are', async () => {
+  const h = await subscribed([row('W1', [OTHER])]);
+  h.actions.openSession(OTHER);
+  h.calls.length = 0;
+  h.entryCalls.length = 0;
+  h.actions.onOpen(5, WT, null);
+  assert.deepEqual(h.state().ui.route, shows(OTHER));
+  assert.equal(h.state().ui.pendingOpen, null);
+  assert.equal(h.state().ui.toast, null);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.entryCalls, []);
+  assert.deepEqual(h.openResults, [[5, 'missing']]);
+  // The worktree showing up later takes the user nowhere.
+  h.actions.onEvent(changed([row(WT, [R])], [], ['W1', WT]));
+  assert.deepEqual(h.state().ui.route, shows(OTHER));
+  assert.deepEqual(h.openResults, [[5, 'missing']]);
+});
+
+test("a list kept across a drop never answers missing: a link open waits for the new connection's subscribe", async () => {
+  // The phone slept, and the laptop made WT meanwhile. The list kept from before is complete without it.
+  const h = await subscribed([row('W1', [OTHER])]);
+  h.actions.onChannelDown();
+  h.actions.onOpen(1, WT, null);
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen(WT, null, 1));
+  assert.deepEqual(h.openResults, []);
+  h.actions.onChannelUp();
+  h.actions.onOpen(2, WT, 'T-R');
+  assert.deepEqual(h.openResults, [[1, 'cancelled']], 'the newer link replaces the first; neither is missing');
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen(WT, 'T-R', 2));
+  // The new connection's snapshot holds WT.
+  h.sent[1]!.resolve(snapshot([row('W1', [OTHER]), row(WT, [R2, R])], 's2', 1));
+  await flush();
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.openResults, [[1, 'cancelled'], [2, 'opened']]);
+  // A snapshot without it answers missing, as the laptop's own list says.
+  const gone = await subscribed([row('W1', [OTHER])]);
+  gone.actions.onChannelDown();
+  gone.actions.onChannelUp();
+  gone.actions.onOpen(3, WT, null);
+  assert.deepEqual(gone.openResults, []);
+  gone.sent[1]!.resolve(snapshot([row('W1', [OTHER])], 's2', 1));
+  await flush();
+  assert.deepEqual(gone.openResults, [[3, 'missing']]);
+});
+
+test('after a replay, a link open waits for the missed events, and the last of them settles it', async () => {
+  const transcriptEvent = (seq: number): AppEvent => ({ event: 'transcript.append', seq, data: { session: OTHER, items: [] } });
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: WT, depth: 0 }] }];
+  const replay = (seq: number): SessionsSubscribeResult => ({ stream: 's1', seq, replayed: true, omittedRows: 0, more: false });
+  /** A harness subscribed at seq 10 on stream s1, whose channel dropped and came back, with link open 1 for WT waiting. */
+  async function reconnected() {
+    const h = await subscribed([row('W1', [OTHER])]);
+    h.client.stream = 's1';
+    h.client.lastSeq = 10;
+    h.actions.onChannelDown();
+    h.actions.onChannelUp();
+    h.actions.onOpen(1, WT, null);
+    assert.deepEqual(h.requests()[1], ['sessions.subscribe', { stream: 's1', sinceSeq: 10 }]);
+    return h;
+  }
+  // The laptop made WT while the phone was away: its row comes in the last missed event.
+  const h = await reconnected();
+  h.sent[1]!.resolve(replay(12));
+  await flush();
+  assert.deepEqual(h.openResults, [], 'the list is the old one until the replay ends');
+  h.actions.onEvent(transcriptEvent(11));
+  assert.deepEqual(h.openResults, []);
+  h.actions.onEvent({ event: 'sessions.changed', seq: 12, data: { rows: [row(WT, [R])], removedRowIDs: [], layout } });
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+  // A replay whose last event leaves the list as it was settles it all the same.
+  const h2 = await reconnected();
+  h2.sent[1]!.resolve(replay(11));
+  await flush();
+  assert.deepEqual(h2.openResults, []);
+  h2.actions.onEvent(transcriptEvent(11));
+  assert.deepEqual(h2.openResults, [[1, 'missing']]);
+  // A replay that missed nothing: the list is current at once.
+  const h3 = await reconnected();
+  h3.sent[1]!.resolve(replay(10));
+  await flush();
+  assert.deepEqual(h3.openResults, [[1, 'missing']]);
+});
+
+test('a replay whose last event this build cannot read still ends the catch-up, and settles a link open', async () => {
+  // The real client, wired to the actions as `main.tsx` wires them.
+  const posted: Array<Record<string, unknown>> = [];
+  const openResults: Array<[number, OpenResult]> = [];
+  const store = createStore();
+  let actions: Actions | null = null;
+  let n = 0;
+  const client = new AppClient({
+    post: (body) => { posted.push(body); },
+    onEvent: (event) => actions!.onEvent(event),
+    onSkipped: (seq) => actions!.onSkipped(seq),
+    onUp: () => actions!.onChannelUp(),
+    onDown: () => actions!.onChannelDown(),
+    now: () => 0,
+    newID: () => `r${++n}`,
+  });
+  actions = createActions({
+    store, client, link: { openLink: () => {}, sendOpenResult: (id, result) => { openResults.push([id, result]); } },
+    entries: NO_ENTRIES, now: () => 0,
+  });
+  actions.resumeTranscriptOnUp = () => {};
+  /** Answers the latest subscribe with `result`. */
+  const answerSubscribe = (result: unknown): void => {
+    const body = posted.filter((b) => b.method === 'sessions.subscribe').at(-1);
+    assert.ok(body, 'a subscribe went out');
+    client.handle({ t: 'app', body: { kind: 'reply', requestID: body.requestID, result } });
+  };
+  client.handle({ t: 'channel', up: true });
+  answerSubscribe(snapshot([row('W1', [OTHER])], 's1', 10));
+  await flush();
+  client.handle({ t: 'channel', up: false });
+  client.handle({ t: 'channel', up: true });
+  actions.onOpen(1, WT, null);
+  answerSubscribe({ stream: 's1', seq: 11, replayed: true, omittedRows: 0, more: false });
+  await flush();
+  assert.deepEqual(openResults, [], 'the list is the old one until the replay ends');
+  // The one event the replay owes is of a kind a newer laptop sends and this build does not know.
+  client.handle({ t: 'app', body: { kind: 'event', event: 'acme.future', seq: 11, data: {} } });
+  assert.equal(store.get().conn.current, true);
+  assert.deepEqual(openResults, [[1, 'missing']]);
+});
+
+test('a link open waits through a paged snapshot, and opens when its row arrives on a later page', async () => {
+  const h = harness();
+  h.actions.onRoute(null);
+  h.actions.onOpen(6, WT, null);
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve({ ...snapshot([row('W1', [OTHER])]), more: true,
+    layout: [{ id: 'repo:R1', kind: 'repo', name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: 'W2', depth: 0 }, { id: WT, depth: 0 }] }] });
+  await flush();
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen(WT, null, 6));
+  h.actions.onEvent(changed([row('W2', [R2])]));
+  assert.deepEqual(h.openResults, [], 'missing waits for the last page');
+  h.actions.onEvent(changed([row(WT, [R])]));
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.openResults, [[6, 'opened']]);
+});
+
+test("the user's tap or move while a link open waits cancels it, and the list never opens it later", async () => {
+  // A tap on a session.
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: WT, depth: 0 }] }];
+  const partial = { ...snapshot([row('W1', [OTHER])]), more: true, layout };
+  const h = harness();
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve(partial);
+  await flush();
+  h.actions.onOpen(7, WT, null);
+  h.actions.openSession(OTHER);
+  assert.equal(h.state().ui.pendingOpen, null);
+  assert.deepEqual(h.openResults, [[7, 'cancelled']]);
+  h.actions.onEvent(changed([row(WT, [R])]));
+  assert.deepEqual(h.state().ui.route, shows(OTHER));
+  assert.deepEqual(h.openResults, [[7, 'cancelled']]);
+  // A tap on the session that shows goes nowhere, so the link open still waits.
+  const h2 = harness();
+  h2.actions.onChannelUp();
+  h2.sent[0]!.resolve(partial);
+  await flush();
+  h2.actions.openSession(OTHER);
+  h2.actions.onOpen(8, WT, null);
+  h2.actions.openSession(OTHER);
+  assert.deepEqual(h2.state().ui.pendingOpen, linkOpen(WT, null, 8));
+  assert.deepEqual(h2.openResults, []);
+  // A move to a history entry, the screen that shows included, and the chevron's.
+  h2.actions.onRoute(encodeRoute(shows(OTHER)));
+  assert.deepEqual(h2.openResults, [[8, 'cancelled']]);
+  h2.actions.onOpen(9, WT, null);
+  goBack(h2);
+  assert.deepEqual(h2.openResults, [[8, 'cancelled'], [9, 'cancelled']]);
+  // A route message for a session the list may still bring replaces it with a restore.
+  h2.actions.onOpen(10, WT, null);
+  h2.actions.onRoute(encodeRoute(shows(R)));
+  assert.deepEqual(h2.state().ui.pendingOpen, { ref: R, restore: true });
+  assert.deepEqual(h2.openResults, [[8, 'cancelled'], [9, 'cancelled'], [10, 'cancelled']]);
+});
+
+test('a second link open replaces the first: the first answers cancelled, and only the second opens', async () => {
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: 'W2', depth: 0 }] }];
+  const h = harness();
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve({ ...snapshot([row('W1', [OTHER])]), more: true, layout });
+  await flush();
+  h.actions.onOpen(1, 'W2', null);
+  h.actions.onOpen(2, 'W2', 'T-R');
+  assert.deepEqual(h.openResults, [[1, 'cancelled']]);
+  assert.deepEqual(h.state().ui.pendingOpen, linkOpen('W2', 'T-R', 2));
+  h.actions.onEvent(changed([row('W2', [R2, R])]));
+  assert.deepEqual(h.state().ui.route, shows(R));
+  assert.deepEqual(h.calls, [['resumeTranscriptOnUp', 1], ['openTranscript', R]]);
+  assert.deepEqual(h.entryCalls, [['push', shows(R)]]);
+  assert.deepEqual(h.openResults, [[1, 'cancelled'], [2, 'opened']]);
+  // A second one that opens at once answers the first before itself.
+  const h2 = harness();
+  h2.actions.onChannelUp();
+  h2.sent[0]!.resolve({ ...snapshot([row('W1', [OTHER])]), more: true, layout });
+  await flush();
+  h2.actions.onOpen(3, 'W2', null);
+  h2.actions.onOpen(4, 'W1', null);
+  assert.deepEqual(h2.state().ui.route, shows(OTHER));
+  assert.deepEqual(h2.openResults, [[3, 'cancelled'], [4, 'opened']]);
+});
+
+test('an open whose id the app has had already is dropped, so no request is answered twice', async () => {
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: WT, depth: 0 }] }];
+  const h = harness();
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve({ ...snapshot([row('W1', [OTHER])]), more: true, layout });
+  await flush();
+  h.actions.onOpen(1, WT, null);
+  const waiting = h.state();
+  h.actions.onOpen(1, WT, null);
+  assert.equal(h.state(), waiting, 'the repeat changes nothing');
+  assert.deepEqual(h.openResults, []);
+  h.actions.onEvent(changed([row(WT, [R])]));
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+  // Once answered, the same id opens nothing again.
+  h.actions.openSession(OTHER);
+  h.actions.onOpen(1, WT, null);
+  assert.deepEqual(h.state().ui.route, shows(OTHER));
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+});
+
+test('a link open counts as the navigation it is, so a fork or create in flight never takes the user away from it', async () => {
+  const h = await subscribed([row('W1', [R]), row(WT, [R2])]);
+  h.actions.openSession(R);
+  const forkMark = h.actions.navMark();
+  h.actions.onOpen(1, WT, null);
+  assert.equal(h.actions.navMark(), forkMark + 1);
+  h.actions.openPending({ ref: OTHER }, forkMark);
+  assert.equal(h.state().ui.pendingOpen, null);
+  h.actions.onEvent(changed([row('W1', [R, OTHER])]));
+  assert.deepEqual(h.state().ui.route, shows(R2));
+});
+
+test('a fork or create that replaces a waiting link open answers it cancelled', async () => {
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: WT, depth: 0 }] }];
+  const h = harness();
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve({ ...snapshot([row('W1', [OTHER])]), more: true, layout });
+  await flush();
+  h.actions.onOpen(1, WT, null);
+  h.actions.openPending({ worktreeID: 'W9', toast: null }, h.actions.navMark());
+  assert.deepEqual(h.state().ui.pendingOpen, { worktreeID: 'W9', toast: null });
+  assert.deepEqual(h.openResults, [[1, 'cancelled']]);
+});
+
+test('a link open that takes the place of a restore rewrites the entry to the list, which shows, and opens with a new entry', async () => {
+  const layout = [{ id: 'repo:R1', kind: 'repo' as const, name: 'acme', rows: [{ id: 'W1', depth: 0 }, { id: 'W2', depth: 0 }, { id: WT, depth: 0 }] }];
+  const h = harness();
+  h.actions.onRoute(encodeRoute(shows(R)));
+  h.actions.onChannelUp();
+  h.sent[0]!.resolve({ ...snapshot([row('W1', [OTHER])]), more: true, layout });
+  await flush();
+  assert.deepEqual(h.state().ui.pendingOpen, { ref: R, restore: true });
+  h.actions.onOpen(1, WT, null);
+  assert.equal(h.state().ui.route, SESSIONS_ROUTE);
+  assert.deepEqual(h.entryCalls, [['replace', SESSIONS_ROUTE]]);
+  h.actions.onEvent(changed([row('W2', [R]), row(WT, [R2])]));
+  assert.deepEqual(h.state().ui.route, shows(R2));
+  assert.deepEqual(h.entryCalls, [['replace', SESSIONS_ROUTE], ['push', shows(R2)]]);
+  assert.deepEqual(h.openResults, [[1, 'opened']]);
+});
+
 // MARK: - The filter chip
 
 const REPO = '16E7737E-5C20-548E-81FC-5DD3F9A51D36';
@@ -1468,7 +1896,7 @@ function refusingContext(): ActionContext {
       lastSeq: null,
       request: () => Promise.reject(new AppError('unavailable', 'The laptop cannot do that now.')),
     },
-    link: { openLink: () => {} },
+    link: { openLink: () => {}, sendOpenResult: () => {} },
     entries: NO_ENTRIES,
     now: () => 0,
   };
@@ -1494,7 +1922,7 @@ test('no two action modules share an action name', () => {
 test('createActions holds every action the plan names', () => {
   const actions = createActions(refusingContext());
   const names = [
-    'onEvent', 'onChannelUp', 'onChannelDown', 'retrySubscribe', 'openSession', 'back', 'onRoute', 'navMark', 'openPending', 'openSheet',
+    'onEvent', 'onChannelUp', 'onChannelDown', 'retrySubscribe', 'openSession', 'back', 'onRoute', 'onOpen', 'navMark', 'openPending', 'openSheet',
     'closeSheet', 'openMenu', 'closeMenu', 'toast', 'clearToast', 'setShowDetails', 'setLastRow', 'toggleRepo', 'toggleRemoteFilter', 'openLink',
     'openTranscript', 'closeTranscript', 'resumeTranscriptOnUp', 'onShowDetailsChanged', 'loadOlder', 'toggleDetail',
     'answerPrompt', 'dismissPrompt', 'setDraft', 'sendMessage',

@@ -45,6 +45,7 @@ const entries = new HistoryLink((request) => link.postHistory(request));
 const client = new AppClient({
   post: (body) => link.postApp(body),
   onEvent: (event) => actions.onEvent(event),
+  onSkipped: (seq) => actions.onSkipped(seq),
   onUp: () => actions.onChannelUp(),
   onDown: () => actions.onChannelDown(),
 });
@@ -52,7 +53,7 @@ const client = new AppClient({
 actions = createActions({
   store,
   client,
-  link: { openLink: (url) => link.openLink(url) },
+  link: { openLink: (url) => link.openLink(url), sendOpenResult: (id, result) => link.sendOpenResult(id, result) },
   entries,
   // Wall time, because the ages the app shows are measured from the laptop's Unix timestamps.
   now: () => Date.now(),
@@ -68,6 +69,9 @@ link = new HostLink(host.port, {
     entries.seen(move);
     actions.onRoute(state);
   },
+  // The loader sends an open after the frame's first route message, and for each link the user
+  // opens while the frame runs.
+  onOpen: (id, worktree, terminal) => actions.onOpen(id, worktree, terminal),
   onEnv: (env) => {
     store.update((s) => ({ ...s, env }));
     applyTheme(document, env.colorScheme);

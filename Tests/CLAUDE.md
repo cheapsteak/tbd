@@ -558,9 +558,11 @@ at this same comparison ran each arm as a block and was invalidated by
 uncontrolled load drift from sibling agents on the shared box — the arms
 measured different machines, not different configurations.
 
-**A stall is a spell of 1–20 s in which no test starts or finishes.** Unlike
-the wedge the stall watchdog bounds (`scripts/ci/watched-test-pass.sh`), it ends
-on its own, but every test queued behind it waits it out. The fast passes show
+**A stall is a spell of a second or more in which almost no test starts or
+finishes.** Most last 1–20 s; held main-actor work has stalled pass 2b for
+40–100 s (see the main thread below). Unlike the wedge the stall watchdog
+bounds (`scripts/ci/watched-test-pass.sh`), it ends on its own, but every test
+queued behind it waits it out. The fast passes show
 two shapes. In each, a thread that every other test is queued on is held by
 work that does not suspend.
 
@@ -586,16 +588,71 @@ thread off it cut the main thread's samples by about 24%, from 8,693 to 6,591.
 `ComposerImagePreparerTests` runs its image work on `GateExecutor.shared`
 through `withTaskExecutorPreference` and checks the thread's name there.
 `TranscriptEstimatorAccuracyTests` renders each message once per arm rather than
-once per width, and shares one measurer.
+once per width, shares one measurer, and measures every row kind once per
+process for the two tests that read the result.
 `AppState` writes `skipAccountPicker` back only when its value changes. Of
 what is left on the main thread, about 10 s is synchronous `cfprefsd` XPC from
 per-test defaults suites, and about 7 s is sleep inside `RunLoopPump` turns.
 
+**Work that must stay on the main actor turns it over.** `@MainActor` tests
+take turns on the main actor at their suspension points. A body that runs a
+long loop without suspending holds every other main-actor test until the loop
+ends, including the completions of tests whose bodies have already run. Stack
+samples of a pass-2b stall of 40–100 s on the 3-core runner show this:
+
+- **The pass stopped, then burst.** About 4,400 tests finished in the first
+  15 s, then almost none finished until about 1,700 finished at once. The
+  trivial `@MainActor` tests had run their bodies early; their completions
+  queued behind long synchronous main-actor bodies.
+- **The pool was idle and the main thread was not.** The cooperative pool was
+  parked in 99% of its samples. The main thread was busy in over 99%, in two
+  suites.
+- **`TableTranscriptPaneTests` held it early in the stall**, at 81% of the main
+  thread. `TableTranscriptScene.settle()`'s loop of `RunLoopPump` turns was 36%
+  of main-thread time, 16% of it asleep in `mach_msg` with the main actor held,
+  and `precomputeBottomWindow` was another 18%.
+- **`TranscriptEstimatorAccuracyTests` held it later.** Inside
+  `measureEveryKind()`, `estimate` took 41%, realizing every row 27% and
+  `AppState` init 16%, and two tests each ran it. While the generated corpus
+  ran, `MessageBlockMeasurer.blockHeights` was the whole of the main thread.
+- **Timing-sensitive tests missed their deadlines behind it**:
+  `MacNotificationManagerClickTests`' held-click tests at about 75 s, and a 45 s
+  `FireRecorder` wait in `SessionHistoryTailFirstOpenTests`. Both turned `main`
+  and pull requests red.
+- **Thread priority was not the lever.** Three CPU-heavy corpus suites, on
+  threads of their own, kept all three cores busy, so the main thread was
+  runnable but got 30–65% of a core. Lowering those threads' priority did not
+  help.
+
+So a long `@MainActor` test body yields in its loops, `await Task.yield()` every
+row or every few rows. Other main-actor work then interleaves with the loop and
+none of it waits for the whole loop. A yield does not shorten the work; it
+bounds each hold, and a queued completion or a deadline waits on the hold. This
+is the "yield to release something you hold" case under "`@MainActor` tests:
+suspend to drain, never pump" below. Two suites are the precedent:
+
+- **`TranscriptEstimatorAccuracyTests`, for measuring loops.** Each loop yields
+  after every row or message, and its two fixture tests share one
+  `measureEveryKind()` per process, held as a task so the second awaits the
+  first's run.
+- **`TableTranscriptPaneTests`, for run-loop driving.** Its async tests settle
+  with `TableTranscriptScene.settleYielding()`, which yields before every turn,
+  and prime, park and realize through `primeYielding(nodes:)`,
+  `parkYielding(row:below:)` and `realizeAllRowsYielding(_:count:)`.
+
+A yield runs the main queue, so a block the code under test deferred with
+`DispatchQueue.main.async` runs at the yield. Yield only where no assertion
+depends on such a block still being queued. That is why `settle()` stays
+synchronous: synchronous tests call it, and so do
+`TranscriptRealizeAboveViewportTests` and `PromptRailJumpTests`, whose subject
+is when a held anchor's deferred re-pin runs.
+
 **So a new fixture keeps both threads free.** Do no long synchronous CPU work
 on the cooperative pool. Do no work on the main actor that does not need the
-main actor. Build an expensive fixture once and share it where it is immutable;
-the in-memory database template is the precedent. Run heavy CPU work on threads
-the tests own, through `withTaskExecutorPreference(GateExecutor.shared)`.
+main actor, and yield inside any long loop that does. Build an expensive fixture
+once and share it where it is immutable; the in-memory database template is the
+precedent. Run heavy CPU work on threads the tests own, through
+`withTaskExecutorPreference(GateExecutor.shared)`.
 
 **Find a stall by measuring it, in four steps.** The method is what transfers;
 no tooling for it lives in the repo.

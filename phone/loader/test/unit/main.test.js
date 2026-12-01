@@ -865,10 +865,10 @@ test('a return to the page asks for no presence once the menu has closed', async
  * Boots on a store holding one laptop, stored as `storedName`, that a scripted laptop on a fake
  * relay already waits for in its room. The page connects to it at once. After the store's
  * first read, each transaction runs as `plan` says.
- * @param {{ plan?: Array<'answer' | 'stall' | 'fail'>, prepare?: (laptop: any) => void }} [options]
- *   `prepare` runs with the scripted laptop before the page boots
+ * @param {{ plan?: Array<'answer' | 'stall' | 'fail'>, prepare?: (laptop: any) => void, href?: string }} [options]
+ *   `prepare` runs with the scripted laptop before the page boots; `href` is the page's address
  */
-async function bootOnScriptedLaptop({ plan = [], prepare = () => {} } = {}) {
+async function bootOnScriptedLaptop({ plan = [], prepare = () => {}, href = PAGE } = {}) {
   const relay = createFakeRelay();
   const laptop = await createScriptedLaptop({ relay });
   const id = base64urlEncode(laptop.publicKey);
@@ -891,7 +891,7 @@ async function bootOnScriptedLaptop({ plan = [], prepare = () => {} } = {}) {
   laptop.devices.set(room, { phoneKey: keys.publicRaw, deviceName: 'iPhone' });
   laptop.join(room);
   prepare(laptop);
-  const page = bootPage({ laptops: [record], openSocket: fakeSocketFactory(relay, { origin: laptop.relayOrigin }) });
+  const page = bootPage({ href, laptops: [record], openSocket: fakeSocketFactory(relay, { origin: laptop.relayOrigin }) });
   page.idb.plan.push('answer', ...plan);
   page.idb.succeed();
   /** The store names and mode of each transaction, as `names/mode`. */
@@ -922,11 +922,13 @@ test('the connecting screen takes the name the handshake reports, as the strip d
  * Boots on the scripted laptop and waits until the app frame runs its bundle and the page has
  * recorded the connection. The store answers the cache read (a miss), stalls the cache write
  * and answers the record of the visit. Returns the runner's end of the frame's channel, and
- * the `channel`, `env` and `route` messages it receives.
+ * the `channel`, `env`, `route` and `open` messages it receives, with the order of the
+ * `route` and `open` ones.
  * @param {import('node:test').TestContext} t
+ * @param {{ href?: string }} [options] the page's address at boot
  */
-async function readyWithFrame(t) {
-  const env = await bootOnScriptedLaptop({ plan: ['answer', 'stall', 'answer'] });
+async function readyWithFrame(t, { href = PAGE } = {}) {
+  const env = await bootOnScriptedLaptop({ plan: ['answer', 'stall', 'answer'], href });
   const { page } = env;
   await waitFor(() => page.idb.writes.length === 1, 'the visit recorded');
   const iframe = page.doc.created.find((element) => element.tagName === 'iframe');
@@ -945,13 +947,19 @@ async function readyWithFrame(t) {
   const envs = [];
   /** @type {any[]} */
   const routes = [];
+  /** @type {any[]} */
+  const opens = [];
+  /** @type {string[]} */
+  const order = [];
   port.addEventListener('message', (event) => {
     if (event.data?.t === 'channel') channel.push(event.data.state);
     if (event.data?.t === 'env') envs.push(event.data);
     if (event.data?.t === 'route') routes.push(event.data);
+    if (event.data?.t === 'open') opens.push(event.data);
+    if (event.data?.t === 'route' || event.data?.t === 'open') order.push(event.data.t);
   });
   port.start();
-  return { ...env, port, channel, envs, routes };
+  return { ...env, port, channel, envs, routes, opens, order };
 }
 
 test('only a session that reaches ready records the visit, with the handshake\'s name, after its bundle', async (t) => {
@@ -1097,3 +1105,323 @@ test('a pairing link opened under a running app leaves no state in its entry, an
   assert.equal(page.win.history.state, null);
   assert.equal(page.screen(), 'name');
 });
+
+// --- worktree links ----------------------------------------------------------------------------
+
+/**
+ * The element in the page's body with this `data-state`, if any: a screen, or a sheet.
+ * @param {ReturnType<typeof bootPage>} page
+ * @param {string} state
+ * @returns {any}
+ */
+const shown = (page, state) => [...page.doc.body.descendants()].find((el) => el.getAttribute('data-state') === state);
+
+/**
+ * The button inside `root` whose text is `label`.
+ * @param {any} root
+ * @param {string} label
+ * @returns {any}
+ */
+const button = (root, label) => [...root.descendants()].find((el) => el.tagName === 'button' && el.textContent === label);
+
+test('a hand-off fragment leaves the address before the store opens, and with no laptops the not-paired screen shows', async () => {
+  const page = bootPage({ href: `${PAGE}#open=W1&terminal=T1` });
+  assert.deepEqual(page.log, ['replaceState', 'indexedDB.open']);
+  assert.deepEqual(page.win.replaced, [PAGE]);
+  assert.equal(page.win.location.href, PAGE);
+  assert.equal(page.screen(), 'loading');
+  page.idb.plan.push('answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'not-paired', 'the not-paired screen');
+  assert.ok(page.text().startsWith("This browser isn't paired with TBD."), page.text());
+  assert.deepEqual(page.win.entries, [{ state: null, url: PAGE }], 'no entry holds the link');
+});
+
+test('a hand-off fragment with a bad worktree still leaves the address, and the page routes as without one', async () => {
+  const page = bootPage({ href: `${PAGE}#open=a%3Cb` });
+  assert.deepEqual(page.win.replaced, [PAGE]);
+  page.idb.plan.push('answer');
+  page.idb.succeed();
+  await until(() => page.screen() !== 'loading', 'a screen');
+  assert.notEqual(page.screen(), 'not-paired');
+});
+
+/**
+ * Boots with a link and no laptops, and taps Copy link on the not-paired screen. The clipboard
+ * takes the text, or refuses it.
+ * @param {boolean} refuse
+ */
+async function copyFromNotPaired(refuse) {
+  const page = bootPage({ href: `${PAGE}#open=W1&terminal=T1` });
+  /** @type {string[]} */
+  const copied = [];
+  /** @type {any} */ (page.win.navigator).clipboard = {
+    writeText: async (/** @type {string} */ text) => {
+      copied.push(text);
+      if (refuse) throw new DOMException('not allowed', 'NotAllowedError');
+    },
+  };
+  page.idb.plan.push('answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'not-paired', 'the not-paired screen');
+  const screen = shown(page, 'not-paired');
+  const copy = button(screen, 'Copy link');
+  copy.dispatchEvent(new Event('click'));
+  const field = [...screen.descendants()].find((el) => el.tagName === 'input');
+  return { page, copied, copy, field };
+}
+
+const HAND_OFF = `${PAGE}#open=W1&terminal=T1`;
+
+test('Copy link copies the link\'s hand-off address on this site, inside the tap', async () => {
+  const { page, copied, copy, field } = await copyFromNotPaired(false);
+  assert.deepEqual(copied, [HAND_OFF]);
+  await until(() => copy.textContent === 'Copied', 'Copied');
+  assert.equal(field.hidden, true);
+  assert.equal(page.win.location.href, PAGE, 'copying puts nothing in the address');
+});
+
+test('a clipboard that refuses shows the hand-off address in a read-only field, selected', async () => {
+  const { page, copied, copy, field } = await copyFromNotPaired(true);
+  assert.deepEqual(copied, [HAND_OFF]);
+  await until(() => field.hidden === false, 'the field with the address');
+  assert.equal(field.value, HAND_OFF);
+  assert.equal(field.readOnly, true);
+  assert.equal(field.selectedAll, true);
+  assert.equal(page.doc.activeElement, field);
+  assert.equal(copy.textContent, 'Copy link');
+});
+
+test('Pair this browser leaves the not-paired screen for pairing', async () => {
+  const page = bootPage({ href: `${PAGE}#open=W1` });
+  page.idb.plan.push('answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'not-paired', 'the not-paired screen');
+  button(shown(page, 'not-paired'), 'Pair this browser').dispatchEvent(new Event('click'));
+  // The camera fails in this fake page, so the pair screen may hand over to the paste screen.
+  await until(() => page.screen() === 'scan' || page.screen() === 'paste', 'the pair screen');
+});
+
+/**
+ * Boots at `href` with two laptops that never connected, and returns the Laptops screen's text.
+ * @param {string} href
+ */
+async function laptopsScreenText(href) {
+  const page = bootPage({ href, laptops: [await storedLaptop('acme-mbp'), await storedLaptop('acme-mini')] });
+  page.idb.plan.push('answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'laptops', 'the Laptops screen');
+  return page.text();
+}
+
+test('with a link and several laptops none of which has connected, the Laptops screen asks to pick', async () => {
+  assert.ok((await laptopsScreenText(`${PAGE}#open=W1`)).includes('Pick the laptop that has this worktree'));
+});
+
+test('without a link, the Laptops screen asks nothing', async () => {
+  assert.ok(!(await laptopsScreenText(PAGE)).includes('Pick the laptop'));
+});
+
+test('with a link and several laptops, the page connects to the one that connected last', async () => {
+  const mbp = { ...(await storedLaptop('acme-mbp')), lastConnectedAt: NOW - 86_400_000 };
+  const mini = { ...(await storedLaptop('acme-mini')), lastConnectedAt: NOW - 60_000 };
+  const studio = await storedLaptop('acme-studio');
+  const relay = relaySockets();
+  const page = bootPage({ href: `${PAGE}#open=W1`, laptops: [mbp, studio, mini], openSocket: (url) => relay.openSocket(url) });
+  page.idb.plan.push('answer');
+  page.idb.succeed();
+  await until(() => relay.sockets.length === 1, 'a socket');
+  assert.ok(relay.sockets[0].url.includes(mini.room), relay.sockets[0].url);
+  assert.ok(page.stripButton()?.textContent.includes('acme-mini'));
+});
+
+test('a frame that starts with a link held gets it right after its first route, and no entry holds the link', async (t) => {
+  const { page, record, opens, order } = await readyWithFrame(t, { href: `${PAGE}#open=W1&terminal=T1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  assert.deepEqual(opens, [{ t: 'open', id: 1, worktree: 'W1', terminal: 'T1' }]);
+  assert.deepEqual(order, ['route', 'open']);
+  assert.equal(page.win.location.href, PAGE);
+  // Every entry is the clean address with the loader's own fields and nothing else, so the link
+  // rides in none. Field by field, not by searching the text for the IDs: the laptop's ID and the
+  // page-load ID are random base64url, and either can hold `W1` or `T1` by chance.
+  assert.equal(page.win.entries.length, 1, 'the start adds no entry');
+  for (const entry of page.win.entries) {
+    assert.equal(entry.url, PAGE, 'no entry holds the link in its address');
+    assert.deepEqual(Object.keys(entry.state), ['tbdPhone'], 'no entry holds the link in its state');
+    const { doc, ...fields } = entry.state.tbdPhone;
+    assert.match(doc, /^[A-Za-z0-9_-]{22}$/);
+    assert.deepEqual(fields, { v: 1, laptop: record.id, step: 0, app: null }, 'no entry holds the link in its state');
+  }
+});
+
+test('a hand-off fragment under a running app goes to it at once, after the route of its entry, which stays the laptop\'s', async (t) => {
+  const { page, record, routes, opens, order } = await readyWithFrame(t);
+  await waitFor(() => routes.length === 1, 'the first route');
+  page.win.follow(`${PAGE}#open=W2`);
+  await waitFor(() => opens.length === 1, 'the open');
+  assert.deepEqual(opens, [{ t: 'open', id: 1, worktree: 'W2', terminal: null }]);
+  assert.deepEqual(order, ['route', 'route', 'open'], 'the popstate\'s route, then the link');
+  assert.equal(page.win.location.href, PAGE, 'the link left the address');
+  assert.deepEqual(page.win.entries.map((e) => e.url), [PAGE, PAGE]);
+  assert.deepEqual(currentEntry(page.win), { v: 1, laptop: record.id, step: 1, app: null }, 'the entry keeps its state');
+  assert.equal(page.doc.getElementById('frame-host')?.children.length, 1, 'the frame stays');
+
+  // A second link replaces the first: the next ID goes out.
+  page.win.follow(`${PAGE}#open=W3&terminal=T3`);
+  await waitFor(() => opens.length === 2, 'the second open');
+  assert.deepEqual(opens[1], { t: 'open', id: 2, worktree: 'W3', terminal: 'T3' });
+});
+
+test('a hand-off fragment under an app showing a session keeps it there: the link\'s entry takes that screen, one step on', async (t) => {
+  const { page, record, port, routes, opens, order } = await readyWithFrame(t);
+  await waitFor(() => routes.length === 1, 'the first route');
+  port.postMessage({ t: 'history', op: 'push', state: 'acme-api', move: 0 });
+  await waitFor(() => page.win.entries.length === 2, 'the pushed entry');
+  page.win.follow(`${PAGE}#open=W2`);
+  await waitFor(() => opens.length === 1, 'the open');
+  // The route the link's popstate sends names the session that showed, not the list, so a link
+  // the laptop has no worktree for leaves the user where they were.
+  assert.deepEqual(routes, [{ t: 'route', state: null, move: 0 }, { t: 'route', state: 'acme-api', move: 1 }]);
+  assert.deepEqual(order, ['route', 'route', 'open']);
+  assert.deepEqual(page.win.entries.map((e) => e.url), [PAGE, PAGE, PAGE]);
+  assert.deepEqual(currentEntry(page.win), { v: 1, laptop: record.id, step: 2, app: 'acme-api' });
+});
+
+test('a link that arrives on the pair screen of a browser with no laptop shows the not-paired screen', async () => {
+  const page = bootPage();
+  // The start's read, and the one the link routes with.
+  page.idb.plan.push('answer', 'answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'scan' || page.screen() === 'paste', 'the pair screen');
+  page.win.follow(`${PAGE}#open=W1`);
+  await until(() => page.screen() === 'not-paired', 'the not-paired screen');
+  assert.equal(page.win.location.href, PAGE);
+});
+
+test('a link that arrives on the Laptops screen routes as a fresh start: with no laptop connected yet, it asks to pick', async () => {
+  const page = bootPage({ laptops: [await storedLaptop('acme-mbp'), await storedLaptop('acme-mini')] });
+  page.idb.plan.push('answer', 'answer');
+  page.idb.succeed();
+  await until(() => page.screen() === 'laptops', 'the Laptops screen');
+  assert.ok(!page.text().includes('Pick the laptop'));
+  page.win.follow(`${PAGE}#open=W1`);
+  await until(() => page.text().includes('Pick the laptop that has this worktree'), 'the line asking to pick');
+  assert.equal(page.screen(), 'laptops');
+});
+
+test('a link that arrives during a pairing waits: the name screen stays, and the page reads nothing', async () => {
+  const page = bootPage({ href: V1.url });
+  page.idb.succeed();
+  await until(() => page.screen() === 'name', 'the name screen');
+  const reads = page.idb.transactions();
+  page.win.follow(`${PAGE}#open=W1`);
+  await quiet();
+  assert.equal(page.screen(), 'name');
+  assert.equal(page.idb.transactions(), reads);
+});
+
+test('missing shows the sheet over the app; an answer to another ID shows none, and Close ends the link', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  // The sheet reads the laptops afresh.
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 2, result: 'missing' });
+  await quiet();
+  assert.equal(shown(page, 'missing'), undefined, 'an answer to another link shows nothing');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+  const sheet = shown(page, 'missing');
+  // The only laptop is the one that answered, so the sheet has no rows.
+  assert.equal(sheet.textContent, 'No such worktree on acme-mbp. It may be archived, or on another laptop.Close');
+  assert.equal(page.doc.activeElement, button(sheet, 'Close'));
+  assert.equal(page.doc.getElementById('frame-host')?.children.length, 1, 'the app stays under the sheet');
+
+  button(sheet, 'Close').dispatchEvent(new Event('click'));
+  assert.equal(shown(page, 'missing'), undefined);
+  // The link has ended: a late answer to it shows nothing. A link sheet after it shows that
+  // the answer was taken.
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  port.postMessage({ t: 'openLink', url: 'https://acme.example/' });
+  await waitFor(() => shown(page, 'link') !== undefined, 'the link sheet');
+  await quiet();
+  assert.equal(shown(page, 'missing'), undefined);
+});
+
+test('Escape on the missing sheet ends the link, as Close does', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+  page.doc.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  assert.equal(shown(page, 'missing'), undefined);
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  port.postMessage({ t: 'openLink', url: 'https://acme.example/' });
+  await waitFor(() => shown(page, 'link') !== undefined, 'the link sheet');
+  await quiet();
+  assert.equal(shown(page, 'missing'), undefined);
+});
+
+test('the missing sheet closes the strip menu that is open, with its tap catcher', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  page.idb.plan.push('answer');
+  page.stripButton().dispatchEvent(new Event('click'));
+  await waitFor(() => page.menuShown(), 'the strip menu');
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+  assert.equal(page.menuShown(), false);
+  assert.equal(page.catcherShown(), false);
+  assert.equal(page.stripButton()?.getAttribute('aria-expanded'), 'false');
+});
+
+test('a missing answer while the link sheet asks about a URL waits for that sheet to close, then shows', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  port.postMessage({ t: 'openLink', url: 'https://acme.example/' });
+  await waitFor(() => shown(page, 'link') !== undefined, 'the link sheet');
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await quiet();
+  assert.notEqual(shown(page, 'link'), undefined, 'the link sheet stays');
+  assert.equal(shown(page, 'missing'), undefined);
+  page.idb.plan.push('answer');
+  button(shown(page, 'link'), 'Cancel').dispatchEvent(new Event('click'));
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+  assert.equal(shown(page, 'link'), undefined);
+});
+
+test('a history replace from the app keeps the link: a later missing still shows the sheet', async (t) => {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  // An event moved the app's screen, as the app does on its own.
+  port.postMessage({ t: 'history', op: 'replace', state: null, move: 0 });
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  await waitFor(() => shown(page, 'missing') !== undefined, 'the missing sheet');
+});
+
+/**
+ * Checks that the app's `result` for the held link ends it: a `missing` for the same link
+ * afterwards shows no sheet.
+ * @param {import('node:test').TestContext} t
+ * @param {'opened' | 'cancelled'} result
+ */
+async function answerEndsTheLink(t, result) {
+  const { page, port, opens } = await readyWithFrame(t, { href: `${PAGE}#open=W1` });
+  await waitFor(() => opens.length === 1, 'the open');
+  port.postMessage({ t: 'openResult', id: 1, result });
+  page.idb.plan.push('answer');
+  port.postMessage({ t: 'openResult', id: 1, result: 'missing' });
+  port.postMessage({ t: 'openLink', url: 'https://acme.example/' });
+  await waitFor(() => shown(page, 'link') !== undefined, 'the link sheet');
+  await quiet();
+  assert.equal(shown(page, 'missing'), undefined);
+}
+
+test('opened ends the link', (t) => answerEndsTheLink(t, 'opened'));
+
+test('cancelled ends the link', (t) => answerEndsTheLink(t, 'cancelled'));

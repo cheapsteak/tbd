@@ -106,12 +106,13 @@ function fakeHistory(states = [null], at = states.length - 1) {
 
 /**
  * A page history over a fake History API, with one frame attached for laptop L, unless
- * `attach` is false. `routes` records each `route` the frame was sent.
- * @param {{ states?: unknown[], at?: number, attach?: boolean, laptop?: string }} [options]
+ * `attach` is false. `routes` records each `route` the frame was sent. `isLinkEntry` goes to
+ * the page history as it is; without it the page history uses its default.
+ * @param {{ states?: unknown[], at?: number, attach?: boolean, laptop?: string, isLinkEntry?: () => boolean }} [options]
  */
-function setUp({ states, at, attach = true, laptop = 'L' } = {}) {
+function setUp({ states, at, attach = true, laptop = 'L', isLinkEntry } = {}) {
   const fake = fakeHistory(states, at);
-  const page = new PageHistory({ port: fake.port, doc: DOC });
+  const page = new PageHistory({ port: fake.port, doc: DOC, ...(isLinkEntry === undefined ? {} : { isLinkEntry }) });
   /** @type {Array<[string | null, number]>} */
   const routes = [];
   const frame = attach ? page.attach(laptop, (state, move) => routes.push([state, move])) : null;
@@ -471,6 +472,74 @@ test('a pairing link opened under a running app: the frame detaches, and later m
   assert.equal(h.writes().length, writes);
   assert.deepEqual(h.entries(), [entry(), null], 'the link\'s entry keeps no state');
   assert.equal(h.page.move, 3);
+});
+
+// --- PageHistory: a worktree link followed under a running app ---------------------------------
+
+/**
+ * `setUp`, with `isLinkEntry` true only while `link.on` is set, as while the address holds a
+ * hand-off fragment.
+ * @param {{ states?: unknown[], at?: number, attach?: boolean }} [options]
+ */
+function setUpWithLinks(options = {}) {
+  const link = { on: false };
+  const h = setUp({ ...options, isLinkEntry: () => link.on });
+  return {
+    ...h,
+    link,
+    /** Follows a worktree link: its entry has no state, and its address holds the fragment. */
+    followLink() {
+      link.on = true;
+      h.follow();
+      link.on = false;
+    },
+  };
+}
+
+test('a worktree link\'s entry takes the screen of the entry before it, one step on, and the route names that screen', () => {
+  const h = setUpWithLinks();
+  h.frame?.apply({ op: 'push', state: 'acme', move: 0 });
+  h.followLink();
+  assert.deepEqual(h.entries(), [entry(), entry({ step: 1, app: 'acme' }), entry({ step: 2, app: 'acme' })]);
+  assert.deepEqual(h.routes, [[null, 0], ['acme', 1]]);
+  // The app's move from there is a push one step on, as from any entry of this page load.
+  h.frame?.apply({ op: 'push', state: 'beta', move: 1 });
+  assert.deepEqual(h.entries()[3], entry({ step: 3, app: 'beta' }));
+  // A fragment that is not a worktree link's still becomes the list.
+  h.follow();
+  assert.deepEqual(h.entries()[4], entry());
+  assert.deepEqual(h.routes.at(-1), [null, 2]);
+});
+
+test('a worktree link\'s entry after an entry from an earlier page load takes its screen from step 0', async () => {
+  const h = setUpWithLinks({ states: [entry({ doc: 'old', step: 3, app: 'old-screen' }), null] });
+  h.go(-1);
+  assert.deepEqual(h.routes, [[null, 0], ['old-screen', 1]]);
+  h.followLink();
+  assert.deepEqual(h.entries()[1], entry({ step: 0, app: 'old-screen' }));
+  assert.deepEqual(h.routes.at(-1), ['old-screen', 2]);
+  // So the chevron there stays on the page: the entry becomes the list.
+  h.frame?.apply({ op: 'back', move: 2 });
+  await settle();
+  assert.equal(h.writes().includes('back'), false);
+  assert.deepEqual(h.routes.at(-1), [null, 3]);
+});
+
+test('a worktree link\'s entry whose write the browser refuses reads as the list, and the route says so', () => {
+  const h = setUpWithLinks();
+  h.frame?.apply({ op: 'push', state: 'acme', move: 0 });
+  h.refuse('replaceState');
+  h.followLink();
+  assert.equal(h.entries()[2], null);
+  assert.deepEqual(h.routes, [[null, 0], [null, 1]]);
+});
+
+test('a worktree link followed with no frame attached writes nothing', () => {
+  const h = setUpWithLinks({ attach: false });
+  h.followLink();
+  assert.deepEqual(h.writes(), []);
+  assert.deepEqual(h.entries(), [null, null]);
+  assert.equal(h.page.move, 1);
 });
 
 test('attach detaches the frame before it: only the newest frame hears routes and is heard', () => {

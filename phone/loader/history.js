@@ -9,7 +9,9 @@
 // string the loader never reads: it is checked for type and length, stored in the entry, and
 // handed back only to an app frame for the same laptop. No call passes a URL. A call the
 // browser refuses by throwing leaves the entry as it was, and any route the loader owes still
-// goes out, naming the screen of the entry as it stands.
+// goes out, naming the screen of the entry as it stands. A worktree link followed under a
+// running app adds an entry with no state; it takes the screen of the entry before it, so the
+// app stays where it was while the link is passed on.
 
 import { base64urlEncode } from './channel/pairingLink.js';
 import { isObject, isPlainRecord } from './objects.js';
@@ -121,17 +123,29 @@ export function historyRequest(data) {
 export class PageHistory {
   #port;
   #doc;
+  #isLinkEntry;
   #move = 0;
   /** @type {Attachment | null} */
   #attached = null;
+  /**
+   * The loader's fields of the entry the browser was on after this module's last write or the
+   * browser's last move, or null when that entry was not the loader's. A worktree link's entry
+   * takes them (`#onPopState`).
+   * @type {PhoneEntry | null}
+   */
+  #seen;
 
   /**
-   * @param {{ port: HistoryPort, doc?: string }} options `doc` is this page load's ID; a
-   *   random one by default.
+   * @param {{ port: HistoryPort, doc?: string, isLinkEntry?: () => boolean }} options `doc` is
+   *   this page load's ID; a random one by default. `isLinkEntry` says whether the entry the
+   *   browser has just moved to came from following a worktree link: its address carries a
+   *   hand-off fragment. By default no entry does.
    */
-  constructor({ port, doc = randomDoc() }) {
+  constructor({ port, doc = randomDoc(), isLinkEntry = () => false }) {
     this.#port = port;
     this.#doc = doc;
+    this.#isLinkEntry = isLinkEntry;
+    this.#seen = readEntry(port.state);
     port.onPopState(() => this.#onPopState());
   }
 
@@ -157,6 +171,7 @@ export class PageHistory {
     // The screen matches the entry even when the write throws: an entry that is not this
     // laptop's reads as its list.
     attempt(() => this.#port.replaceState(this.#entry(laptopID, this.#ownStep(current), app)));
+    this.#look();
     sendRoute(app, this.#move);
     return {
       apply: (request) => {
@@ -182,10 +197,12 @@ export class PageHistory {
         // The entry before the new one is this page load's only when the current one is.
         const step = current !== null && current.doc === this.#doc ? ownStep + 1 : 0;
         attempt(() => this.#port.pushState(this.#entry(attachment.laptop, step, request.state)));
+        this.#look();
         return;
       }
       case 'replace':
         attempt(() => this.#port.replaceState(this.#entry(attachment.laptop, ownStep, request.state)));
+        this.#look();
         return;
       case 'back':
         this.#move += 1;
@@ -204,9 +221,21 @@ export class PageHistory {
 
   #onPopState() {
     this.#move += 1;
+    const before = this.#seen;
     const attachment = this.#attached;
-    if (attachment === null) return;
-    const current = readEntry(this.#port.state);
+    if (attachment === null) {
+      this.#look();
+      return;
+    }
+    let current = this.#look();
+    if (current === null && this.#isLinkEntry()) {
+      // A worktree link followed under a running app: the browser added an entry with no state
+      // for it. The entry takes the screen of the one before, with the step a push of that
+      // screen would give it, so the app stays on its screen while the page passes the link on.
+      const step = before !== null && before.doc === this.#doc ? before.step + 1 : 0;
+      attempt(() => this.#port.replaceState(this.#entry(attachment.laptop, step, screenOf(before, attachment.laptop))));
+      current = this.#look();
+    }
     if (current !== null && current.laptop === attachment.laptop) {
       attachment.sendRoute(current.app, this.#move);
       return;
@@ -215,6 +244,7 @@ export class PageHistory {
     // so the entry matches the screen the app is sent. Left as it was by a write that throws,
     // it still reads as this laptop's list.
     attempt(() => this.#port.replaceState(this.#entry(attachment.laptop, this.#ownStep(current), null)));
+    this.#look();
     attachment.sendRoute(null, this.#move);
   }
 
@@ -225,7 +255,16 @@ export class PageHistory {
    * @param {Attachment} attachment
    */
   #sendScreen(attachment) {
-    attachment.sendRoute(screenOf(readEntry(this.#port.state), attachment.laptop), this.#move);
+    attachment.sendRoute(screenOf(this.#look(), attachment.laptop), this.#move);
+  }
+
+  /**
+   * Reads the entry the browser is on, and keeps its fields as the entry seen last (`#seen`).
+   * @returns {PhoneEntry | null}
+   */
+  #look() {
+    this.#seen = readEntry(this.#port.state);
+    return this.#seen;
   }
 
   /**

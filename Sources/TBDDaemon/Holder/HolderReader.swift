@@ -22,20 +22,21 @@ import os
 ///
 /// An `actor` for the ordinary reason — its callers are async and the state
 /// machine (`idle → draining → stopped`) must not be raced — but note what is
-/// *not* actor-isolated: `Terminal` is not `Sendable`, so the emulator and the
-/// descriptor live in two lock-guarded boxes shared with the drain thread. The
-/// actor holds the state machine; the boxes hold everything the thread touches.
+/// *not* actor-isolated: the drain thread feeds the emulator and reads the
+/// descriptor, so the two live in lock-guarded boxes shared with that thread.
+/// The actor holds the state machine; the boxes hold everything the thread
+/// touches.
 actor HolderReader {
     private static let logger = Logger(subsystem: "com.tbd.daemon", category: "holder")
 
     /// Lines of detached history the emulator keeps behind the viewport.
     ///
-    /// Named rather than inherited: SwiftTerm's default is 500 lines, which is
-    /// an accident of its own defaults, not a decision about how much of an
-    /// unattended agent's session a daemon should be able to show. Each line
-    /// costs a `BufferLine` of `cols` cells, so this is memory per live
-    /// session — generous enough to answer "what did it print before it went
-    /// quiet", bounded enough that a thousand-session fleet is not a leak.
+    /// Named rather than inherited from a library's default, because it is a
+    /// decision about how much of an unattended agent's session a daemon
+    /// should be able to show. Each line costs a row of `cols` cells, so this
+    /// is memory per live session — generous enough to answer "what did it
+    /// print before it went quiet", bounded enough that a thousand-session
+    /// fleet is not a leak.
     static let scrollbackLines = 5_000
 
     /// How long `stop()` waits for the drain thread to acknowledge the wake and
@@ -124,9 +125,8 @@ actor HolderReader {
     /// thread needs. `nonisolated` for the same reason it is a `let` — it is
     /// fixed at construction, so reading it can never race the actor.
     nonisolated let observedChildFromStart: Bool
-    /// Which emulator parses this session: the kind asked for at
-    /// construction, or SwiftTerm when libghostty could not make its terminal.
-    /// `nonisolated` because it is fixed at construction.
+    /// Which emulator parses this session. `nonisolated` because it is fixed
+    /// at construction.
     nonisolated let emulatorKind: HolderEmulatorKind
     private let descriptor: PTYDescriptor
     private let emulator: any HolderEmulator
@@ -191,13 +191,19 @@ actor HolderReader {
     ///   With one, the emulator answers the `?` probe synchronously and hands
     ///   every report's payload to the tap's `deliver`. nil leaves OSC 7501
     ///   unhandled, as it was before the protocol existed.
-    /// - Parameter emulator: which terminal parses the session's output, read
-    ///   once here, so a running session never changes emulator. The registry
-    ///   passes the kind the daemon's flag picks; `emulatorKind` reports the
-    ///   kind actually built. The six screen-reading `HolderReaderTests` run
-    ///   once per kind. The harnesses in `HolderScreenContractTests`,
-    ///   `HolderProgramStatusTests` and `HolderRenderProjectionTests` take a
-    ///   kind, defaulting to SwiftTerm, so each test there can choose.
+    /// - Parameter emulator: which terminal parses the session's output, fixed
+    ///   here, so a running session never changes emulator. `emulatorKind`
+    ///   reports it.
+    /// - Parameter makeTerminal: how the emulator makes its libghostty
+    ///   terminal. A test seam, so a suite can reach the failure below;
+    ///   production passes nothing.
+    ///
+    /// Throws when the emulator cannot be built, because libghostty could not
+    /// make its terminal. There is no other emulator to fall back to. The
+    /// throw comes while stored properties are still unset, so the reader
+    /// never finishes initializing, its `deinit` does not run, and nothing
+    /// closes `ptyFD`: the caller still owns it and must close it
+    /// (`HolderRegistry.makeReader` does).
     init(
         sessionID: UUID,
         ptyFD: Int32,
@@ -209,11 +215,12 @@ actor HolderReader {
         readFault: HolderReadFault? = nil,
         onEndOfOutput: (@Sendable () -> Void)? = nil,
         programStatus: HolderProgramStatusTap? = nil,
-        emulator: HolderEmulatorKind = .swiftTerm,
+        emulator: HolderEmulatorKind = .ghostty,
+        makeTerminal: GhosttyHolderEmulator.TerminalFactory = GhosttyHolderEmulator.makeTerminal,
         observedChildFromStart: Bool,
         monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         clock: any Clock<Duration> = ContinuousClock()
-    ) {
+    ) throws {
         self.sessionID = sessionID
         self.observedChildFromStart = observedChildFromStart
         self.stopTimeout = stopTimeout
@@ -226,7 +233,11 @@ actor HolderReader {
         // A device-status or cursor-position report that never reaches the
         // child is a hang in that child, not a cosmetic loss — the program
         // asked the terminal a question and is waiting for the answer.
-        let built = emulator.makeEmulator(
+        //
+        // Built while `emulator` and `emulatorKind` are still unset, so a throw
+        // here leaves the reader uninitialized and `deinit` never closes the
+        // descriptor the caller still owns. Keep it before both assignments.
+        let built = try emulator.makeEmulator(
             sessionID: sessionID,
             columns: columns,
             rows: rows,
@@ -234,7 +245,8 @@ actor HolderReader {
             observedChildFromStart: observedChildFromStart,
             monotonicNow: monotonicNow,
             programStatus: programStatus,
-            reply: { [descriptor] bytes in descriptor.replyBestEffort(bytes) })
+            reply: { [descriptor] bytes in descriptor.replyBestEffort(bytes) },
+            makeGhosttyTerminal: makeTerminal)
         self.emulator = built
         self.emulatorKind = built.kind
     }
@@ -296,8 +308,9 @@ actor HolderReader {
     }
 
     /// How many hand-overs stopped waiting for the child to finish a sequence
-    /// and logged that the viewer may print its remainder as text. Test-facing:
-    /// the notice itself goes to the unified log, where a test cannot read it.
+    /// too long to carry, and logged that the viewer drops the rest of it.
+    /// Test-facing: the notice itself goes to the unified log, where a test
+    /// cannot read it.
     private(set) var abandonedSequenceBoundaryWaits = 0
 
     /// The emulator's grid, in columns and rows.
@@ -453,12 +466,11 @@ actor HolderReader {
     /// after this call therefore sees every byte the session had produced up to
     /// the moment it stopped reading, and everything after that moment is still
     /// queued on the tty for whoever reads next. Nothing falls between the two.
-    /// If those bytes end part-way through one of the child's sequences and the
-    /// emulator's snapshot feeds the live terminal, the rest is waited for,
-    /// briefly, so that the snapshot is taken between sequences
-    /// (`awaitSequenceBoundary`). The libghostty emulator's snapshot does not,
-    /// and carries the open sequence instead, so it is waited for only when the
-    /// sequence is too long to carry (`snapshotNeedsSequenceBoundary`).
+    /// If those bytes end part-way through one of the child's sequences, the
+    /// snapshot carries the open sequence for the viewer to finish, unless it
+    /// is too long to carry (`snapshotNeedsSequenceBoundary`): then the rest is
+    /// waited for, briefly, so that the snapshot is taken after it
+    /// (`awaitSequenceBoundary`).
     ///
     /// The descriptor is deliberately **not** closed: this reader still owns it
     /// and can be put back on it with `resumeDraining()`. The returned `dup` is
@@ -543,32 +555,32 @@ actor HolderReader {
     }
 
     /// Keeps reading, for a bounded time, while the child's output so far
-    /// ends part-way through a sequence.
+    /// ends part-way through a sequence too long for the snapshot to carry.
     ///
-    /// **The snapshot that follows feeds the emulator.** `snapshotPreamble`
-    /// asks the terminal for its modes with `DECRQM` queries and, on an alt
-    /// screen, toggles to the primary and back. Fed into a parser that is
-    /// part-way through one of the child's sequences (an OSC title or link, a
-    /// sixel DCS, a kitty APC, a CSI's parameters, a UTF-8 character), the
-    /// first `ESC` ends that sequence early. The rest of it then prints as
-    /// text in two places: in this emulator if the drain resumes, and in the
-    /// viewer, whose parser starts in the ground state and cannot know a
-    /// sequence was open. The quiesce stops wherever the child's writes have
-    /// got to, and a child writing a frame larger than the pty buffer is
-    /// routinely mid-sequence there, with the rest a moment behind. So this
-    /// waits for the rest, and the snapshot is taken between sequences.
+    /// **The snapshot carries an open sequence only up to a length.** It ends
+    /// with the bytes of a sequence the child left open (an OSC title or link,
+    /// a sixel DCS, a kitty APC), so the viewer's parser is left inside the
+    /// same sequence and the rest, read from the pty, finishes it there.
+    /// libghostty keeps those bytes only up to a cap. Past it, the snapshot
+    /// can end only with an opener the rest is read into and dropped
+    /// (`GhosttySnapshotWriter.overlongSequenceSink`), so the viewer loses the
+    /// whole sequence. The quiesce stops wherever the child's writes have got
+    /// to, and a child writing a frame larger than the pty buffer is routinely
+    /// mid-sequence there, with the rest a moment behind. So this waits for
+    /// the rest, and the snapshot is taken after it.
     ///
     /// Bounded, because a child can leave a sequence open indefinitely, and an
-    /// attach that never returned would be worse than a remainder printed as
-    /// text. The budget is time measured on `clock`, sleeps and reads alike,
+    /// attach that never returned would be worse than a sequence the viewer
+    /// drops. The budget is time measured on `clock`, sleeps and reads alike,
     /// and it is checked before every sleep and every read, so the wait runs
     /// past it by at most one poll interval, or one bufferful and its parse.
     /// Each poll reads what the descriptor holds a bufferful at a time,
-    /// stopping when the sequence ends, so a frame larger than the pty buffer
-    /// is not held to one bufferful per poll, and a child that never stops
-    /// writing cannot hold one poll past the budget. The wait ends at once,
-    /// with no notice, when the child exits, since nothing more will arrive,
-    /// and when the attach is cancelled, which must not wait for anything.
+    /// stopping once the snapshot no longer needs to wait, so a frame larger
+    /// than the pty buffer is not held to one bufferful per poll, and a child
+    /// that never stops writing cannot hold one poll past the budget. The wait
+    /// ends at once, with no notice, when the child exits, since nothing more
+    /// will arrive, and when the attach is cancelled, which must not wait for
+    /// anything.
     private func awaitSequenceBoundary() async {
         let elapsed = Self.stopwatch(on: clock)
         while snapshotMustWait {
@@ -577,8 +589,8 @@ actor HolderReader {
                 Self.logger.notice(
                     """
                     session \(self.sessionID.uuidString, privacy: .public) was still part-way \
-                    through a sequence when the attach stopped waiting, so the snapshot may cut \
-                    it short and the viewer may print its remainder as text
+                    through a sequence too long to carry when the attach stopped waiting, so the \
+                    viewer drops the rest of it
                     """)
                 return
             }
@@ -594,9 +606,9 @@ actor HolderReader {
 
     /// Whether the wait goes on: the output is mid-sequence and the emulator
     /// still needs a boundary for its snapshot. Asked again after every read,
-    /// because for the libghostty emulator the answer changes with the
-    /// sequence: a read that ends an over-long one and opens a short one ends
-    /// the wait, since the snapshot carries the short one.
+    /// because the answer changes with the sequence: a read that ends an
+    /// over-long one and opens a short one ends the wait, since the snapshot
+    /// carries the short one.
     private var snapshotMustWait: Bool {
         !emulator.isAtSequenceBoundary && emulator.snapshotNeedsSequenceBoundary
     }
@@ -746,9 +758,8 @@ actor HolderReader {
     ///
     /// What an attaching viewer is sent so it paints the session as it already
     /// is, rather than a blank grid waiting for the program to print something
-    /// next. Only bytes leave: the emulator's `Terminal` never does, because it
-    /// is not `Sendable` and its lock is what makes the drain thread and this
-    /// call safe to run at once.
+    /// next. Only bytes leave: the emulator's terminal never does, because its
+    /// lock is what makes the drain thread and this call safe to run at once.
     ///
     /// Meaningful at any time, and only *complete* when the drain is quiesced —
     /// which is why `suspendDraining()` runs first on the attach path.
@@ -791,21 +802,13 @@ actor HolderReader {
     /// Feeds a departing viewer's handback preamble into this session's screen
     /// model — `snapshotPreamble` run backwards.
     ///
-    /// **Nothing from before the preamble may survive it**, and how that holds
-    /// is the emulator's:
-    /// - **SwiftTerm** is not reset first, and does not need to be. The
-    ///   preamble opens with `TerminalSnapshotWriter.resetPrelude`, whose whole
-    ///   purpose is to supersede whatever state the receiving terminal was
-    ///   already in: it leaves the alt screen, resets the scroll region and
-    ///   every mode the capture carries, and erases the display *and the
-    ///   scrollback* (`ESC[3J`, which SwiftTerm implements as a trim of every
-    ///   line above the viewport). A separate reset would only be a second way
-    ///   to say that.
-    /// - **libghostty** is reset first, muted, in the same hold as the parse.
-    ///   Its formatter writes only the modes that differ from their defaults,
-    ///   and `GhosttySnapshotWriter.resetPrelude` resets a fixed list, so a
-    ///   mode outside that list (mode 2048, in-band size reports, among others)
-    ///   would stay as this emulator last saw it and go out in the next attach.
+    /// **Nothing from before the preamble may survive it.** The emulator is
+    /// reset first, muted, in the same hold as the parse. libghostty's
+    /// formatter writes only the modes that differ from their defaults, and
+    /// `GhosttySnapshotWriter.resetPrelude` resets a fixed list, so a mode
+    /// outside that list (mode 2048, in-band size reports, among others) would
+    /// otherwise stay as this emulator last saw it and go out in the next
+    /// attach.
     ///
     /// **Must be called with nothing else feeding this emulator**, which on the
     /// handback path means before `resumeDraining()` or before the first
@@ -886,8 +889,9 @@ actor HolderReader {
         emulator.resize(columns: cols, rows: lines)
     }
 
-    /// A grid has to have at least one of each. SwiftTerm emits transient zero
-    /// sizes mid-layout and a caller may pass one straight through.
+    /// A grid has to have at least one of each. A viewer can report a
+    /// transient zero size mid-layout, and a caller may pass one straight
+    /// through.
     private static func clamped(columns: Int, rows: Int) -> (columns: Int, rows: Int) {
         (max(1, columns), max(1, rows))
     }
