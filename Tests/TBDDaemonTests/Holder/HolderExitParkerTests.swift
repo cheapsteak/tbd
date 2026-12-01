@@ -235,8 +235,9 @@ struct HolderExitParkerTests {
         #expect(f.deltas.hibernation().count == 1)
     }
 
-    /// The registry can call its observer twice for one session. The second
-    /// call finds the row parked and writes, records and announces nothing.
+    /// A call that comes after the park — a later end edge for the same
+    /// session — finds the row parked and writes, records and announces
+    /// nothing.
     @Test func aSecondCallForTheSameSessionDoesNothing() async throws {
         let f = try await makeFixture()
 
@@ -385,8 +386,8 @@ struct HolderExitParkerTests {
 
     /// While the exit park holds the row, a wake cannot start: so none can
     /// land between the park's write and its broadcast. A second exit park of
-    /// the same session — the registry can start one while the first is
-    /// suspended — is turned away before it reads or records anything, and
+    /// the same session, which the registry does not start while the first
+    /// runs, would be turned away before it read or recorded anything, and
     /// does not release the claim it was refused.
     @Test func aWakeIsRefusedWhileTheExitParkHoldsTheRow() async throws {
         let f = try await makeFixture()

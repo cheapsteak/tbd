@@ -604,6 +604,22 @@ actor HolderRegistry {
     /// an unreachable holder is recorded as `exitedStatusUnknown` — never as a
     /// fabricated code, which downstream could not tell from a real one.
     private var statuses: [UUID: HolderChildStatus] = [:]
+    /// Sessions whose end `reclaimIfSessionEnded` has established and is now
+    /// acting on: telling `sessionEndedObserver`, then releasing the reader.
+    ///
+    /// One reclaim per session at a time. Each `resumeDraining` builds a new
+    /// drain loop, and each loop announces its own end, so a viewer's attach
+    /// and detach around the exit can start two reclaims for one session.
+    /// Without this, the second could release the reader — clearing
+    /// `adoptedProcesses` and stopping the reader — while the first's
+    /// observer was still suspended reading them, and the holder-exit park
+    /// would find no job to park and no screen to keep.
+    ///
+    /// Claimed only once the end is established, never on entry: a reclaim
+    /// that finds the output not yet drained returns without acting, and a
+    /// claim taken that early would turn away the reclaim that the real end of
+    /// the output starts, leaving the reader unreleased.
+    private var reclaimsInFlight: Set<UUID> = []
     /// How many drain loops this registry has ever taken ownership of — that
     /// is, how many adoptions it has published.
     ///
@@ -764,13 +780,17 @@ actor HolderRegistry {
     /// An observer can delay a reclaim but never prevent one. The release
     /// that follows skips only when the slot no longer holds the observed
     /// reader — somebody else already released it, or a re-adoption replaced
-    /// it. An actor re-entrancy note: while it runs, a second
-    /// `reclaimIfSessionEnded` for the same session can pass the same guards
-    /// and call it again. The dev-server recorder's writes are idempotent per
-    /// terminal id, so that costs one redundant save; the park turns a second
-    /// concurrent call away, and a later one finds the row parked, so a
-    /// session is parked, recorded and announced once. Nil until the daemon
-    /// wires it, and in every test that does not.
+    /// it.
+    ///
+    /// The registry runs one reclaim's observer and release per session at a
+    /// time (`reclaimsInFlight`). A second `reclaimIfSessionEnded` for the
+    /// same session — each drain loop announces its own end, so an attach and
+    /// detach around the exit makes two — returns before calling this while
+    /// the first is still inside it, and so cannot release the reader under
+    /// it: the observer reads the reader, its screen and the job's pids for as
+    /// long as it runs. A reclaim that comes after the first has released the
+    /// reader finds no slot and does nothing. Nil until the daemon wires it,
+    /// and in every test that does not.
     private var sessionEndedObserver: (@Sendable (UUID, HolderChildStatus, HolderReader) async -> Void)?
 
     init(
@@ -3841,7 +3861,10 @@ actor HolderRegistry {
     ///
     /// Idempotent and safe to call for any session: it re-reads the slot on
     /// both sides of every suspension and does nothing unless the reader it
-    /// finds is one that has genuinely finished.
+    /// finds is one that has genuinely finished. Once it has established the
+    /// end, it acts only if no other reclaim of the session is already acting
+    /// (`reclaimsInFlight`), so the observer runs and the reader is released
+    /// once per end, in that order.
     func reclaimIfSessionEnded(_ terminalID: UUID) async {
         guard case .adopted(let reader) = slots[terminalID] else { return }
         guard await reader.hasReachedEndOfOutput else { return }
@@ -3875,6 +3898,12 @@ actor HolderRegistry {
         // establishes that this session is over, so its reader stays.
         guard let status else { return }
         guard case .adopted(let current) = slots[terminalID], current === reader else { return }
+        // The end is established, so this reclaim acts on it — unless another
+        // already is. That one tells the observer and releases the reader, and
+        // this one must do neither: its release would pull the reader and the
+        // job's pids out from under the observer still running there.
+        guard reclaimsInFlight.insert(terminalID).inserted else { return }
+        defer { reclaimsInFlight.remove(terminalID) }
 
         recordStatus(status, for: terminalID)
         // A SIGKILLed Claude sends no `state=clear`, so the session's end is

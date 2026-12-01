@@ -86,12 +86,16 @@ struct HolderExitParker: Sendable {
     ///
     /// The coordinator's park claim is taken first, before anything is read,
     /// and held until the park has been written and announced. It refuses a
-    /// row any park, wake or profile swap holds, and it turns away a second
-    /// call for the same session — the registry can make one while this run
-    /// is suspended — before that call reads or records anything. Held, it
-    /// keeps a wake from starting between the park's write and its broadcast,
-    /// whose program-status drop would otherwise refuse the woken session's
-    /// first reports.
+    /// row any park, wake or profile swap holds. Held, it keeps a wake from
+    /// starting between the park's write and its broadcast, whose
+    /// program-status drop would otherwise refuse the woken session's first
+    /// reports.
+    ///
+    /// A second call for the same session does not overlap this one: the
+    /// registry runs one reclaim's observer and release per session at a time
+    /// (`HolderRegistry.reclaimsInFlight`), so the reader, its screen and the
+    /// job's pids stay in place for this whole run. Were one to arrive, the
+    /// claim would turn it away before it read or recorded anything.
     func sessionEnded(terminalID: UUID) async -> HolderExitParkOutcome {
         guard await hibernation.claimExitPark(terminalID: terminalID) else {
             return skip(terminalID, "a park, wake or profile swap of it is in flight")
