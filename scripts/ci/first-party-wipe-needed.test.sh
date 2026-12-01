@@ -937,9 +937,13 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
     "$(printf 'unread TBDTerminalSerialization\nunmatched TBDTerminalSerialization')" \
     "$(table_drift "$WORKFLOW" "$d/missed.swift")"
   # MUTATION: the same miss on a library that is no row and sits above one —
-  # TestSupport given a dependency on TBDShared, behind an opener the parser
-  # does not read — which only the separate reader of target names can see.
-  add_dependency "$PACKAGE" TestSupport '                "TBDShared",' | awk '
+  # TestSupport, which declares no dependencies, given a list of its own on
+  # TBDShared, behind an opener the parser does not read — which only the
+  # separate reader of target names can see.
+  awk '
+    { print }
+    /^[ \t]*name: "TestSupport",[ \t]*$/ { print "            dependencies: [\"TBDShared\"]," }
+  ' "$PACKAGE" | awk '
     NR > 1 {
       if ($0 ~ /^[ \t]*name: "TestSupport"/) sub(/\($/, "( // a comment the parser does not expect", held)
       print held
@@ -1000,10 +1004,13 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   assert_eq "mutation: a library above a row that is no row is caught" \
     "unlisted DaemonTestSupport" "$(table_drift "$d/unlisted.yml" "$PACKAGE" "$REPO" "$d/script.sh")"
   # MUTATION: libraries above a row in the manifest — TestSupport directly on
-  # TBDShared, and TerminalCorpus through TestSupport.
-  add_dependency "$PACKAGE" TestSupport '                "TBDShared",' \
-    | awk '{ print } /^[ \t]*name: "TerminalCorpus",[ \t]*$/ { print "            dependencies: [\"TestSupport\"]," }' \
-    > "$d/above.swift"
+  # TBDShared, and TerminalCorpus through TestSupport. Neither declares
+  # dependencies, so each is given a list of its own.
+  awk '
+    { print }
+    /^[ \t]*name: "TestSupport",[ \t]*$/ { print "            dependencies: [\"TBDShared\"]," }
+    /^[ \t]*name: "TerminalCorpus",[ \t]*$/ { print "            dependencies: [\"TestSupport\"]," }
+  ' "$PACKAGE" > "$d/above.swift"
   assert_eq "mutation: libraries above a row, directly and transitively, are caught" \
     "$(printf 'unlisted TestSupport\nunlisted TerminalCorpus')" "$(table_drift "$WORKFLOW" "$d/above.swift")"
 }
