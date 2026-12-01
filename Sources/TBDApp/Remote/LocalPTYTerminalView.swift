@@ -1,19 +1,13 @@
 import AppKit
 import SwiftUI
-// Scoped, not a whole-module import: this host reaches its terminal through
-// `TerminalEngine`. What it still takes from SwiftTerm is the pty its child
-// runs on.
-import class SwiftTerm.LocalProcess
-import protocol SwiftTerm.LocalProcessDelegate
 import os
 
 private let ptyLogger = Logger(subsystem: "com.tbd.app", category: "localPTY")
 
-/// A minimal terminal host for ONE locally-spawned process on a plain PTY.
-/// Modeled on `TerminalPanelView`'s `Coordinator` (same `LocalProcess(delegate:)`
-/// + `startProcess` path) but deliberately WITHOUT any of the tmux
-/// window-recreate or hibernation machinery — this is the
-/// "exec it and get out of the way" shape.
+/// A minimal terminal host for ONE locally-spawned process on a plain PTY
+/// (`PTYProcess`), deliberately without any of the holder panels' attach,
+/// handback or hibernation machinery — this is the "exec it and get out of
+/// the way" shape.
 ///
 /// Two callers, both remote-provider-related and both wanting exactly this
 /// behavior with a different argv:
@@ -28,7 +22,7 @@ private let ptyLogger = Logger(subsystem: "com.tbd.app", category: "localPTY")
 /// initial winsize, resize forwarding, explicit `terminate()` on dismantle —
 /// is byte-for-byte what attach always did.
 struct LocalPTYTerminalRepresentable: NSViewRepresentable {
-    /// Full argv, `argv[0]` being the executable. Passed to `LocalProcess`
+    /// Full argv, `argv[0]` being the executable. Passed to `PTYProcess`
     /// verbatim — never joined into a shell string, never re-quoted.
     let argv: [String]
     /// The complete child environment. Callers build this themselves so no
@@ -123,7 +117,7 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject, TerminalEngineDelegate, LocalProcessDelegate, @unchecked Sendable {
+    final class Coordinator: NSObject, TerminalEngineDelegate, PTYProcessDelegate, @unchecked Sendable {
         /// The terminal this host runs, and the owner of its view. Set by
         /// `makeNSView` and held for the coordinator's life: SwiftUI holds the
         /// view, this holds the engine, and the engine holds the view.
@@ -139,23 +133,22 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
         /// Set by `makeNSView`, and cleared as it runs, so it runs once.
         var onEngineReady: ((any TerminalEngine) -> Void)?
         /// Internal rather than private so `TerminalTeardownReapTests` can hand
-        /// this coordinator a real `LocalProcess` and drive `cleanup()`
+        /// this coordinator a real `PTYProcess` and drive `cleanup()`
         /// headlessly — the reap wiring is otherwise unreachable from a test,
         /// since `start()` needs a live terminal engine.
-        var localProcess: LocalProcess?
-        /// The IO-thread feed path (`dataReceived` → `feed`) reaches the engine
-        /// through this lock-guarded holder rather than the main-confined
-        /// `engine` var. Written before `startProcess`, cleared by
-        /// `cleanup()` before `terminate()`.
+        var ptyProcess: PTYProcess?
+        /// The reader-thread feed path (`dataReceived` → `feed`) reaches the
+        /// engine through this lock-guarded holder rather than the
+        /// main-confined `engine` var. Written before `startProcess`, cleared
+        /// by `cleanup()` before `terminate()`.
         private let viewHolder = TerminalViewHolder()
         private var started = false
         private var tornDown = false
-        /// Recorded when `LocalProcess`'s own exit monitor fires — by then it
+        /// Recorded when `PTYProcess`'s own exit monitor fires — by then it
         /// has already called `waitpid`, so `cleanup()` must NOT reap this pid
         /// (it is free, and could have been recycled for another child of this
-        /// process). Both sides are main-isolated — the callback by the
-        /// explicit `dispatchQueue: .main` passed at construction (2.0's
-        /// default is a private background queue), `cleanup()` by its
+        /// process). Both sides are main-isolated — the callback by
+        /// `PTYProcess`'s default `dispatchQueue: .main`, `cleanup()` by its
         /// `@MainActor` below — so see `ChildExitObservation` for why the flag
         /// is lock-guarded regardless.
         private let childExitObservation = ChildExitObservation()
@@ -172,40 +165,35 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
             let args = Array(argv.dropFirst())
             let envPairs = environment.map { "\($0.key)=\($0.value)" }
 
-            // `dispatchQueue: .main` keeps the exit monitor on main (see the
-            // serialization note in ChildReaper.swift); `directDelivery: true`
-            // delivers `dataReceived` inline on the IO thread, where `feed`
-            // parses off-main — the configuration upstream's own
-            // `MacLocalTerminalView` ships.
-            let process = LocalProcess(delegate: self, dispatchQueue: .main, directDelivery: true)
-            self.localProcess = process
-            // Written before startProcess; the IO thread reads it from
+            // `PTYProcess`'s default `dispatchQueue: .main` keeps the exit
+            // monitor on main (see the serialization note in ChildReaper.swift);
+            // `dataReceived` arrives inline on its reader thread, where `feed`
+            // parses off-main.
+            let process = PTYProcess(delegate: self)
+            self.ptyProcess = process
+            // Written before startProcess; the reader thread reads it from
             // `dataReceived`. Cleared by `cleanup()` before `terminate()`.
             viewHolder.set(engine)
-            process.startProcess(executable: executable, args: args, environment: envPairs, execName: nil)
-            // Reported from here (already `@MainActor`) rather than from the
-            // exit side, because the whole point is to date a child that may
-            // never exit: this is the instant it began running on whatever
-            // network path was in force.
-            //
-            // Guarded on the master fd, because `startProcess` returns `Void`
-            // and swallows its own failures — an `openpty` that fails or a
-            // spawn that throws leaves the session untouched and simply falls
-            // through. A non-negative `childfd` is the evidence that a child
-            // exists at all; it is the same member the winsize call below
-            // already trusts for that. Reporting a start time for a child that
-            // was never forked would hand the network-change handler a pane to
-            // "restart" that has nothing running in it.
-            if process.childfd >= 0 {
+            do {
+                try process.startProcess(executable: executable, args: args, environment: envPairs)
+                // Reported from here (already `@MainActor`) rather than from
+                // the exit side, because the whole point is to date a child
+                // that may never exit: this is the instant it began running on
+                // whatever network path was in force. Only after a start that
+                // did not throw: a start time for a child that was never
+                // forked would hand the network-change handler a pane to
+                // "restart" that has nothing running in it.
                 onStarted?(Date())
+            } catch {
+                // No child, and the session is left untouched. The resize
+                // below finds no pty and does nothing.
+                ptyLogger.error("local PTY: \(error.localizedDescription, privacy: .public)")
             }
 
             let dims = engine.gridSize
-            let cols = dims.cols
-            let rows = dims.rows
-            if cols > 0, rows > 0, process.childfd >= 0 {
-                var size = winsize(ws_row: UInt16(rows), ws_col: UInt16(cols), ws_xpixel: 0, ws_ypixel: 0)
-                _ = ioctl(process.childfd, TIOCSWINSZ, &size)
+            if dims.cols > 0, dims.rows > 0 {
+                process.setWindowSize(winsize(
+                    ws_row: UInt16(dims.rows), ws_col: UInt16(dims.cols), ws_xpixel: 0, ws_ypixel: 0))
             }
 
             claimSpawnFocus(engine.view)
@@ -233,109 +221,101 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
         @MainActor
         func cleanup() {
             // Idempotent: a second call must not re-run the teardown (it would
-            // reap a pid whose `LocalProcess` this method already released).
+            // reap a pid whose `PTYProcess` this method already released).
             guard !tornDown else { return }
             tornDown = true
-            // Capture the pid BEFORE releasing our reference — `LocalProcess`
+            // Capture the pid BEFORE releasing our reference — `PTYProcess`
             // is the only thing that knows it.
-            let pid = localProcess?.shellPid ?? 0
-            // Explicit terminate() — SwiftTerm's LocalProcess.deinit says
-            // outright that it does NOT send SIGTERM (see its doc comment):
-            // "we intentionally don't send SIGTERM here; terminate() remains
-            // the explicit API for killing the shell." Dropping our
-            // reference below only releases OUR side; without this call the
-            // forked child (or, for a provider that execs a remote-shell
-            // wrapper, that wrapper) is left to notice the closed master fd
-            // (SIGHUP) on its own — which a well-behaved child handles, but
-            // one that traps/ignores SIGHUP, or that `setsid`s a detached
-            // wrapper, would leak a process per spawn. Safe by contract for
-            // a provider `attach`: terminate() only kills the LOCAL viewer
-            // process running the verb — the remote session itself is
-            // unaffected (docs/remote-provider-contract.md § attach).
+            let pid = ptyProcess?.shellPid ?? 0
+            // Explicit terminate(): `PTYProcess.deinit` sends no signal, so
+            // dropping our reference below only releases OUR side. Without
+            // this call the forked child (or, for a provider that execs a
+            // remote-shell wrapper, that wrapper) is left to notice its pty
+            // hang up (SIGHUP) on its own — which a well-behaved child
+            // handles, but one that traps/ignores SIGHUP, or that `setsid`s a
+            // detached wrapper, would leak a process per spawn. Safe by
+            // contract for a provider `attach`: terminate() only kills the
+            // LOCAL viewer process running the verb — the remote session
+            // itself is unaffected (docs/remote-provider-contract.md § attach).
             //
-            // Clear the holder BEFORE terminate(): a late IO batch then reads
-            // nil and drops instead of feeding an engine whose session is being
-            // torn down.
+            // Clear the holder BEFORE terminate(): a late batch from the reader
+            // then reads nil and drops instead of feeding an engine whose
+            // session is being torn down.
             viewHolder.clear()
-            // SIGTERM goes out HERE, before terminate(), because terminate()
-            // signals last: it first joins SwiftTerm's IO threads
-            // (`stopPipeline` → `TerminalIOPipeline.shutdown()`) with no bound,
-            // so if that join stalls, a kill left to terminate() waits —
-            // holding the main thread — until the child exits on its own.
-            // Signalled first, a child that exits on SIGTERM dies whatever the
-            // join does, and once nothing else holds the pty's slave side
-            // open, the hang-up that follows ends the IO threads.
-            // terminate()'s own SIGTERM then goes to the same pid, which
-            // nothing has reaped yet and so cannot have been recycled before
-            // `ChildReaper.reap` below. The child itself does see a second
-            // SIGTERM milliseconds after the first, so one that treats a
-            // repeat as "exit now" skips the rest of a graceful shutdown —
+            // SIGTERM goes out HERE, before terminate(), so the child is asked
+            // to exit before terminate() closes its pty, rather than learning
+            // of the teardown from the hang-up. terminate() signals last,
+            // after it has woken and joined its reader; its wake pipe bounds
+            // that join, so this early signal is not what keeps cleanup()
+            // prompt. terminate()'s own SIGTERM then goes to the same pid,
+            // which nothing has reaped yet and so cannot have been recycled
+            // before `ChildReaper.reap` below. The child itself does see a
+            // second SIGTERM milliseconds after the first, so one that treats
+            // a repeat as "exit now" skips the rest of a graceful shutdown —
             // acceptable for a viewer whose pty is being hung up anyway.
             //
             // `pid > 0`: `kill(0, …)` would signal this app's whole process
-            // group. `!wasObserved`: an observed exit means SwiftTerm's monitor
-            // already `waitpid`ed the pid, which may now name another process.
-            // That check cannot race the monitor: its handler runs on main
-            // (the `dispatchQueue: .main` that `start` passes — keep it) and
-            // records the observation before returning, so either it ran
+            // group. `!wasObserved`: an observed exit means `PTYProcess`'s
+            // monitor already `waitpid`ed the pid, which may now name another
+            // process. That check cannot race the monitor: its handler runs on
+            // main (`PTYProcess`'s default `dispatchQueue: .main` — keep it)
+            // and records the observation before returning, so either it ran
             // before this line, or it runs after terminate() has zeroed the
-            // `shellPid` it would `waitpid` — and SwiftTerm's
-            // `processTerminated()` returns without waiting when that is 0.
+            // `shellPid` it would claim — and the handler returns without
+            // waiting when that is 0.
             if pid > 0, !childExitObservation.wasObserved {
                 kill(pid, SIGTERM)
             }
-            localProcess?.terminate()
-            localProcess = nil
-            // terminate() cancels `LocalProcess`'s exit monitor directly
-            // (`takeResourcesForShutdown()` → `cancelMonitor()`) and zeroes its
+            ptyProcess?.terminate()
+            ptyProcess = nil
+            // terminate() cancels `PTYProcess`'s exit monitor and zeroes its
             // `shellPid`, and the child signalled above cannot reach that
             // monitor first: its handler runs on main, which this method holds
-            // until then, and finds no pid to wait on if it runs at all. So
+            // until then, and finds no pid to claim if it runs at all. So
             // nothing left will `waitpid` this child — which is also what makes
             // `ChildReaper` its sole waiter. Without the reap it stays
             // `<defunct>` under TBDApp forever.
             ChildReaper.reap(pid: pid, unless: childExitObservation)
         }
 
-        // MARK: - LocalProcessDelegate
+        // MARK: - PTYProcessDelegate
         //
         // `nonisolated`: the Coordinator's `TerminalEngineDelegate` conformance
-        // makes the class MainActor-isolated, but `LocalProcess` calls
-        // `dataReceived` inline on the IO thread (`directDelivery: true`) and
-        // the exit monitor's callback contract is queue-, not actor-based.
+        // makes the class MainActor-isolated, but `PTYProcess` calls
+        // `dataReceived` inline on its reader thread, and the exit monitor's
+        // callback contract is queue-, not actor-based.
 
-        nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
-            // `LocalProcess.processTerminated()` calls `waitpid` before it
-            // calls us, so this child is already reaped and its pid is free to
-            // be recycled — a later `cleanup()` must not wait on it, and the
-            // `terminate()` below must not be read as re-killing it. Recorded
-            // before the `async` so the flag is set as early as this callback
-            // can set it.
+        nonisolated func processTerminated(_ source: PTYProcess, exitCode: Int32?) {
+            // `PTYProcess` calls `waitpid` before it calls us, so this child is
+            // already reaped and its pid is free to be recycled — a later
+            // `cleanup()` must not wait on it, and the `terminate()` below must
+            // not be read as re-killing it. Recorded before the `async` so the
+            // flag is set as early as this callback can set it.
             childExitObservation.record()
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.tornDown else { return }
-                // The child already exited, but `LocalProcess` doesn't close
-                // its own master fd/DispatchIO channel on this path — only
-                // the `childfd` EOF marker is cleared. Without an explicit
-                // terminate() here, that fd stays open for as long as the
-                // user sits on whatever overlay the caller shows next.
-                self.localProcess?.terminate()
+                // The child already exited, but `PTYProcess` still holds the
+                // write side of its pty, and its reader too while anything else
+                // keeps the pty open. Without an explicit terminate() here,
+                // those stay open for as long as the user sits on whatever
+                // overlay the caller shows next.
+                self.ptyProcess?.terminate()
                 self.onExit?(exitCode)
             }
         }
 
         nonisolated func dataReceived(slice: ArraySlice<UInt8>) {
-            // Feed synchronously on the calling (IO) thread — this is the
-            // off-main parse the 2.0 bump exists for; `feed` is thread-safe
-            // (the parse runs under the engine's lock) and the engine
-            // reference is owned by the holder, so a batch racing teardown
-            // either completes against a live engine or reads nil and drops.
+            // Feed synchronously on the calling (reader) thread, so the parse
+            // runs off-main; `feed` is thread-safe (the parse runs under the
+            // engine's lock) and the engine reference is owned by the holder,
+            // so a batch racing teardown either completes against a live
+            // engine or reads nil and drops.
             viewHolder.withEngine { $0.feed(slice) }
         }
 
         nonisolated func getWindowSize() -> winsize {
-            // `assumeIsolated` is sound: the only callers are `LocalProcess`'s
-            // `startProcess` paths, which TBD invokes from main.
+            // `assumeIsolated` is sound: the only caller is
+            // `PTYProcess.startProcess`, which `start` invokes from main.
             MainActor.assumeIsolated {
                 let dims = engine?.gridSize
                 if let dims, dims.cols > 0, dims.rows > 0 {
@@ -350,14 +330,14 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
         // MARK: - TerminalEngineDelegate
 
         func engine(_ e: any TerminalEngine, send data: ArraySlice<UInt8>) {
-            localProcess?.send(data: data)
+            ptyProcess?.send(data: data)
         }
 
         func engine(_ e: any TerminalEngine, sizeChanged newCols: Int, rows newRows: Int) {
             MainActor.assumeIsolated {
-                guard newCols > 0, newRows > 0, let fd = localProcess?.childfd, fd >= 0 else { return }
-                var size = winsize(ws_row: UInt16(newRows), ws_col: UInt16(newCols), ws_xpixel: 0, ws_ypixel: 0)
-                _ = ioctl(fd, TIOCSWINSZ, &size)
+                guard newCols > 0, newRows > 0 else { return }
+                ptyProcess?.setWindowSize(winsize(
+                    ws_row: UInt16(newRows), ws_col: UInt16(newCols), ws_xpixel: 0, ws_ypixel: 0))
             }
         }
 

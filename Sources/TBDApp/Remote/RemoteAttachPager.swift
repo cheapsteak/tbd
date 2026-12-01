@@ -8,12 +8,12 @@ import TBDShared
 /// SwiftUI ZStack, is required for correct hit-testing/hidden-state).
 ///
 /// Each mounted tab item owns exactly one live PTY connection to a remote
-/// machine (`RemoteAttachTerminalView` → `LocalProcess`) — unlike a local
+/// machine (`RemoteAttachTerminalView` → `PTYProcess`) — unlike a local
 /// worktree's holder attach, this is a real, potentially concurrency/cost-
 /// bounded resource (SSM/ssh). `mounts` (driven by
 /// `AppState.attachedRemoteMountKeys`) is the ONLY mount set this pager
 /// ever renders; anything that falls out of it gets torn down
-/// (`dismantleNSView` → `Coordinator.cleanup()` → `LocalProcess.terminate()`)
+/// (`dismantleNSView` → `Coordinator.cleanup()` → `PTYProcess.terminate()`)
 /// on the very next `updateNSViewController`, which is how cap-eviction and
 /// explicit-detach both actually free their connection.
 ///

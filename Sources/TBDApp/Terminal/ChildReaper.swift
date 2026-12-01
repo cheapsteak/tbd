@@ -4,25 +4,22 @@ import os
 
 private let reaperLogger = Logger(subsystem: "com.tbd.app", category: "childReaper")
 
-/// Records whether SwiftTerm's own exit monitor already observed a child's exit
-/// — and therefore already called `waitpid` on it.
+/// Records whether `PTYProcess`'s own exit monitor already observed a child's
+/// exit — and therefore already called `waitpid` on it.
 ///
 /// One instance per terminal coordinator. `record()` is called from the
-/// `LocalProcessDelegate.processTerminated` callback; `wasObserved` gates the
+/// `PTYProcessDelegate.processTerminated` callback; `wasObserved` gates the
 /// teardown reap, both on the main queue and again on the reaper thread.
 ///
 /// Serialization note. The *writer* side runs on main for TWO independent
-/// reasons, and both must be kept in mind. First: the TBD call site passes
-/// `dispatchQueue: .main` explicitly — keep it that way — and the
-/// `DispatchSourceProcess` is created with `queue: dispatchQueue`
-/// (`directDelivery` moves only data delivery onto the IO thread; it does not
-/// affect the exit monitor's queue).
-/// Second, since upstream `1c3f353`: `setEventHandler` is now armed BEFORE
-/// `activate()`, and upstream documents that `activate()` can invoke the
-/// handler SYNCHRONOUSLY for an already-exited child — on that path the handler
-/// runs on the activating thread rather than being dispatched to
-/// `dispatchQueue`. That is still main here, because the call site starts the
-/// process from main-isolated code —
+/// reasons, and both must be kept in mind. First: the call site leaves
+/// `PTYProcess`'s `dispatchQueue` at its default, `.main` — keep it that way —
+/// and the exit monitor's `DispatchSourceProcess` is created on that queue
+/// (only output goes to the reader thread; the exit monitor stays on that
+/// queue). Second: `startProcess` activates the monitor on the thread that
+/// calls it, so even a handler that ran inside `activate()` for a child that
+/// had already exited would run there. That is main too, because the call
+/// site starts the process from main-isolated code —
 /// `LocalPTYTerminalRepresentable.Coordinator.start(engine:argv:environment:)`,
 /// which is `@MainActor` — so do not "simplify" it off the main actor without
 /// revisiting this. (The `Coordinator` is nested in the
@@ -45,22 +42,21 @@ final class ChildExitObservation: Sendable {
 
 /// Reaps forked PTY children that nothing else will `waitpid` for.
 ///
-/// SwiftTerm's `LocalProcess` calls `waitpid` from exactly one place: the
-/// `DispatchSourceProcess` (`.exit`) handler installed by
-/// `startProcessWithForkpty`. Both of its teardown paths cancel that source
-/// before its handler can `waitpid` the child —
+/// `PTYProcess` calls `waitpid` from exactly one place: its exit monitor's
+/// `DispatchSourceProcess` (`.exit`) handler. Both of its teardown paths cancel
+/// that source before its handler can `waitpid` the child —
 ///
-/// - `deinit` cancels the monitor, then closes the master fd; the child only
-///   notices the resulting `SIGHUP` afterwards.
-/// - `terminate()` cancels the monitor directly (`takeResourcesForShutdown()`
-///   → `cancelMonitor()`), closes the write channel, and only then sends
-///   `SIGTERM` — the monitor is already gone before that signal can land.
+/// - `deinit` cancels the monitor, then lets its reader close the master; the
+///   child only notices the resulting `SIGHUP` afterwards.
+/// - `terminate()` cancels the monitor, closes the write channel, stops the
+///   reader, and only then sends `SIGTERM` — the monitor is already gone
+///   before that signal can land.
 ///   `LocalPTYTerminalRepresentable.Coordinator.cleanup()` sends its own
 ///   `SIGTERM` just before calling `terminate()` (see the comment there), so
 ///   that child can exit while the monitor is still armed. Even so, the
 ///   monitor never reaps it: its handler runs on main, `cleanup()` holds
-///   main until `terminate()` has cancelled it and zeroed `shellPid`, and
-///   SwiftTerm's `processTerminated()` waits on nothing while `shellPid` is 0.
+///   main until `terminate()` has cancelled it and zeroed `shellPid`, and the
+///   handler waits on nothing while `shellPid` is 0.
 ///
 /// — so on both paths the monitor never calls `waitpid`, and the child stays a
 /// zombie under TBDApp for the life of the app. Observed in the field as 67
@@ -95,30 +91,34 @@ final class ChildExitObservation: Sendable {
 /// Never commit a `waitpid` for a pid another waiter may also claim: whoever
 /// wins frees the pid, the OS may recycle it for a newly forked child, and the
 /// loser can then steal that unrelated child's exit status. Three things keep
-/// SwiftTerm's monitor from being that other waiter.
+/// `PTYProcess`'s monitor from being that other waiter.
 ///
-/// - The call site releases its `LocalProcess` inside `cleanup()`, so `deinit`
-///   cancels `childMonitor` at a known moment rather than whenever ARC gets
-///   round to it.
+/// - The call site releases its `PTYProcess` inside `cleanup()`, right after
+///   `terminate()`, so nothing of the process lingers past teardown until ARC
+///   gets round to it.
 /// - `ChildExitObservation` carries the monitor's claim to both of `reap`'s
 ///   checks, covering every case where the handler ran before teardown looked.
 /// - A handler that runs *after* teardown waits on nothing. Cancelling a
 ///   dispatch source is not relied on to un-enqueue a handler invocation that
 ///   is already queued, and a child that exits just before `cleanup()` cancels
 ///   the monitor can leave one queued on main. But both teardown paths zero
-///   `shellPid` under SwiftTerm's session lock before cancelling the monitor
-///   (`takeResourcesForShutdown()`), and `processTerminated()` returns before
-///   its `waitpid` while `shellPid` is 0.
+///   `shellPid` under `PTYProcess`'s lock before cancelling the monitor, and
+///   the handler returns before its `waitpid` while `shellPid` is 0.
 ///
-/// **The third point is a property of the pinned SwiftTerm, not of this type,
-/// and it is load-bearing.** `LocalPTYTerminalRepresentable`'s `cleanup()` can
-/// enter that window on every teardown, because it signals its child before
-/// `terminate()` cancels the monitor. A revision that stopped zeroing `shellPid` ahead of that check
-/// would reopen a real double wait, so re-verify it on every bump along with
-/// the single `waitpid` call site.
+/// **The third point is a property of `PTYProcess`, not of this type, and it
+/// is load-bearing.** `LocalPTYTerminalRepresentable`'s `cleanup()` can enter
+/// that window on every teardown, because it signals its child before
+/// `terminate()` cancels the monitor. A change that stopped zeroing `shellPid`
+/// ahead of that check would reopen a real double wait.
+/// `PTYProcessTests.aQueuedExitHandlerAfterTerminateNeitherReapsNorReports`
+/// holds an exit pending across `terminate()` and requires that nothing reaps
+/// or reports it. It goes red only when neither the cancel nor the zeroed
+/// `shellPid` stops the handler: a handler already running when the cancel
+/// lands is a window too narrow for a test to hold open, so that check rests
+/// on review of `PTYProcess.childExited`.
 ///
 /// What a double wait would cost, so the risk stays legible rather than
-/// alarming. The loser's `waitpid` returns `ECHILD` and SwiftTerm reports
+/// alarming. The loser's `waitpid` returns `ECHILD` and `PTYProcess` reports
 /// `exitCode` 0, so the terminal prints "[View detached — session is still
 /// running]" instead of naming the real exit code: one wrong message, no lost
 /// state. The serious outcome — reaping an unrelated child — additionally
@@ -183,23 +183,23 @@ enum ChildReaper {
     /// `pid <= 0` is rejected because those are not pids to `waitpid`: `0`
     /// means the caller's whole process group and `-1` means any child, either
     /// of which would park on, and reap, unrelated processes. A holder panel
-    /// has no `LocalProcess` at all and yields `0` here.
+    /// has no `PTYProcess` at all and yields `0` here.
     static func shouldReap(pid: pid_t, alreadyObserved: Bool) -> Bool {
         pid > 0 && !alreadyObserved
     }
 
-    /// Reap `pid` in the background unless `observation` says SwiftTerm's own
-    /// monitor already did. Fire-and-forget; returns immediately.
+    /// Reap `pid` in the background unless `observation` says `PTYProcess`'s
+    /// own monitor already did. Fire-and-forget; returns immediately.
     ///
     /// Deliberately not routed through the main queue. Hopping through main
     /// before committing would order this behind any exit handler already
     /// queued there, closing the double wait above without relying on
-    /// SwiftTerm zeroing `shellPid` — but it would make every reap wait on
+    /// `PTYProcess` zeroing `shellPid` — but it would make every reap wait on
     /// main-queue liveness, and main is the thread this app has a
     /// `HangWatchdog` for. Cleanup that stops working precisely when the app is
     /// unhealthy is the wrong trade for a race whose realistic outcome is one
-    /// wrong exit code in one terminal message, and which the pinned revision
-    /// already closes.
+    /// wrong exit code in one terminal message, and which `PTYProcess` already
+    /// closes.
     static func reap(pid: pid_t, unless observation: ChildExitObservation) {
         // Cheap early-out, and the only check a holder panel (pid 0) ever
         // reaches — it keeps teardown from starting a pointless thread.
