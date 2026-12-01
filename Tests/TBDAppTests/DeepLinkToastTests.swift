@@ -20,6 +20,11 @@ struct DeepLinkToastTests {
         defer { suite.tearDown() }
         let state = AppState(userDefaults: defaults)
         state.toastTickDuration = .milliseconds(5)
+        // Frozen, because a held banner click expires on `now()` after
+        // `AppState.heldRemoteSessionLinkLifetime` (60 s), and a slow test
+        // pass can spend that long on the wall clock between a click held
+        // here and the load that answers it.
+        state.now = TestDateSource().provider
         await body(state)
     }
 

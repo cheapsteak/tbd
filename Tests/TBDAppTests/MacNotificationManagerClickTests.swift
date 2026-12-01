@@ -6,11 +6,18 @@ import TestSupport
 
 /// Per-suite UserDefaults so tests don't clobber the developer's real TBDApp.plist.
 /// See CLAUDE.md → "Tests must not touch ~/tbd".
+///
+/// The state's clock is frozen. A held banner click expires on `now()` once
+/// `AppState.heldRemoteSessionLinkLifetime` (60 s) has passed, and on the
+/// wall clock a slow test pass can spend that long between a test's click and
+/// its answer, so the click would expire and the answer never come. A test
+/// that ages a click injects its own `TestDateSource` over this one.
 @MainActor
 private func makeIsolatedAppState() -> (AppState, TestDefaultsSuite) {
     let suite = TestDefaultsSuite("com.tbd.tests.notificationclick")
     let defaults = suite.defaults
     let state = AppState(userDefaults: defaults, daemonClient: unreachableDaemonClient())
+    state.now = TestDateSource().provider
     return (state, suite)
 }
 
