@@ -29,10 +29,10 @@ import Testing
 // instead of guess at. Under arbitrary load a green test here gets slower,
 // never red.
 //
-// This is an *addition*, not a replacement: `TestClock` and
-// `ClockTestSupport`'s `advanceWhenSuspended` / `waitForSuspension` stay for
-// their existing consumers, and suites migrate on field evidence rather than
-// wholesale.
+// This is the test clock for any test that drives an injected
+// `any Clock<Duration>` through sleeps. swift-clocks' `TestClock` is used
+// nowhere, and the SwiftLint rule `no_polling_test_clock` keeps it out of every
+// test file: `docs/specs/2026-10-14-retire-polling-test-clock-design.md`.
 
 // MARK: - EventDrivenTestClock
 
@@ -567,8 +567,7 @@ public final class EventDrivenTestClock: Clock, @unchecked Sendable {
     }
 
     /// Steps virtual time by `step`, one armed sleeper at a time, until
-    /// `condition` holds — the event-driven replacement for
-    /// `TestClock.advanceUntil`, for a loop under test that re-arms an unknown
+    /// `condition` holds — for a loop under test that re-arms an unknown
     /// number of times before reaching the state the test waits for.
     ///
     /// Each step is the strict handshake: wait for an armed sleeper, then
