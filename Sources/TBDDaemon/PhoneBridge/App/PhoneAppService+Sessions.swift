@@ -195,6 +195,15 @@ extension PhoneAppService {
         devices[deviceID]?.stream.lastSeq
     }
 
+    /// The device's kept events after `seq`, oldest first: what a
+    /// `sessions.subscribe` on this stream from a phone that saw up to `seq`
+    /// would replay now. Nil when the service keeps no state for the device,
+    /// or the stream no longer reaches back to `seq`. For tests.
+    func keptEvents(for deviceID: UUID, since seq: Int) -> [Data]? {
+        guard let stream = devices[deviceID]?.stream else { return nil }
+        return stream.replay(stream: stream.streamID, sinceSeq: seq)
+    }
+
     // MARK: - Gathering
 
     /// Reads everything the sessions list is built from, and builds it.

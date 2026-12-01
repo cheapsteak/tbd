@@ -965,10 +965,9 @@ struct TranscriptFeedTests {
 
         await h.service.phoneDisconnected(h.peer)
         try fixture.append([FeedLine.prompt("m3", "placeholder prompt 3")])
-        let before = try #require(await h.service.lastSeq(for: deviceID))
         h.subscriptions.broadcast(delta: Self.activity(s.terminal))
         try await waitUntil("the append while the phone is away") {
-            (await h.service.lastSeq(for: deviceID) ?? 0) > before
+            await Self.keptAppendedIDs(h, since: seen) == ["m3"]
         }
 
         let outbox = await h.connect()
@@ -1054,10 +1053,12 @@ struct TranscriptFeedTests {
 
         await h.service.phoneDisconnected(h.peer)
         try fixture.append([FeedLine.prompt("m3", "placeholder prompt 3")])
-        let before = try #require(await h.service.lastSeq(for: deviceID))
         h.subscriptions.broadcast(delta: Self.activity(s.terminal))
+        // Waits for the append itself, since a newer `seq` does not mean it:
+        // the prompt feed's first `prompt.changed`, which this test does not
+        // wait for, can also be numbered after the disconnect, ahead of it.
         try await waitUntil("the append while the phone is away") {
-            (await h.service.lastSeq(for: deviceID) ?? 0) > before
+            await Self.keptAppendedIDs(h, since: seen) == ["m3"]
         }
 
         let gate = PhoneTestGate()
@@ -1366,8 +1367,15 @@ struct TranscriptFeedTests {
     private static func events<D: Codable>(
         _ name: PhoneAppEventName, _ type: D.Type, in outbox: CapturingOutbox
     ) throws -> [PhoneEventEnvelope<D>] {
+        try events(name, type, in: outbox.bodies)
+    }
+
+    /// Every `name` event among `bodies`, in order.
+    private static func events<D: Codable>(
+        _ name: PhoneAppEventName, _ type: D.Type, in bodies: [Data]
+    ) throws -> [PhoneEventEnvelope<D>] {
         var found: [PhoneEventEnvelope<D>] = []
-        for body in outbox.bodies {
+        for body in bodies {
             let head = try JSONDecoder().decode(BodyHead.self, from: body)
             guard head.kind == "event", head.event == name.rawValue else { continue }
             found.append(try JSONDecoder().decode(PhoneEventEnvelope<D>.self, from: body))
@@ -1379,6 +1387,17 @@ struct TranscriptFeedTests {
     /// in order.
     private static func appendedIDs(in outbox: CapturingOutbox) -> [String] {
         let appends = (try? events(.transcriptAppend, TranscriptItemsData.self, in: outbox)) ?? []
+        return appends.flatMap { $0.data.items.map(\.id) }
+    }
+
+    /// The IDs of every item carried by the `transcript.append` events the
+    /// device's stream keeps after `seq`, in order: what a reconnect that saw
+    /// up to `seq` gets replayed. The stream numbers and keeps an event
+    /// whether or not the phone is connected, so this sees an append made
+    /// while the phone is away.
+    private static func keptAppendedIDs(_ h: PhoneServiceHarness, since seq: Int) async -> [String] {
+        let kept = await h.service.keptEvents(for: h.peer.deviceID, since: seq) ?? []
+        let appends = (try? events(.transcriptAppend, TranscriptItemsData.self, in: kept)) ?? []
         return appends.flatMap { $0.data.items.map(\.id) }
     }
 
