@@ -286,7 +286,7 @@ public actor HibernationCoordinator {
     /// rung of its ladder: 200 ms in production.
     ///
     /// Injectable (a defaulted init parameter) rather than `static let`, so a
-    /// test can cross an exhaustion threshold in a handful of `TestClock`
+    /// test can cross an exhaustion threshold in a handful of test-clock
     /// advances instead of paying real wall time to prove one branch.
     /// Deliberately not `private`: the production default is pinned by a test.
     /// `nonisolated` because it is immutable and `Sendable`, so reading it
@@ -321,7 +321,7 @@ public actor HibernationCoordinator {
     nonisolated let holderEscalationAttempts: Int
 
     /// Delay seam for the verify-exit poll (`Duration` is behavior). Tests
-    /// inject a `TestClock` so the poll's pacing is virtual and the
+    /// inject an `EventDrivenTestClock` so the poll's pacing is virtual and the
     /// "escalate after exactly N attempts" boundary is exact.
     let clock: any Clock<Duration>
 

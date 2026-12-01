@@ -1,8 +1,8 @@
 # Retire the polling test clock
 
 Clock-driven tests use one clock, `EventDrivenTestClock`. swift-clocks'
-`TestClock` stays only in the files that test it. A SwiftLint rule keeps it out
-of everything else.
+`TestClock` is used nowhere: no test constructs it and no test helper wraps it.
+A SwiftLint rule that covers every test file keeps it out.
 
 Related: [`2026-08-11-event-driven-test-clock-design.md`](2026-08-11-event-driven-test-clock-design.md)
 (the clock itself), [`2026-10-07-flake-autofix-design.md`](2026-10-07-flake-autofix-design.md)
@@ -40,6 +40,24 @@ Migrating suite by suite on field evidence made every one of those suites earn
 its migration by failing first. With most of the remaining files already
 failing, that costs more than migrating the rest outright.
 
+The probe does not need a crowd of other probes to starve. Background-QoS work
+gets a core only when nothing of higher QoS is runnable, so a `checkSuspension()`
+probe waits for the pass's default-QoS work to drain, however little else is
+polling. The two self-tests of `advanceWhenSuspended` showed it with no other
+polling caller in the pass:
+
+- **They finish last.** On three of four green runs of `main` checked, both
+  finished in the last 0.1–0.4 s of fast pass 1a: at 49.59 s of a 49.67 s
+  pass, 68.76 s of 69.17 s, and 79.41 s of 79.65 s.
+- **They fail when the pass runs long.** On a run where a CPU-bound suite on
+  threads of its own kept the cores busy for 204 s, pass 1a ran 215 s, and
+  both self-tests failed together with "no task was suspended on the clock
+  within 120.0 seconds", their arming guard expiring one second before that
+  suite finished.
+
+A wait as long as the rest of the pass has no safe bound. So no `TestClock`
+helper is kept, not even one whose only caller is its own self-test.
+
 ## 2. The rule
 
 - `EventDrivenTestClock` is the clock for any test that drives an injected
@@ -51,8 +69,9 @@ failing, that costs more than migrating the rest outright.
 - `@MainActor` code under test passes `timeout: TestDeadlines.saturatedPass`,
   as `Tests/CLAUDE.md` already requires.
 - `ImmediateClock` remains allowed. It never waits for arming.
-- `TestClock` remains only in `Tests/TBDDaemonTests/ClockTestSupportTests.swift`
-  and `Tests/TestSupport/ClockTestSupport.swift`, which test it.
+- `TestClock` is used nowhere. `Tests/TestSupport/ClockTestSupport.swift` holds
+  no helper for it, `ClockTestSupportTests` tests only `TestDateSource`, and
+  the `TestSupport` target does not link swift-clocks.
 
 `Tests/CLAUDE.md` states this rule as the default. Its passages that offer
 either clock for a new test, that defer migration to field evidence, and that
@@ -68,7 +87,8 @@ A SwiftLint custom rule, `no_polling_test_clock`, in `.swiftlint.yml`:
 
 - **Matches** construction of `TestClock` and calls to `advanceWhenSuspended`,
   `waitForSuspension` and `checkSuspension`, in `Tests/`.
-- **Excludes** the two files named in §2.
+- **Covers** every file under `Tests/` that the lint scope reaches, with no
+  exclusions.
 - **Runs** in the `lint` CI job and the pre-push hook, next to
   `no_raw_task_sleep`, under `swiftlint --strict`.
 
@@ -81,7 +101,6 @@ on the line above it:
 
 A tracking issue lists each file still carrying suppressions. Migration PRs
 delete suppressions as they convert lines. When none remain, the issue closes.
-From then on, the rule's exclusions are only the two files in §2.
 
 A new suppression of this rule draws the same review scrutiny as a new
 `no_raw_task_sleep` suppression.
@@ -107,7 +126,9 @@ Two additions to `EventDrivenTestClock`, each covered in
 Agent-authored PRs, each reviewed by a human:
 
 1. **Lint rule and policy.** §2's documentation changes, §3's rule with its
-   suppressions, and the tracking issue.
+   suppressions, and the tracking issue. Until step 6 the rule excludes the
+   two files that hold and test the polling helpers, `ClockTestSupport.swift`
+   and `ClockTestSupportTests.swift`.
 2. **Helpers.** §4, with self-tests.
 3. **Mechanical swap.** About 75 calls where the swap keeps the same waits:
    the construction becomes `EventDrivenTestClock()`; `advanceWhenSuspended(by:)`
@@ -129,6 +150,12 @@ Agent-authored PRs, each reviewed by a human:
    its own: its private time-driving helpers are rebuilt on §4. Whether the
    suite can leave tier 3 once it no longer polls is decided in that PR, on CI
    evidence.
+6. **Removal.** With no caller left, the polling helpers in
+   `ClockTestSupport.swift` (`advanceWhenSuspended`, `waitForSuspension` and
+   `advanceUntil`) go, with their two self-tests in `ClockTestSupportTests`
+   (§1 says why the self-tests cannot stay on their own). The rule loses its
+   exclusions, and the `TestSupport` target stops linking swift-clocks. The
+   test targets that use `ImmediateClock` keep it.
 
 ### Proof each PR carries
 
@@ -139,6 +166,8 @@ Agent-authored PRs, each reviewed by a human:
   removing the sleep, firing the timer early, or skipping the action. Then the
   break is reverted. A negative assertion that passes vacuously is the specific
   failure this guards against.
+- **Removal (PR 6).** A green CI run, and `swiftlint --strict` clean over the
+  whole tree with the rule's exclusions gone.
 
 No migration PR raises a deadline, adds a retry, or adds `.flaky`.
 
@@ -182,3 +211,9 @@ durable resource is created, so no reconciler is involved.
 - **Having the flake-fixer do the burn-down nightly.** That would take about a
   month at one file a night, with weak-evidence noise on each PR, while
   directed PRs finish in days.
+- **Keeping the polling helpers for their self-tests.** The rule forbids every
+  other caller, so the self-tests would guard code nobody may use, and §1
+  shows they starve in the fast pass like any caller. Moving them to the quiet
+  tier-3 pass would buy a reliable test of a forbidden helper. Pointing them at
+  `EventDrivenTestClock` would test that clock instead, which
+  `EventDrivenTestClockSelfTests` already covers.

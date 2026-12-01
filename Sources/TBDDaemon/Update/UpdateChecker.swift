@@ -246,7 +246,7 @@ public actor UpdateChecker {
                 try await clock.sleep(for: tickInterval)
             } catch {
                 // Any throw from the clock ends the loop; for the clocks in use
-                // (ContinuousClock, TestClock) the only throw is cancellation.
+                // (ContinuousClock, EventDrivenTestClock) the only throw is cancellation.
                 return
             }
             // A sleep that resumed just before cancellation landed must not

@@ -11,8 +11,8 @@ tuning. Both halves of the test↔clock handshake are the reason.
 - **Arming is polled, and every probe costs a yield storm.** The only way to
   observe "a sleeper is registered" on a `TestClock` is `checkSuspension()`,
   which opens with `Task.megaYield()` — 20 serially-awaited background-QoS
-  detached tasks per probe. `waitForSuspension`
-  (`Tests/TestSupport/ClockTestSupport.swift`) polls it against a 45 s deadline.
+  detached tasks per probe. An arming wait built on it, such as
+  `waitForSuspension`, polls it against a 45 s deadline.
   Under process-global saturation macOS starves background QoS, so the code
   under test cannot reach its `sleep` inside the guard, and the guard itself
   floods the pool with more of exactly the work that is starving.
@@ -31,16 +31,16 @@ logic assertion failed — the arming handshake did.
 Every suite-local remedy is already measured and refuted (`Tests/CLAUDE.md`,
 "Population is the scheduler"): both suites already carry `.serialized` and
 failed anyway, since the contention is process-global; `TASK_MEGA_YIELD_COUNT=1`
-measured as noise; blanket retry is banned in every tier. `ClockTestSupport`
-names the real fix and defers it — "a megaYield-free virtual clock replacing
-`TestClock` … a shared-contract change". This is that change.
+measured as noise; blanket retry is banned in every tier. What remains is the
+real fix: a megaYield-free virtual clock replacing `TestClock`, which is a
+shared-contract change. This is that change.
 
 ## Goal
 
 `EventDrivenTestClock` is the clock for every test that drives an injected
-`any Clock<Duration>` through sleeps; swift-clocks' `TestClock` survives only in
-the files that test it, held there by the SwiftLint rule
-`no_polling_test_clock` (`docs/specs/2026-10-14-retire-polling-test-clock-design.md`).
+`any Clock<Duration>` through sleeps; swift-clocks' `TestClock` is used nowhere,
+held out of every test file by the SwiftLint rule `no_polling_test_clock`
+(`docs/specs/2026-10-14-retire-polling-test-clock-design.md`).
 It makes both directions of the handshake **event-driven**: no polling, no yield
 storms, no wall-clock guard on any healthy path.
 
@@ -194,14 +194,11 @@ deregister the stranded waiter afterwards.
 
 ## Non-goals
 
-- **Migrating the remaining `TestClock` suites.** The lint rule, its
-  suppressions on existing call sites, and their burn-down are specified in
+- **Migrating the remaining `TestClock` suites, and deleting `TestClock`'s
+  helpers from `ClockTestSupport`.** The lint rule, its suppressions on
+  existing call sites, their burn-down, and the removal of the polling helpers
+  with their self-tests are specified in
   `docs/specs/2026-10-14-retire-polling-test-clock-design.md`.
-- **Deleting `TestClock`'s helpers from `ClockTestSupport`.**
-  `advanceWhenSuspended` and `waitForSuspension` stay, covered by
-  `ClockTestSupportTests`, while suppressed legacy call sites still use them,
-  and their documented derivation against `.clockDriven`'s limit stays
-  load-bearing for those sites.
 - **Touching the production clock seam.** `clock: any Clock<Duration>` as the
   last defaulted initializer parameter is unchanged; the new type simply
   conforms to it.

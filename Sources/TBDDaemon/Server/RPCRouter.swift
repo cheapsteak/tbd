@@ -95,8 +95,8 @@ public final class RPCRouter: Sendable {
     /// coordinator has to exist before the `WorktreeLifecycle` snapshot this
     /// router is built from.
     nonisolated(unsafe) var pendingPromptCoordinator: PendingPromptCoordinator?
-    /// Paces the keys of a `--keys` payload. A `var` so tests can inject a
-    /// `TestClock`; production never replaces the default.
+    /// Paces the keys of a `--keys` payload. A `var` so tests can inject an
+    /// `EventDrivenTestClock`; production never replaces the default.
     nonisolated(unsafe) var pacedKeySender = PacedKeySender()
     /// Live connected-client count, supplied by the SocketServer after it is
     /// constructed (the router is built first in Daemon.swift, so it cannot
