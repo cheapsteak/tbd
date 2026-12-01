@@ -47,10 +47,13 @@ enum HolderExitParkOutcome: Sendable, Equatable {
 /// (`HibernationCoordinator.claimExitPark`) for its whole run, so nothing
 /// else can start on the row while it works. It never parks a row whose
 /// recorded job is not the one that ended, since a respawn that raced the
-/// exit has a live job there. The row conditions are checked once here, to
-/// skip cheaply, and the write (`TerminalStore.parkEndedHolderRow`,
-/// reconcile's own park) compares the row against this read, because several
-/// suspensions separate the two.
+/// exit has a live job there, nor one whose recorded job is still running,
+/// since parking would clear the pid the reaper sweeps that job by. The row
+/// conditions are checked once here, to skip cheaply, and the write
+/// (`TerminalStore.parkEndedHolderRow`, reconcile's own park) compares the
+/// row against this read, because several suspensions separate the two. The
+/// running-job check is asked last, just before the write, and not again
+/// inside it.
 ///
 /// It creates no durable resource: it writes a state on an existing row, the
 /// same state reconcile writes, so no reconciler is owed.
@@ -153,6 +156,32 @@ struct HolderExitParker: Sendable {
         // costs the snapshot, never the park.
         let snapshot = await hibernation.holderParkSnapshot(
             terminalID: terminalID, registry: registry)
+
+        // A job that outlived its holder keeps its row. The status that ended
+        // the reader can be `exitedStatusUnknown` from an absent rendezvous:
+        // the holder is dead, but nothing proves its job is. Such a job closed
+        // its terminal, which is how the master reached end of file, and the
+        // row's `child_pid` and `holder_child_started_at` are its last handle,
+        // the ones the reaper's holder leg sweeps it by. The park would clear
+        // both. So a recorded pid that is still running, and whose start time
+        // does not prove it a stranger, leaves the row to reconcile and the
+        // reaper, as reconcile's own verdict does (`holderRowVerdict(for:)`,
+        // "job-still-running"). The check is the one every holder park asks
+        // (`HolderChildDisposition`): only a pid that names nothing, a corpse
+        // or a process born outside the row's start window lets the park go
+        // on. An answer the kernel will not give keeps the row, as every
+        // identity check here keeps when uncertain. Asked last, just before
+        // anything is recorded or written.
+        if let recorded = row.childPID {
+            switch await hibernation.holderChildDisposition(childPID: recorded, terminal: row) {
+            case .gone, .unrecorded, .unverifiable(.startTimeMismatch):
+                break
+            case .ours, .unverifiable:
+                return skip(
+                    terminalID,
+                    "job-still-running: its job \(recorded) outlived its holder, so reconcile and the reaper keep the row")
+            }
+        }
 
         // This park bypasses `HibernationCoordinator`, so it records its own
         // actuation, and fails closed as the reconcile park does: no park
