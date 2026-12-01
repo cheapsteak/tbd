@@ -386,9 +386,9 @@ struct HolderExitParkerTests {
 
     /// While the exit park holds the row, a wake cannot start: so none can
     /// land between the park's write and its broadcast. A second exit park of
-    /// the same session, which the registry does not start while the first
-    /// runs, would be turned away before it read or recorded anything, and
-    /// does not release the claim it was refused.
+    /// the same session, which the registry starts while the first runs only
+    /// for a newer reader, is turned away before it reads or records anything,
+    /// and does not release the claim it was refused.
     @Test func aWakeIsRefusedWhileTheExitParkHoldsTheRow() async throws {
         let f = try await makeFixture()
         #expect(await f.coordinator.claimExitPark(terminalID: f.terminalID))

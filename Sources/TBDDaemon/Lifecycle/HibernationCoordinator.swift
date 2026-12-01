@@ -594,9 +594,11 @@ public actor HibernationCoordinator {
     /// with a park in flight, so no wake can start between the two; the
     /// park's program-status drop in `broadcastHibernation` therefore cannot
     /// land after a wake and refuse the woken session's first reports. It
-    /// would also turn away a second exit park of the same session, though
-    /// the registry runs one reclaim's observer per session at a time
-    /// (`HolderRegistry.reclaimsInFlight`), so none overlaps the first.
+    /// also turns away a second exit park of the same session. The registry
+    /// runs one reclaim's observer per reader at a time
+    /// (`HolderRegistry.reclaimsInFlight`), so a second park overlaps the
+    /// first only when a newer reader for the session ends while the first
+    /// runs, and this claim is what turns that one away.
     ///
     /// Paired with `releaseExitPark(terminalID:)`, which the caller must
     /// reach on every exit, skips included: a claim that leaks makes the row

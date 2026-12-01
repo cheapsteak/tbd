@@ -91,11 +91,13 @@ struct HolderExitParker: Sendable {
     /// program-status drop would otherwise refuse the woken session's first
     /// reports.
     ///
-    /// A second call for the same session does not overlap this one: the
-    /// registry runs one reclaim's observer and release per session at a time
-    /// (`HolderRegistry.reclaimsInFlight`), so the reader, its screen and the
-    /// job's pids stay in place for this whole run. Were one to arrive, the
-    /// claim would turn it away before it read or recorded anything.
+    /// A second call for the same reader does not overlap this one: the
+    /// registry runs one reclaim's observer and release per reader at a time
+    /// (`HolderRegistry.reclaimsInFlight`), so no second reclaim of the reader
+    /// releases it, its screen or the job's pids during this run. A call for
+    /// a newer reader of the same session can overlap this one, and the claim
+    /// turns away whichever of the two comes second, before it reads or
+    /// records anything.
     func sessionEnded(terminalID: UUID) async -> HolderExitParkOutcome {
         guard await hibernation.claimExitPark(terminalID: terminalID) else {
             return skip(terminalID, "a park, wake or profile swap of it is in flight")
