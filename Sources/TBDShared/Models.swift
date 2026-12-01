@@ -1123,6 +1123,26 @@ public extension Terminal {
         claudeSessionID != nil && isClaudeTab
     }
 
+    /// Whether this row has an agent session the daemon's recovery could
+    /// resume: a session id that is not blank, on a tab that may resume it as
+    /// Claude (`claudeResumeDecision`) or that is Codex's by kind.
+    ///
+    /// **The one statement of that rule.** The daemon's
+    /// `Terminal.recoveryResumePlan` starts from it, so every path that reads
+    /// that plan answers alike: the holder-exit park and reconcile park a row
+    /// that has one, and reconcile deletes a row that has none once its holder
+    /// is gone. The app reads it to know, before it hands a session back,
+    /// whether the daemon will park the row or delete it.
+    ///
+    /// Only an explicit `.codex` kind counts for Codex. A Codex label keeps a
+    /// row from being resumed as Claude, but says nothing about whose the
+    /// recorded id is, so a row labelled Codex of any other kind has none.
+    var hasRecoverableAgentSession: Bool {
+        guard let sessionID = claudeSessionID,
+              !sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return claudeResumeDecision.resumableSessionID != nil || kind == .codex
+    }
+
     /// Whether a path that would run `claude --resume` against this row may,
     /// and with which id.
     ///

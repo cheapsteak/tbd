@@ -529,8 +529,10 @@ final class HolderStreamReader: @unchecked Sendable {
     /// daemon learns the job has exited and parks the row, is therefore seen
     /// only here. A panel that heard nothing would keep a dead session claimed
     /// — frozen on its last screen, every send to it failing — until the tab
-    /// closed. So the panel hands the session back on this call, and the
-    /// daemon's resumed reader drains the rest and reaches the end itself.
+    /// closed. So the panel hands back, on this call, a session the daemon
+    /// will park, and the daemon's resumed reader drains the rest and reaches
+    /// the end itself. Which sessions those are is the panel's decision
+    /// (`holderOutputEnded`), not this reader's: it reports every end.
     ///
     /// Passed the reader, like `beforeClose`, so its owner can tell this
     /// reader from one that replaced it without the closure having to capture

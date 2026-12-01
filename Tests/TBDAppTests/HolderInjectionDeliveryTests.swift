@@ -270,11 +270,12 @@ struct HolderInjectionDeliveryTests {
     /// episode, not one per keystroke.**
     ///
     /// Reached by the route a user actually reaches it by — after the
-    /// session's child exits, every write to the master returns `EIO` until
-    /// the handback that the end of the output starts lowers `holderWriteFD`.
-    /// A read-only descriptor whose output never ends stands in for that
-    /// window, stretched over the whole test: every write fails, forever, for
-    /// a panel that is otherwise live.
+    /// session's child exits, every write to the master returns `EIO`, and
+    /// nothing lowers `holderWriteFD` before the teardown of a tab with no
+    /// session to resume, or before the handback of one the daemon parks. A
+    /// read-only descriptor whose output never ends stands in for that, for
+    /// the whole test: every write fails, forever, for a panel that is
+    /// otherwise live.
     ///
     /// The assertion is on the *count of transitions*, not on a state bit: an
     /// unconditional log leaves the bit identical while the count climbs once
