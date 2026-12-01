@@ -31,8 +31,8 @@ enum HolderExitParkOutcome: Sendable, Equatable {
 /// and TBD cannot tell that from a kill: Claude exits cleanly on the soft kill
 /// macOS sends, so the two leave the same transcript. A deliberate exit must
 /// stay exited, so this park wakes only on a gesture — the Wake button,
-/// `tbd terminal wake`, or a send. It runs first, so the reaper's later sweep
-/// finds the row parked and leaves it.
+/// `tbd terminal wake`, or a send. It runs first, and the park clears the
+/// pids the reaper sweeps by, so no later sweep hands the row back.
 ///
 /// **Where it runs.** `Daemon.swift` installs `sessionEnded(terminalID:)`
 /// behind `HolderRegistry.sessionEndedObserver`, after the dev-server
@@ -43,11 +43,14 @@ enum HolderExitParkOutcome: Sendable, Equatable {
 ///
 /// **What it never does.** It never parks a row another owner is changing:
 /// a park, wake or profile swap in flight, or a session the registry let go
-/// for a park or a teardown. It never parks a row whose recorded job is not
-/// the one that ended, since a respawn that raced the exit has a live job
-/// there. The row conditions are checked once here, to skip cheaply, and the
-/// write (`TerminalStore.parkEndedHolderRow`, reconcile's own park) compares
-/// the row against this read, because several suspensions separate the two.
+/// for a park or a teardown. It holds the coordinator's park claim
+/// (`HibernationCoordinator.claimExitPark`) for its whole run, so nothing
+/// else can start on the row while it works. It never parks a row whose
+/// recorded job is not the one that ended, since a respawn that raced the
+/// exit has a live job there. The row conditions are checked once here, to
+/// skip cheaply, and the write (`TerminalStore.parkEndedHolderRow`,
+/// reconcile's own park) compares the row against this read, because several
+/// suspensions separate the two.
 ///
 /// It creates no durable resource: it writes a state on an existing row, the
 /// same state reconcile writes, so no reconciler is owed.
@@ -59,15 +62,6 @@ struct HolderExitParker: Sendable {
     let pendingQuestions: PendingPromptStore
     let subscriptions: StateSubscriptionManager?
     let now: @Sendable () -> Date
-
-    /// The sessions a run of this parker is working on. The registry may
-    /// call its observer twice for one session (its own doc comment says
-    /// why), and the two calls can interleave across the suspensions below.
-    /// The compare-and-set write alone would keep the second from parking,
-    /// but not from appending a second actuation request first, so the
-    /// second call is turned away here before it reads anything. Shared by
-    /// every copy of this struct, since the lock is a reference.
-    private let running = OSAllocatedUnfairLock<Set<UUID>>(initialState: [])
 
     init(
         db: TBDDatabase,
@@ -89,19 +83,29 @@ struct HolderExitParker: Sendable {
 
     /// The park step behind `HolderRegistry.sessionEndedObserver`. Runs
     /// before the registry releases the reader.
+    ///
+    /// The coordinator's park claim is taken first, before anything is read,
+    /// and held until the park has been written and announced. It refuses a
+    /// row any park, wake or profile swap holds, and it turns away a second
+    /// call for the same session — the registry can make one while this run
+    /// is suspended — before that call reads or records anything. Held, it
+    /// keeps a wake from starting between the park's write and its broadcast,
+    /// whose program-status drop would otherwise refuse the woken session's
+    /// first reports.
     func sessionEnded(terminalID: UUID) async -> HolderExitParkOutcome {
-        let claimed = running.withLock { $0.insert(terminalID).inserted }
-        guard claimed else {
-            return skip(terminalID, "an exit park of this session is already running")
-        }
-        defer { _ = running.withLock { $0.remove(terminalID) } }
-        return await park(terminalID: terminalID)
-    }
-
-    private func park(terminalID: UUID) async -> HolderExitParkOutcome {
-        if await hibernation.transitionInFlight(terminalID: terminalID) {
+        guard await hibernation.claimExitPark(terminalID: terminalID) else {
             return skip(terminalID, "a park, wake or profile swap of it is in flight")
         }
+        // The release is an actor call, so it cannot sit in a `defer`; every
+        // path out of `park` comes back through here instead.
+        let outcome = await park(terminalID: terminalID)
+        await hibernation.releaseExitPark(terminalID: terminalID)
+        return outcome
+    }
+
+    /// The park itself, run under the claim `sessionEnded` holds. Returns on
+    /// every path; it never releases the claim itself.
+    private func park(terminalID: UUID) async -> HolderExitParkOutcome {
         // Either reason means somebody else owns the row: `.teardown` is
         // removing it, and `.park` ended this job on purpose and writes its
         // own park.

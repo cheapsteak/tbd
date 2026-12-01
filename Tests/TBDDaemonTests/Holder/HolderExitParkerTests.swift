@@ -355,6 +355,56 @@ struct HolderExitParkerTests {
         try await expectUntouched(f, outcome)
     }
 
+    // MARK: - The park claim
+
+    /// A claim that leaked would leave the row unwakeable until the daemon
+    /// restarted.
+    @Test func theClaimIsReleasedAfterAPark() async throws {
+        let f = try await makeFixture()
+
+        #expect(await f.parker.sessionEnded(terminalID: f.terminalID) == .parked)
+
+        #expect(await f.coordinator.transitionInFlight(terminalID: f.terminalID) == false,
+                "the exit park kept its claim after parking")
+    }
+
+    /// The skips after the claim return through the same release as the
+    /// park does.
+    @Test func theClaimIsReleasedAfterASkip() async throws {
+        let f = try await makeFixture(kind: .shell, sessionID: nil)
+
+        let outcome = await f.parker.sessionEnded(terminalID: f.terminalID)
+
+        guard case .skipped = outcome else {
+            Issue.record("expected a skip, got \(outcome)")
+            return
+        }
+        #expect(await f.coordinator.transitionInFlight(terminalID: f.terminalID) == false,
+                "the exit park kept its claim after a skip")
+    }
+
+    /// While the exit park holds the row, a wake cannot start: so none can
+    /// land between the park's write and its broadcast. A second exit park of
+    /// the same session — the registry can start one while the first is
+    /// suspended — is turned away before it reads or records anything, and
+    /// does not release the claim it was refused.
+    @Test func aWakeIsRefusedWhileTheExitParkHoldsTheRow() async throws {
+        let f = try await makeFixture()
+        #expect(await f.coordinator.claimExitPark(terminalID: f.terminalID))
+
+        let second = await f.parker.sessionEnded(terminalID: f.terminalID)
+        try await expectUntouched(f, second)
+
+        #expect(await f.coordinator.wake(terminalID: f.terminalID) == .inFlight,
+                "a wake started while the exit park held the row")
+        #expect(await f.coordinator.claimSwap(terminalID: f.terminalID) == false,
+                "a profile swap claimed a row the exit park holds")
+        #expect(await f.coordinator.claimExitPark(terminalID: f.terminalID) == false)
+
+        await f.coordinator.releaseExitPark(terminalID: f.terminalID)
+        #expect(await f.coordinator.transitionInFlight(terminalID: f.terminalID) == false)
+    }
+
     // MARK: - Failure handling
 
     /// A screen that cannot be read costs the snapshot, never the park.
