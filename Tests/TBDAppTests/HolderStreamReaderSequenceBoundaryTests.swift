@@ -1,7 +1,7 @@
 import Clocks
 import Darwin
 import Foundation
-import SwiftTerm
+import TBDGhosttyCore
 import Testing
 
 @testable import TBDApp
@@ -10,11 +10,11 @@ import TestSupport
 /// A stopped holder reader reads on, briefly, while the output it has fed
 /// ends part-way through a sequence.
 ///
-/// The handback snapshot feeds the panel's terminal a `DECRQM` probe, and the
-/// first `ESC` in it would end the session's sequence early; the rest, left on
-/// the pty, would print as text in the daemon's emulator. So the reader keeps
-/// reading until the sequence ends, for a bounded time on its clock, and stops
-/// at once when the output itself has ended.
+/// Stopped part-way, the rest of the session's sequence would stay on the pty,
+/// the handback could cut the sequence short, and the daemon would print the
+/// rest as text. So the reader keeps reading until the sequence ends, for a
+/// bounded time on its clock, and stops at once when the output itself has
+/// ended.
 ///
 /// Driven over a `socketpair` standing in for the vended pty: the reader owns
 /// one end and closes it, and the test plays the session on the other.
@@ -30,7 +30,7 @@ struct HolderStreamReaderSequenceBoundaryTests {
     func readsOnUntilTheSequenceEnds() async throws {
         let session = try Session()
         defer { session.tearDown() }
-        let terminal = FedTerminal()
+        let terminal = try FedTerminal()
         let asks = Counter()
         let rest = Array("TITLE-PAYLOAD\u{07}AFTER".utf8)
         let reader = HolderStreamReader(
@@ -95,7 +95,7 @@ struct HolderStreamReaderSequenceBoundaryTests {
     func endedOutputSkipsTheWait() async throws {
         let session = try Session()
         defer { session.tearDown() }
-        let terminal = FedTerminal()
+        let terminal = try FedTerminal()
         let asks = Counter()
         let reader = HolderStreamReader(
             label: "boundary-ended", fd: session.vended,
@@ -178,36 +178,30 @@ struct HolderStreamReaderSequenceBoundaryTests {
         func tearDown() { hangUp() }
     }
 
-    /// A terminal fed from the reader thread and read from the test, under
-    /// its own lock. `Terminal.tdel` is weak, so the delegate is held here.
-    private final class FedTerminal: @unchecked Sendable {
-        private let terminal: SwiftTerm.Terminal
-        private let delegate = SilentDelegate()
+    /// A headless libghostty terminal, the panel engine's emulator, fed from
+    /// the reader thread and read from the test under its own lock. It has no
+    /// callbacks, so nothing it provokes goes anywhere.
+    private final class FedTerminal: Sendable {
+        private let terminal: TBDGhosttyCore.GhosttyTerminal
 
-        init() {
-            terminal = SwiftTerm.Terminal(
-                delegate: delegate, options: TerminalOptions(cols: 40, rows: 8))
+        init() throws {
+            terminal = try TBDGhosttyCore.GhosttyTerminal(
+                cols: 40, rows: 8, scrollbackLines: 100, callbacks: GhosttyTerminalCallbacks())
         }
 
         func feed(_ data: Data) {
-            terminal.terminalLock.withLock { terminal.feed(byteArray: [UInt8](data)) }
+            terminal.feed([UInt8](data)[...])
         }
 
         var isAtSequenceBoundary: Bool {
-            terminal.terminalLock.withLock { terminal.isAtSequenceBoundary }
+            terminal.withLocked { $0.isAtSequenceBoundary }
         }
 
         func screenText() -> String {
-            terminal.terminalLock.withLock {
-                (0..<terminal.rows)
-                    .map { terminal.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
-                    .joined(separator: "\n")
+            terminal.withLocked { state in
+                (0..<state.rows).map { state.lineText($0) }.joined(separator: "\n")
             }
         }
-    }
-
-    private final class SilentDelegate: TerminalDelegate {
-        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {}
     }
 
     /// Counts the reader's looks at the boundary, from its thread.

@@ -1,9 +1,8 @@
 import AppKit
 import Clocks
 import Foundation
-import SwiftTerm
+import TBDGhosttyCore
 import TBDShared
-import TBDTerminalSerialization
 import Testing
 @testable import TBDApp
 import TestSupport
@@ -20,10 +19,10 @@ import TestSupport
 /// lands at the short height, rows above the line it belongs to, and what the
 /// user types next overwrites older output.
 ///
-/// The first test shows the engines are not the cause: each keeps the cursor
-/// on its line when its own grid shrinks and grows back. The second shows the
+/// The first test shows the engine is not the cause: it keeps the cursor on
+/// its line when its own grid shrinks and grows back. The second shows the
 /// snapshot is, and that a snapshot written at the receiver's size puts the
-/// cursor back on its line in either engine. Writing it at that size is what
+/// cursor back on its line. Writing it at that size is what
 /// `HolderRegistry.beginAttach` does when the attach names the viewer's grid,
 /// which `HolderAttachViewerGridTests` checks against a real holder.
 @MainActor
@@ -85,17 +84,17 @@ struct TerminalEngineReattachCursorTests {
         let shortRows = viewer.rows / 2
         try #require(shortRows >= 5, "\(kind): a \(viewer.rows)-row viewer is too short to halve")
 
-        // The session as the daemon holds it after a short viewer, with the
-        // SwiftTerm emulator (the daemon's opt-out), at the viewer's width and
-        // half its height.
-        let session = HeadlessSession(cols: viewer.cols, rows: shortRows)
+        // The session as the daemon holds it after a short viewer: at the
+        // viewer's width and half its height.
+        let session = try HeadlessSession(cols: viewer.cols, rows: shortRows)
         session.feed(Self.numberedLines)
 
         // The control, and the defect: written at the short height, the
         // history fills the viewer to the bottom and the cursor stops at the
         // short height.
+        let shortSnapshot = try session.snapshot()
         fixture.engine.prepareForPreamble()
-        fixture.engine.ingestSnapshot(session.snapshot())
+        fixture.engine.ingestSnapshot(shortSnapshot)
         await EngineTestSupport.settle()
         let misplaced = cursorPlace(of: fixture.engine)
         let bottomRow = viewer.rows - 2
@@ -107,8 +106,9 @@ struct TerminalEngineReattachCursorTests {
 
         // Reshaped to the viewer's grid before the snapshot is written.
         session.resize(cols: viewer.cols, rows: viewer.rows)
+        let viewerSnapshot = try session.snapshot()
         fixture.engine.prepareForPreamble()
-        fixture.engine.ingestSnapshot(session.snapshot())
+        fixture.engine.ingestSnapshot(viewerSnapshot)
         await EngineTestSupport.settle()
         let placed = cursorPlace(of: fixture.engine)
         #expect(placed.row == viewer.rows - 1,
@@ -203,31 +203,27 @@ struct TerminalEngineReattachCursorTests {
     }
 }
 
-/// A session's screen as the daemon keeps it with its SwiftTerm emulator (the
-/// opt-out behind `ghostty_daemon_emulator_enabled`), written out by the same `TerminalSnapshotWriter` the attach uses.
-///
-/// The collector is retained here because `Terminal.tdel` is weak, and it
-/// answers the writer's mode queries synchronously, as the daemon's does.
+/// A session's screen as the daemon keeps it: a headless libghostty terminal,
+/// fed muted, resized muted as `GhosttyHolderEmulator` resizes its own, and
+/// written out by the `GhosttySnapshotWriter` the attach uses.
 private final class HeadlessSession {
-    private let reply = SnapshotReplyCollector()
-    private let terminal: SwiftTerm.Terminal
+    private let terminal: TBDGhosttyCore.GhosttyTerminal
 
-    init(cols: Int, rows: Int) {
-        terminal = SwiftTerm.Terminal(
-            delegate: reply, options: TerminalOptions(cols: cols, rows: rows, scrollback: 1_000))
-        reply.terminal = terminal
+    init(cols: Int, rows: Int) throws {
+        terminal = try TBDGhosttyCore.GhosttyTerminal(
+            cols: cols, rows: rows, scrollbackLines: 1_000, callbacks: GhosttyTerminalCallbacks())
     }
 
     func feed(_ text: String) {
-        terminal.feed(text: text)
+        terminal.feed(Array(text.utf8)[...], muted: true, underLock: {})
     }
 
     /// What `HolderEmulator.resize` does to the daemon's emulator.
     func resize(cols: Int, rows: Int) {
-        terminal.resize(cols: cols, rows: rows)
+        terminal.resize(cols: cols, rows: rows, muted: true)
     }
 
-    func snapshot() -> Data {
-        TerminalSnapshotWriter.snapshot(of: terminal, reply: reply, maxScrollbackLines: 1_000)
+    func snapshot() throws -> Data {
+        try GhosttySnapshotWriter.snapshot(of: terminal, maxScrollbackLines: 1_000)
     }
 }

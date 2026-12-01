@@ -2,9 +2,8 @@ import AppKit
 import Clocks
 import Darwin
 import Foundation
-import SwiftTerm
+@testable import TBDGhosttyCore
 import TBDShared
-import TBDTerminalSerialization
 import Testing
 
 @testable import TBDApp
@@ -27,7 +26,8 @@ import TestSupport
 /// Tier 2: a real libghostty engine, the real reader thread, the real
 /// serialization — no daemon, no tmux, no pty. The suite runs only where
 /// libghostty can start. What a handback carries is read back by replaying it
-/// into a SwiftTerm terminal, a receiver that has never seen the session.
+/// into a headless libghostty terminal, a receiver that has never seen the
+/// session.
 ///
 /// The suite limit is a hang guard, nothing more: a handback that never happens
 /// leaves the test parked on its socketpair read rather than failing. It
@@ -386,62 +386,72 @@ struct HolderDetachHandbackTests {
 
     /// Replays a handback preamble into a terminal that has never seen the
     /// session — the only honest test of one, because it asserts on what the
-    /// receiver would paint rather than on the bytes that were emitted.
+    /// receiver would paint rather than on the bytes that were emitted. A
+    /// headless libghostty terminal, fed muted as the daemon's emulator feeds a
+    /// preamble.
     private final class HeadlessReplay {
-        private let terminal: SwiftTerm.Terminal
-        private let delegate = CollectingDelegate()
+        private let terminal: TBDGhosttyCore.GhosttyTerminal
 
-        init(columns: Int = 80, rows: Int = 24) {
-            terminal = SwiftTerm.Terminal(
-                delegate: delegate, options: TerminalOptions(cols: columns, rows: rows))
-            delegate.terminal = terminal
+        init(columns: Int = 80, rows: Int = 24) throws {
+            terminal = try TBDGhosttyCore.GhosttyTerminal(
+                cols: columns, rows: rows, scrollbackLines: 1_000, callbacks: GhosttyTerminalCallbacks())
         }
 
         func feed(_ data: Data) {
-            terminal.terminalLock.withLock { terminal.feed(byteArray: [UInt8](data)) }
+            terminal.feed([UInt8](data)[...], muted: true, underLock: {})
         }
 
         func screenText() -> String {
-            terminal.terminalLock.withLock {
-                var lines: [String] = []
-                for row in 0..<terminal.rows {
-                    lines.append(terminal.getLine(row: row)?.translateToString(trimRight: true) ?? "")
-                }
+            terminal.withLocked { state in
+                var lines = (0..<state.rows).map { state.lineText($0) }
                 while let last = lines.last, last.isEmpty { lines.removeLast() }
                 return lines.joined(separator: "\n")
             }
         }
 
-        /// The receiver's mode state, read the way the daemon reads its own —
-        /// synchronously, because a headless terminal calls its delegate
-        /// straight out of the parser.
-        func capturedState() -> CapturedTerminalState {
-            terminal.terminalLock.withLock {
-                TerminalModeCapture.capture(from: terminal, reply: delegate)
+        /// The receiver's modes and scrolling region, read from the terminal.
+        func capturedState() -> ReplayedModes {
+            terminal.withLocked { state in
+                let region = Self.scrollingRegion(state)
+                return ReplayedModes(
+                    wraparound: state.mode(7),
+                    cursorVisible: state.isCursorVisible,
+                    focusReporting: state.mode(1004),
+                    sgrMouseEncoding: state.mode(1006),
+                    insertMode: state.mode(4, ansi: true),
+                    scrollTop: region.top,
+                    scrollBottom: region.bottom)
             }
+        }
+
+        /// The scrolling region, zero-based. libghostty has no getter for it,
+        /// so it is read back from a formatter run that asks for that one
+        /// extra, which ends with `CSI t;b r` when the region is not the full
+        /// height. With no such tail the region is the full height.
+        private static func scrollingRegion(_ state: GhosttyTerminalState) -> (top: Int, bottom: Int) {
+            let fullHeight = (top: 0, bottom: state.rows - 1)
+            let formatted = (try? state.formattedVT(
+                extras: GhosttyVTFormat.scrollingRegion, unwrap: false, trim: true)) ?? []
+            guard let text = String(bytes: formatted, encoding: .utf8), text.hasSuffix("r"),
+                  let opener = text.range(of: "\u{1b}[", options: .backwards) else { return fullHeight }
+            let fields = text[opener.upperBound..<text.index(before: text.endIndex)]
+                .split(separator: ";", omittingEmptySubsequences: false)
+                .map { Int($0) }
+            guard fields.count == 2, let top = fields[0], let bottom = fields[1] else { return fullHeight }
+            return (top: top - 1, bottom: bottom - 1)
         }
     }
 
-    /// Collects replies and answers `DECRQM` synchronously. Retained by
-    /// `HeadlessReplay` because `Terminal.tdel` is weak.
-    private final class CollectingDelegate: TerminalDelegate, ModeReplyReader {
-        weak var terminal: SwiftTerm.Terminal?
-        private var bytes: [UInt8] = []
-
-        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {
-            bytes.append(contentsOf: data)
-        }
-
-        func requestMode(_ mode: Int, decPrivate: Bool) -> Int? {
-            guard let terminal else { return nil }
-            bytes.removeAll()
-            let prefix = decPrivate ? "?" : ""
-            terminal.feed(text: "\u{1b}[\(prefix)\(mode)$p")
-            let reply = String(bytes: bytes, encoding: .utf8) ?? ""
-            guard let head = reply.range(of: "\u{1b}[\(prefix)\(mode);"),
-                  let tail = reply[head.upperBound...].range(of: "$y") else { return nil }
-            return Int(reply[head.upperBound..<tail.lowerBound])
-        }
+    /// What a replayed handback left the receiver in, as the tests ask it.
+    private struct ReplayedModes {
+        let wraparound: Bool
+        let cursorVisible: Bool
+        let focusReporting: Bool
+        let sgrMouseEncoding: Bool
+        let insertMode: Bool
+        /// Zero-based, as the receiver's grid counts rows.
+        let scrollTop: Int
+        let scrollBottom: Int
     }
 
     @MainActor
@@ -533,7 +543,7 @@ struct HolderDetachHandbackTests {
 
         let detach = try #require(fixture.stub.detaches.first)
         #expect(!detach.preamble.isEmpty, "a detach with no screen leaves the daemon frozen")
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         let painted = replay.screenText()
         #expect(painted.contains("FROM-THE-DAEMON"), """
@@ -580,7 +590,7 @@ struct HolderDetachHandbackTests {
         try await waitForDetach(fixture)
 
         let detach = try #require(fixture.stub.detaches.first)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         #expect(replay.screenText().contains("LAST-GASP"), """
             output the reader had already taken off the pty was dropped on the way out — no other \
@@ -620,7 +630,7 @@ struct HolderDetachHandbackTests {
         try await waitForDetach(fixture)
 
         let detach = try #require(fixture.stub.detaches.first)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         let painted = replay.screenText()
         #expect(painted.contains("AFTER"), """
@@ -685,7 +695,7 @@ struct HolderDetachHandbackTests {
         try await waitForDetach(fixture)
 
         let detach = try #require(fixture.stub.detaches.first)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         let painted = replay.screenText()
         #expect(painted.contains("AFTER"), """
@@ -760,7 +770,7 @@ struct HolderDetachHandbackTests {
         try await waitForDetach(fixture)
 
         let detach = try #require(fixture.stub.detaches.first)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         let state = replay.capturedState()
         #expect(state.wraparound == false, "autowrap off did not survive the handback")
@@ -958,7 +968,7 @@ struct HolderDetachHandbackTests {
             the release was sent while this process still held the pty: the daemon resumes its \
             drain on receipt, so two readers were on one pty
             """)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         #expect(replay.screenText().contains("SHOWN-BEFORE-THE-ACK"), """
             a confirmed attach was handed back without the screen its panel was showing: \
@@ -1148,7 +1158,7 @@ struct HolderDetachHandbackTests {
             \(Self.generation) still stands and its reader stays suspended
             """)
         #expect(detach.terminalID == fixture.terminalID)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         #expect(replay.screenText().contains("LAST-SCREEN"), """
             the handback dropped the session's last output, which is the screen its parked tab \
@@ -1194,7 +1204,7 @@ struct HolderDetachHandbackTests {
             the handback named a different attach, so the daemon's claim under \
             \(Self.generation) still stands and its reader stays suspended
             """)
-        let replay = HeadlessReplay()
+        let replay = try HeadlessReplay()
         replay.feed(detach.preamble)
         #expect(replay.screenText().contains("SHOWN-BEFORE-THE-END"), """
             the handback after the ack dropped the screen the panel was showing: \
