@@ -723,9 +723,10 @@ struct TranscriptEstimatorAccuracyTests {
         var percent: CGFloat { exact > 0 ? delta / exact * 100 : 0 }
     }
 
-    /// The one `measureEveryKind()` this process runs, started by whichever of
-    /// the two fixture tests asks first.
-    private static var everyKindMeasurement: Task<[Measurement], any Error>?
+    /// The `measureEveryKind()` run this process shares, started by whichever of
+    /// the two fixture tests asks first, with that test's name. A run that fails
+    /// is cleared, so the next test to ask measures again.
+    private static var everyKindMeasurement: (run: Task<[Measurement], any Error>, startedBy: String)?
 
     /// `measureEveryKind()`'s result, measured once per process and shared by
     /// `perKindErrorStaysWithinBudget` and `residualBiasKeepsCorrectionsGrowing`,
@@ -735,15 +736,47 @@ struct TranscriptEstimatorAccuracyTests {
     /// while it runs: a second test that asks before the first has finished
     /// awaits the same run instead of starting another. The task inherits the
     /// first caller's task-locals, so an expectation inside the measurement,
-    /// `#require` included, is recorded once, against that test. Any other error
-    /// it throws fails both.
+    /// `#require` included, is recorded once, against that test.
+    ///
+    /// When the run fails, the test that started it carries the run's issues,
+    /// and a test that only awaited it records `SharedMeasurementFailed`, naming
+    /// the test that started it. Without that the awaiting test would pass
+    /// having checked nothing, because Swift Testing records nothing for the
+    /// error a failed `#require` throws. A failed run is cleared, so a later
+    /// repetition measures again instead of reusing the failure; a run that
+    /// succeeded serves every later caller in the process. Every read and write
+    /// of `everyKindMeasurement` is on the main actor, with no suspension
+    /// between a check and the write it guards.
     private static func sharedMeasurements() async throws -> [Measurement] {
-        if let running = everyKindMeasurement {
-            return try await running.value
+        if let shared = everyKindMeasurement {
+            do {
+                return try await shared.run.value
+            } catch {
+                Issue.record(SharedMeasurementFailed(startedBy: shared.startedBy))
+                throw error
+            }
         }
-        let measurement = Task { @MainActor in try await Self.measureEveryKind() }
-        everyKindMeasurement = measurement
-        return try await measurement.value
+        let run = Task { @MainActor in try await Self.measureEveryKind() }
+        let startedBy = Test.current.map { $0.displayName ?? $0.name } ?? "another test"
+        everyKindMeasurement = (run: run, startedBy: startedBy)
+        do {
+            return try await run.value
+        } catch {
+            if everyKindMeasurement?.run == run { everyKindMeasurement = nil }
+            throw error
+        }
+    }
+
+    /// Recorded against a test that awaited the shared `measureEveryKind()` run
+    /// another test started, when that run failed. The run's own issues are
+    /// recorded against the test that started it.
+    private struct SharedMeasurementFailed: Error, CustomStringConvertible {
+        let startedBy: String
+
+        var description: String {
+            "the shared measureEveryKind() run failed, so this test checked nothing; its issues "
+                + "are recorded against \"\(startedBy)\", which started it"
+        }
     }
 
     /// Measures every fixture row at both column widths: the EXACT height a
@@ -775,7 +808,10 @@ struct TranscriptEstimatorAccuracyTests {
                         + "measured exactly (\(nodes.count) nodes)"))
 
             let scene = makeScene(appState: appState, nodes: nodes)
-            defer { withExtendedLifetime(scene.coordinator) {} }
+            // The whole scene, not only the coordinator: when `pin` detaches the
+            // table, the scene is its only owner, and the coordinator holds it
+            // weakly.
+            defer { withExtendedLifetime(scene) {} }
             let pinned = pin(scene, to: width)
             #expect(pinned.pinnedWidth == width,
                     Comment(rawValue: "column width must be pinned to \(width) before recording "
