@@ -133,6 +133,33 @@ struct PTYProcessTests {
         #expect(child.recorder.text == "[zero][one][two words][]", "\(child.summary)")
     }
 
+    /// The pty may turn the line's newline into a carriage return and a
+    /// newline of its own, so the test reads the text up to the line break.
+    @Test("a missing executable writes its name and errno to the terminal, then exits 127")
+    func reportsAFailedExec() async throws {
+        let missing = "/nonexistent/tbd-pty-process-message"
+        let child = try PTYChild.start(missing)
+        defer { child.dispose() }
+        try await child.waitUntilFinished()
+
+        let expected = "tbd: cannot execute \(missing): errno \(ENOENT)"
+        #expect(child.recorder.text.hasPrefix(expected), "\(child.summary)")
+        #expect(child.recorder.exits == [127 << 8], "\(child.summary)")
+    }
+
+    @Test("the failure line renders any errno")
+    func rendersTheErrno() {
+        let message = ExecFailureMessage(executable: "x")
+        defer { message.deallocate() }
+        let cases: [(Int32, String)] = [
+            (0, "0"), (2, "2"), (13, "13"), (100, "100"),
+            (Int32.max, "2147483647"), (-1, "-1"), (Int32.min, "-2147483648"),
+        ]
+        for (code, digits) in cases {
+            #expect(message.line(errno: code) == "tbd: cannot execute x: errno \(digits)\r\n")
+        }
+    }
+
     @Test("passes the environment verbatim and adds nothing, not even TERM")
     func passesTheEnvironmentVerbatim() async throws {
         let environment = ["PATH=/usr/bin:/bin", "TBD_PTY_PROBE=a b=c", "EMPTY="]
@@ -599,6 +626,33 @@ private final class PTYRecorder: PTYProcessDelegate, @unchecked Sendable {
     func getWindowSize() -> winsize { windowSize }
 }
 
+/// What a start that failed with ENXIO ("Device not configured") needs to be
+/// diagnosed on a repeat: the machine's pty limit, and how many pty devices
+/// exist. The start is still thrown, never retried or skipped; this only
+/// records the numbers beside it.
+private struct PTYDeviceDiagnostic: CustomStringConvertible {
+    let step: String
+    let ptmxMax: Int32?
+    let ttyDeviceCount: Int
+
+    static func current(for error: PTYProcess.SpawnError) -> PTYDeviceDiagnostic {
+        var limit: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        let read = sysctlbyname("kern.tty.ptmx_max", &limit, &size, nil, 0)
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
+        return PTYDeviceDiagnostic(
+            step: error.step.rawValue,
+            ptmxMax: read == 0 ? limit : nil,
+            ttyDeviceCount: entries.filter { $0.hasPrefix("ttys") }.count)
+    }
+
+    var description: String {
+        let limit = ptmxMax.map(String.init) ?? "unreadable"
+        return "pty start failed with ENXIO at \(step): kern.tty.ptmx_max is \(limit), "
+            + "\(ttyDeviceCount) /dev/ttys* devices exist. No free pty device on this machine."
+    }
+}
+
 /// One `PTYProcess` with a running child, its recorder and its exit queue.
 private final class PTYChild: @unchecked Sendable {
     static let path = "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
@@ -642,6 +696,9 @@ private final class PTYChild: @unchecked Sendable {
             try process.startProcess(executable: executable, args: args, environment: environment)
         } catch {
             if holdingExitReports { queue.resume() }
+            if let spawn = error as? PTYProcess.SpawnError, spawn.errnoValue == ENXIO {
+                Issue.record("\(PTYDeviceDiagnostic.current(for: spawn))")
+            }
             throw error
         }
         return PTYChild(process: process, recorder: recorder, queue: queue, held: holdingExitReports)
