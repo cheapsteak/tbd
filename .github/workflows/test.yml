@@ -369,13 +369,14 @@ jobs:
       # It extracts pieces of THIS file — the cache-save decision step's shell,
       # the restore step's key and the save step's `if:` — and drives the first
       # against fixture repos, each carrying a copy of the #7715 wipe script
-      # the step reads its paths from. It also holds every step that restores
-      # or saves this cache, here and in `nightly.yml` and `flake-fixer.yml`,
-      # to one `path:` list. It is here rather than in the `test` job because a
-      # wrong answer there has no red symptom anywhere else: too few saves
-      # leaves every later run paying a cold build, too many churns main's
-      # entry out of a 10 GB store, a step with another `path:` list restores
-      # nothing, and none of it shows up in a suite.
+      # the step reads its paths from. It also holds the four steps that
+      # restore or save this cache, here and in `nightly.yml` and
+      # `flake-fixer.yml`, to one `path:` list, and this file's temporary
+      # fallback restore to the previous list. It is here rather than in the
+      # `test` job because a wrong answer there has no red symptom anywhere
+      # else: too few saves leaves every later run paying a cold build, too
+      # many churns main's entry out of a 10 GB store, a step with another
+      # `path:` list restores nothing, and none of it shows up in a suite.
       - name: Test the SwiftPM cache-save policy
         if: ${{ !cancelled() }}
         run: bash scripts/cache-save-policy.test.sh
@@ -793,7 +794,9 @@ jobs:
       # most recently created one. The store is capped at 10 GB and an entry for
       # this package is about 1.7 GB (the comment at `path:` below says what an
       # entry stores and how that size is estimated), so the store holds about
-      # five of them and evicts the least recently used.
+      # five of them and evicts the least recently used. Entries saved under
+      # the previous `path:` list, which the fallback restore after this step
+      # reads, measured 2.28 GB each and share the store until they age out.
       #
       # The measurement that shapes the policy, taken over the 30 days to
       # 2026-09-21: this workflow ran 849 times — 516 on `pull_request`, 195 on
@@ -874,9 +877,14 @@ jobs:
           # `nightly.yml` and `flake-fixer.yml` spell this one, and
           # `scripts/cache-save-policy.test.sh` fails when one differs or the
           # list is anything but `.build`. A change to it orphans every stored
-          # entry, so until a push run on main saves under the new list, every
-          # run that reads this cache, that push run included, builds from
-          # nothing: about 25 minutes on a 3-core runner, once.
+          # entry, and a run that restores nothing builds from nothing, which
+          # does not reliably fit the build step's 30 minutes: run 46543275593
+          # reached that bound at step 3788 of 3838, and the same wipe-all
+          # build has taken 12 minutes on one runner and over 32 on another.
+          # A push to main that times out saves nothing, and every later run
+          # stays cold. The next step guards against that: when this one
+          # restores nothing, it restores an entry saved under the previous
+          # list.
           path: |
             .build
           # Primary key changes per source revision so we always know what we
@@ -947,6 +955,50 @@ jobs:
           # elsewhere — stay out of the key, since a change to one neither
           # compiles anything nor moves the marker.
           key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h', 'Sources/**/*.modulemap', 'Tests/**/*.c', 'Tests/**/*.h', 'Tests/**/*.m', 'Sources/TBDKernel/**', 'Sources/TBDShared/**', 'Sources/TBDDaemon/**', 'Sources/TBDTerminalSerialization/**', 'Sources/TBDGhosttyCore/**', 'Sources/TBDGhosttyTerminal/**', 'Sources/TBDGhosttyShaderTypes/**', 'Tests/DaemonTestSupport/**', 'scripts/swift-safe') }}
+          restore-keys: |
+            spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
+
+      # TEMPORARY: the fallback for entries saved under the previous `path:`
+      # list, `.build` and then `~/Library/Caches/org.swift.swiftpm`, spelled
+      # here in that order because the order is part of the version
+      # `actions/cache` hashes. The step above can restore none of them (see
+      # the end of the comment at its `path:`). This step runs only when the
+      # step above restored nothing, which is when it leaves
+      # `cache-matched-key` empty: a hit by key or by prefix sets it. It looks
+      # up the same key and the same fallback prefix, so a run restores what
+      # the step above would have restored under the previous list, and
+      # builds what changed instead of everything. The save step below then
+      # stores `.build` under the current list on every run that would have
+      # saved after a miss: every push to main, and a pull request that
+      # touched a first-party library, the package manifest or
+      # `scripts/swift-safe`. The save reads only the step above's
+      # `cache-hit`, so an exact hit here still saves (the save's comment
+      # says why).
+      #
+      # Restore-only, and only in this file. The shared cache it also
+      # restores is never saved again. `nightly.yml` and `flake-fixer.yml`
+      # keep the current list alone: they run on nightly schedules, normally
+      # after main's push run has saved under it, and they build with SwiftPM's
+      # default flags, so all they take from an entry is its dependency
+      # checkouts.
+      #
+      # Remove this step once a push run on main restores through the step
+      # above, whose log then says `Cache restored from key:` while this step
+      # is skipped, and the entries saved under the previous list have left
+      # the store. GitHub evicts an entry no run has read for 7 days, and
+      # `gh cache list --json key,ref,version` tells the two lists' entries
+      # apart: the previous list's carry version `de533573b7…`, and `.build`
+      # alone hashes to `893bd58f24…`. Remove its checks from
+      # `scripts/cache-save-policy.test.sh` with it.
+      - name: Restore SwiftPM build artifacts saved under the previous path list
+        id: spm-cache-legacy
+        if: ${{ steps.spm-cache.outputs.cache-matched-key == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
 
@@ -1298,8 +1350,14 @@ jobs:
       #  - `steps.build.outcome == 'success'`, with no status function, so GitHub
       #    prepends its implicit `success()` as well: the build finished, and so
       #    did every step before this one, the marker recording included.
-      #  - `cache-hit != 'true'`. An exact hit means this key is already in the
-      #    store and the save would be a duplicate of what was just restored.
+      #  - `cache-hit != 'true'`, the primary restore's. An exact hit means this
+      #    key is already in the store and the save would be a duplicate of
+      #    what was just restored. The fallback restore's outputs stay out of
+      #    it: `actions/cache` scopes an entry by key and version, and the
+      #    version hashes the `path:` list, so an exact hit there restored an
+      #    entry the primary restore cannot read. Saving the same key under
+      #    the current list stores a second entry beside it, the one later runs
+      #    restore, and that is what the fallback exists to bring about.
       #  - The event. A `push` (main, per this workflow's triggers) always saves:
       #    main's entry is the one every branch can read, and it is all that
       #    stands between a fresh PR and a cold build. A `workflow_dispatch`
@@ -1309,7 +1367,7 @@ jobs:
       #    package manifest or `scripts/swift-safe`. The primary key hashes
       #    every source file and `scripts/swift-safe`, so a PR's own entry is
       #    restorable by that same PR's later pushes and by nothing else; it
-      #    earns 1.5 GB of a 10 GB store only when the next push would
+      #    earns about 1.7 GB of a 10 GB store only when the next push would
       #    otherwise rebuild nearly everything. Touching TBDKernel, TBDShared,
       #    TBDDaemonLib or TBDTerminalSerialization is exactly that case — an
       #    interface change cascades into every downstream module, and this job
@@ -1333,7 +1391,7 @@ jobs:
       # restores this entry by prefix and builds a small delta instead of the
       # library cascade. The PR saves it adds are only those library-touching
       # runs that built and then went red or were cancelled, each costing the
-      # same 1.5 GB of the 10 GB store as any other.
+      # same 1.7 GB or so of the 10 GB store as any other.
       #
       # The save serves the next run, so it must never cost this one its tests.
       # Pass 1a runs on `!cancelled()` and a successful build, so it still runs
@@ -1352,8 +1410,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          # The restore step's list, spelled the same: see there for what the
-          # entry stores and why every step on this cache must agree.
+          # The primary restore step's list, spelled the same: see there for
+          # what the entry stores and why the steps on this cache must agree.
           path: |
             .build
           key: ${{ steps.spm-cache.outputs.cache-primary-key }}

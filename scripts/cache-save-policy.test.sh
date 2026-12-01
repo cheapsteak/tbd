@@ -28,7 +28,15 @@
 # restores nothing on every run, and nothing goes red. The list is also pinned
 # to `.build` alone: SwiftPM's shared cache beside it stores the dependency
 # clones a second time, about 0.55 GB of every entry, and added to all four
-# steps at once it would leave them agreeing, so only the pin sees it.
+# steps at once it would leave them agreeing, so only the pin sees it. The
+# four are named one by one, because test.yml holds a fifth step on this cache
+# that spells another list on purpose: the temporary fallback restore, which
+# reads entries saved under the previous list, `.build` and then the shared
+# cache. It is held to that list in that order, to restoring only, to running
+# only when the primary restore restored nothing, to the primary's key and
+# prefix, to the place right after the primary, and to test.yml; and the
+# save's `if:` is held off its outputs, so that a run whose fallback hit
+# exactly still saves under the current list.
 #
 # NOTHING HERE TOUCHES A REAL REPO, REMOTE OR CACHE, with one deliberate
 # exception noted below. Each case builds a throwaway git repo in a temp dir,
@@ -578,7 +586,8 @@ move_step_to_end() {
 # would store an entry whose recording broke — no marker in it, so every run that
 # restored it would wipe the libraries for nothing.
 test_the_save_step_gates_on_the_build_and_the_policy() {
-  local expr d; expr="$(extract_save_if)"
+  local expr d fallback_id; expr="$(extract_save_if)"
+  fallback_id="$(step_value "$WORKFLOW" "$FALLBACK_STEP_NAME" id)"
   assert_contains "the save step has an if: expression" "$expr" 'if:'
   assert_contains "gated on the build having succeeded" "$expr" "steps.build.outcome == 'success'"
   assert_contains "gated on the restore having missed" "$expr" "steps.spm-cache.outputs.cache-hit != 'true'"
@@ -592,6 +601,26 @@ test_the_save_step_gates_on_the_build_and_the_policy() {
     "$WORKFLOW" > "$d/always.yml"
   assert_eq "mutation: an always() in the save's if: is caught" "always()" \
     "$(widening_status_functions_in "$(extract_save_if "$d/always.yml")")"
+  # The fallback restore's outputs stay out of the save's `if:`. Its exact hit
+  # restored the primary key under the previous `path:` list, another version
+  # and so another entry, and saving that key under the current list is how
+  # main comes to hold an entry the primary restore can read. A save that
+  # skipped on the fallback's `cache-hit` would leave a push to main whose
+  # sources match main's last entry saving nothing.
+  assert_eq "the fallback restore has the id the save must not read" "spm-cache-legacy" "$fallback_id"
+  assert_eq "the save does not read the fallback restore's outputs" "" "$(fallback_reads_in "$expr" "$fallback_id")"
+  # MUTATION: the save skipping on the fallback's exact hit as well.
+  replace_text "$WORKFLOW" "steps.spm-cache.outputs.cache-hit != 'true'" \
+    "steps.spm-cache.outputs.cache-hit != 'true' && steps.$fallback_id.outputs.cache-hit != 'true'" \
+    "        if: \${{ steps.build.outcome" > "$d/fallback-hit.yml"
+  assert_eq "mutation: a save that skips on the fallback's hit is caught" "steps.$fallback_id.outputs" \
+    "$(fallback_reads_in "$(extract_save_if "$d/fallback-hit.yml")" "$fallback_id")"
+}
+
+# `steps.<id>.outputs` for each read of the outputs of the step whose id is $2
+# in the expression $1, one per line, or nothing.
+fallback_reads_in() {
+  grep -oF "steps.$2.outputs" <<<"$1"
 }
 
 # WHEN the save happens is the other half of the design. It comes right after
@@ -622,9 +651,10 @@ RESTORE_STEP_NAME='Restore SwiftPM build artifacts and dependencies'
 FLAGS_SEGMENT='-flags-${{ env.CI_SWIFTPM_FLAGS }}-'
 
 # `key <value>` and `prefix <value>` for the restore step's primary key and its
-# restore-keys lines, read from WORKFLOW or from the workflow file given as $1.
+# restore-keys lines, read from WORKFLOW or from the workflow file given as $1,
+# and from the step named $2 when one is given.
 restore_keys() {
-  awk -v name="      - name: $RESTORE_STEP_NAME" '
+  awk -v name="      - name: ${2:-$RESTORE_STEP_NAME}" '
     $0 == name { found = 1; next }
     found && /^      - / { exit }
     found && /^          key: / { sub(/^          key: /, ""); print "key " $0; next }
@@ -750,8 +780,15 @@ test_the_cache_key_hashes_every_compared_directory_and_compile_input() {
 NIGHTLY_WORKFLOW="$HERE/../.github/workflows/nightly.yml"
 FLAKE_FIXER_WORKFLOW="$HERE/../.github/workflows/flake-fixer.yml"
 READ_ONLY_RESTORE_STEP_NAME='Restore SwiftPM build cache (read-only)'
-# The one `path:` list every step on this cache spells.
+# The one `path:` list the four primary steps on this cache spell.
 CACHE_PATH_LIST='.build'
+# SwiftPM's shared cache, as a workflow spells it, and the previous list, which
+# also named it and which only the fallback restore spells.
+# shellcheck disable=SC2088 # the literal text a workflow spells, never expanded here
+SHARED_CACHE_PATH='~/Library/Caches/org.swift.swiftpm'
+PREVIOUS_PATH_LIST=".build
+$SHARED_CACHE_PATH"
+FALLBACK_STEP_NAME='Restore SwiftPM build artifacts saved under the previous path list'
 
 # The `path:` list of the step named $2 in the workflow file $1, one entry per
 # line, trimmed, in the order written: what `actions/cache` hashes into an
@@ -768,10 +805,13 @@ cache_path_list() {
   ' "$1"
 }
 
-# `one list` when the four steps that restore or save the `test` job's entries
-# spell the same `path:` list, otherwise the first that is missing or differs
-# from the `test` job's restore. Reads the real workflows, or the copies given
-# as $1 (test.yml), $2 (nightly.yml) and $3 (flake-fixer.yml).
+# `one list` when the four primary steps that restore or save the `test` job's
+# entries — test.yml's restore and save, and the read-only restores in
+# nightly.yml and flake-fixer.yml, each found by its name — spell the same
+# `path:` list, otherwise the first that is missing or differs from the `test`
+# job's restore. The fallback restore is not one of them. Reads the real
+# workflows, or the copies given as $1 (test.yml), $2 (nightly.yml) and $3
+# (flake-fixer.yml).
 path_list_verdict() {
   local test_wf="${1:-$WORKFLOW}" nightly_wf="${2:-$NIGHTLY_WORKFLOW}" fixer_wf="${3:-$FLAKE_FIXER_WORKFLOW}"
   local reference list site file step label
@@ -807,10 +847,8 @@ add_cache_path() {
 # keep them agreeing while it stored the dependency clones twice, which only
 # the pin sees.
 test_every_step_on_this_cache_spells_one_path_list() {
-  local d shared
-  # shellcheck disable=SC2088 # the literal text a workflow spells, never expanded here
-  shared='~/Library/Caches/org.swift.swiftpm'
-  assert_eq "the four steps on this cache spell one path list" "one list" "$(path_list_verdict)"
+  local d shared="$SHARED_CACHE_PATH"
+  assert_eq "the four primary steps on this cache spell one path list" "one list" "$(path_list_verdict)"
   assert_eq "and that list is $CACHE_PATH_LIST alone" "$CACHE_PATH_LIST" \
     "$(cache_path_list "$WORKFLOW" "$RESTORE_STEP_NAME")"
   d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
@@ -843,6 +881,182 @@ test_every_step_on_this_cache_spells_one_path_list() {
     "$(path_list_verdict "$d/all.yml" "$d/nightly.yml" "$d/flake-fixer.yml")"
   assert_ne "mutation: the shared cache in all four steps is caught by the pin" "$CACHE_PATH_LIST" \
     "$(cache_path_list "$d/all.yml" "$RESTORE_STEP_NAME")"
+}
+
+# The value written on the line of the key $3 in the step named $2 of the
+# workflow file $1: a step-level key (`uses`, `if`, `id`).
+step_value() {
+  awk -v name="      - name: $2" -v head="        $3: " '
+    $0 == name { found = 1; next }
+    !found { next }
+    /^      - / || /^  [^ ]/ { exit }
+    index($0, head) == 1 { print substr($0, length(head) + 1); exit }
+  ' "$1"
+}
+
+# The names of the steps in the workflow file $1 whose `path:` list names the
+# entry $2, one per line.
+steps_listing_path() {
+  awk -v entry="$2" '
+    /^      - / { name = "(unnamed)" }
+    /^      - name: / { name = substr($0, 15) }
+    /^        name: / { name = substr($0, 15) }
+    inpath && /^            [^ ]/ {
+      line = $0; sub(/^ +/, "", line); sub(/ +$/, "", line)
+      if (line == entry) print name
+      next
+    }
+    { inpath = 0 }
+    $0 == "          path: |" { inpath = 1; next }
+    /^          path: / {
+      line = $0; sub(/^          path: /, "", line); sub(/ +$/, "", line)
+      if (line == entry) print name
+    }
+  ' "$1"
+}
+
+# The workflow file $1 with the text $3 replaced by $4 on each line of the step
+# named $2, and nowhere else.
+replace_in_step() {
+  awk -v name="      - name: $2" -v old="$3" -v new="$4" '
+    $0 == name { inside = 1; print; next }
+    inside && (/^      - / || /^  [^ ]/) { inside = 0 }
+    inside && (i = index($0, old)) { $0 = substr($0, 1, i - 1) new substr($0, i + length(old)) }
+    { print }
+  ' "$1"
+}
+
+# The step named $2 of the workflow file $1, from its `- name:` line to the
+# blank line that ends it.
+step_block() {
+  awk -v name="      - name: $2" '
+    $0 == name { inside = 1 }
+    inside && $0 == "" { exit }
+    inside { print }
+  ' "$1"
+}
+
+FALLBACK_IF="\${{ steps.spm-cache.outputs.cache-matched-key == '' }}"
+FALLBACK_KEY='${{ steps.spm-cache.outputs.cache-primary-key }}'
+
+# `fallback ok` when test.yml's fallback restore is as it must be, otherwise
+# the first thing wrong with it. Reads the real workflows, or the copies given
+# as $1 (test.yml), $2 (nightly.yml) and $3 (flake-fixer.yml).
+#
+#  - It restores only: a step that also saved would store the shared cache
+#    again, the 0.55 GB the current list leaves out.
+#  - It runs only when the primary restore restored nothing, which
+#    `cache-matched-key` alone tells: a prefix hit leaves `cache-hit` false,
+#    and a fallback that ran then would unpack another entry over the one the
+#    primary restored.
+#  - It spells the previous list exactly, in its order, because `actions/cache`
+#    hashes the list as written: any other spelling restores nothing.
+#  - It looks up the primary's resolved key and the primary's prefix, so it
+#    restores nothing the primary would not have restored under its own list.
+#  - It comes right after the primary, whose outputs it reads, and so before
+#    the repair and the #7715 wipe, which read what it restores.
+#  - No other step in the three workflows spells the shared cache: the nightly
+#    and the flake fixer run on schedules, normally after main's push has saved
+#    under the current list, and a second step on the previous list in test.yml
+#    would be one nobody removes with this one.
+fallback_verdict() {
+  local test_wf="${1:-$WORKFLOW}" nightly_wf="${2:-$NIGHTLY_WORKFLOW}" fixer_wf="${3:-$FLAKE_FIXER_WORKFLOW}"
+  local uses keys primary_prefix next_step site file label
+  uses="$(step_value "$test_wf" "$FALLBACK_STEP_NAME" uses)"
+  if [[ -z "$uses" ]]; then echo "missing from test.yml"; return; fi
+  if [[ "$uses" != actions/cache/restore@* ]]; then echo "not restore-only"; return; fi
+  if [[ "$(step_value "$test_wf" "$FALLBACK_STEP_NAME" if)" != "$FALLBACK_IF" ]]; then
+    echo "runs without a primary miss"; return
+  fi
+  if [[ "$(cache_path_list "$test_wf" "$FALLBACK_STEP_NAME")" != "$PREVIOUS_PATH_LIST" ]]; then
+    echo "spells another path list"; return
+  fi
+  keys="$(restore_keys "$test_wf" "$FALLBACK_STEP_NAME")"
+  primary_prefix="$(restore_keys "$test_wf" | sed -n 's/^prefix //p')"
+  if [[ "$(sed -n 's/^key //p' <<<"$keys")" != "$FALLBACK_KEY" ||
+        -z "$primary_prefix" ||
+        "$(sed -n 's/^prefix //p' <<<"$keys")" != "$primary_prefix" ]]; then
+    echo "keyed unlike the primary"; return
+  fi
+  next_step="$(test_job_step_names "$test_wf" | awk -v want="$RESTORE_STEP_NAME" 'found { print; exit } $0 == want { found = 1 }')"
+  if [[ "$next_step" != "$FALLBACK_STEP_NAME" ]]; then echo "not right after the primary"; return; fi
+  if [[ "$(steps_listing_path "$test_wf" "$SHARED_CACHE_PATH")" != "$FALLBACK_STEP_NAME" ]]; then
+    echo "another test.yml step spells the shared cache"; return
+  fi
+  for site in "$nightly_wf|nightly.yml" "$fixer_wf|flake-fixer.yml"; do
+    IFS='|' read -r file label <<<"$site"
+    if [[ -n "$(steps_listing_path "$file" "$SHARED_CACHE_PATH")" ]]; then echo "also in $label"; return; fi
+  done
+  echo "fallback ok"
+}
+
+# THE FALLBACK. Entries saved under the previous list are invisible to the
+# primary restore, so test.yml carries one more restore that reads them while
+# main has no entry saved under the current list. Each property it needs fails
+# silently when lost — a fallback that restores nothing, or one that saves the
+# shared cache again, or one that unpacks over a primary hit, turns no run red
+# — so each is checked here, with a mutant that loses it.
+test_the_fallback_restore_reads_the_previous_list_and_only_on_a_miss() {
+  local d
+  assert_eq "test.yml's fallback restore is as it must be" "fallback ok" "$(fallback_verdict)"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  # MUTATION: the fallback renamed out from under the check, or gone.
+  replace_text "$WORKFLOW" "- name: $FALLBACK_STEP_NAME" "- name: Restore the legacy cache" > "$d/renamed.yml"
+  assert_eq "mutation: a fallback the check cannot find is caught" "missing from test.yml" \
+    "$(fallback_verdict "$d/renamed.yml")"
+  # MUTATION: the combined action, whose post step saves what it restored.
+  replace_in_step "$WORKFLOW" "$FALLBACK_STEP_NAME" "actions/cache/restore@" "actions/cache@" > "$d/saves.yml"
+  assert_eq "mutation: the mutant really uses the combined action" "actions/cache@v4" \
+    "$(step_value "$d/saves.yml" "$FALLBACK_STEP_NAME" uses)"
+  assert_eq "mutation: a fallback that also saves is caught" "not restore-only" \
+    "$(fallback_verdict "$d/saves.yml")"
+  # MUTATION: a gate on `cache-hit`, which a prefix hit also passes.
+  replace_in_step "$WORKFLOW" "$FALLBACK_STEP_NAME" "outputs.cache-matched-key == ''" "outputs.cache-hit != 'true'" \
+    > "$d/hit-gate.yml"
+  assert_eq "mutation: a fallback gated on cache-hit is caught" "runs without a primary miss" \
+    "$(fallback_verdict "$d/hit-gate.yml")"
+  # MUTATION: no gate at all.
+  replace_in_step "$WORKFLOW" "$FALLBACK_STEP_NAME" "if: $FALLBACK_IF" "" > "$d/no-gate.yml"
+  assert_eq "mutation: the mutant really drops the gate" "" "$(step_value "$d/no-gate.yml" "$FALLBACK_STEP_NAME" if)"
+  assert_eq "mutation: an ungated fallback is caught" "runs without a primary miss" \
+    "$(fallback_verdict "$d/no-gate.yml")"
+  # MUTATION: the previous list in the other order, which hashes to another
+  # version and restores nothing.
+  replace_in_step "$WORKFLOW" "$FALLBACK_STEP_NAME" "            .build" "            @SWAP@" > "$d/swap1.yml"
+  replace_in_step "$d/swap1.yml" "$FALLBACK_STEP_NAME" "            $SHARED_CACHE_PATH" "            .build" > "$d/swap2.yml"
+  replace_in_step "$d/swap2.yml" "$FALLBACK_STEP_NAME" "            @SWAP@" "            $SHARED_CACHE_PATH" > "$d/reordered.yml"
+  assert_eq "mutation: the mutant really reorders the list" "$SHARED_CACHE_PATH
+.build" "$(cache_path_list "$d/reordered.yml" "$FALLBACK_STEP_NAME")"
+  assert_eq "mutation: the previous list reordered is caught" "spells another path list" \
+    "$(fallback_verdict "$d/reordered.yml")"
+  # MUTATION: the current list, which makes the step a second primary restore.
+  replace_in_step "$WORKFLOW" "$FALLBACK_STEP_NAME" "            $SHARED_CACHE_PATH" "" > "$d/current.yml"
+  assert_eq "mutation: the fallback on the current list is caught" "spells another path list" \
+    "$(fallback_verdict "$d/current.yml")"
+  # MUTATION: a fallback prefix without the build flags, which restores an
+  # entry the primary's prefix would not.
+  replace_in_step "$WORKFLOW" "$FALLBACK_STEP_NAME" '-flags-${{ env.CI_SWIFTPM_FLAGS }}-' '-' > "$d/prefix.yml"
+  assert_eq "mutation: a fallback keyed unlike the primary is caught" "keyed unlike the primary" \
+    "$(fallback_verdict "$d/prefix.yml")"
+  # MUTATION: the fallback moved behind the build, past the steps that read
+  # what it restores.
+  move_step_to_end "$WORKFLOW" "$FALLBACK_STEP_NAME" > "$d/moved.yml"
+  assert_eq "mutation: a fallback out of place is caught" "not right after the primary" \
+    "$(fallback_verdict "$d/moved.yml")"
+  # MUTATION: the save on the previous list too, so the shared cache is stored
+  # again.
+  add_cache_path "$WORKFLOW" "$SAVE_STEP_NAME" "$SHARED_CACHE_PATH" > "$d/save-shared.yml"
+  assert_eq "mutation: a save spelling the shared cache is caught" "another test.yml step spells the shared cache" \
+    "$(fallback_verdict "$d/save-shared.yml")"
+  # MUTATION: a copy of the fallback in nightly.yml, and in flake-fixer.yml.
+  { cat "$NIGHTLY_WORKFLOW"; echo; step_block "$WORKFLOW" "$FALLBACK_STEP_NAME"; } > "$d/nightly.yml"
+  assert_contains "mutation: the nightly mutant really holds the copy" "$(cat "$d/nightly.yml")" "- name: $FALLBACK_STEP_NAME"
+  assert_eq "mutation: a fallback in nightly.yml is caught" "also in nightly.yml" \
+    "$(fallback_verdict "$WORKFLOW" "$d/nightly.yml")"
+  { cat "$FLAKE_FIXER_WORKFLOW"; echo; step_block "$WORKFLOW" "$FALLBACK_STEP_NAME"; } > "$d/flake-fixer.yml"
+  assert_eq "mutation: a fallback in flake-fixer.yml is caught" "also in flake-fixer.yml" \
+    "$(fallback_verdict "$WORKFLOW" "$NIGHTLY_WORKFLOW" "$d/flake-fixer.yml")"
 }
 
 # --- run ---------------------------------------------------------------------
