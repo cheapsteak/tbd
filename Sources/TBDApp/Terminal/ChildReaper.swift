@@ -48,9 +48,9 @@ final class ChildExitObservation: Sendable {
 ///
 /// - `deinit` cancels the monitor, then lets its reader close the master; the
 ///   child only notices the resulting `SIGHUP` afterwards.
-/// - `terminate()` cancels the monitor, closes the write channel, stops the
-///   reader, and only then sends `SIGTERM` — the monitor is already gone
-///   before that signal can land.
+/// - `terminate()` cancels the monitor, stops the reader, and only then
+///   sends `SIGTERM` — the monitor is already gone before that signal can
+///   land.
 ///   `LocalPTYTerminalRepresentable.Coordinator.cleanup()` sends its own
 ///   `SIGTERM` just before calling `terminate()` (see the comment there), so
 ///   that child can exit while the monitor is still armed. Even so, the

@@ -20,9 +20,10 @@ import os
 /// `forkpty`. Those jobs would then start life with SIGPIPE ignored —
 /// `yes | head` spins instead of dying, and nothing hangs up on a lost
 /// terminal. `Sources/TBDHolder/Holder.swift` resets `SIGPIPE` to `SIG_DFL` in
-/// its child for exactly that reason; `PTYProcess`'s child runs only `execve`
-/// between fork and exec, with no such reset, so the app cannot rely on one. A
-/// socket option is not inherited by anything, which is why the fix lives here.
+/// its child for exactly that reason; `PTYProcess`'s child resets its signal
+/// mask between fork and exec but not its dispositions, so the app cannot
+/// rely on one. A socket option is not inherited by anything, which is why
+/// the fix lives here.
 ///
 /// Precedent and identical call shape: `HolderClient.connect`
 /// (`Sources/TBDDaemon/Holder/HolderClient.swift`), which protects the daemon's

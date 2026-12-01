@@ -271,16 +271,16 @@ actor DaemonClient {
             throw DaemonClientError.connectionFailed("Could not create socket")
         }
         // Close-on-exec, set here rather than after `connect` because `connect`
-        // can block and this app forks throughout: every remote-attach and
-        // sign-in terminal is a `PTYProcess` `forkpty` whose child runs only
-        // `execve`, with no close sweep, and the git and PR-status tools the app
-        // shells out to are more. A child that inherits this socket holds the
-        // daemon's end of it open for as long as it lives, and the daemon's
-        // only app-death trigger is EOF on the app's sidecar connection —
-        // there is no periodic liveness sweep — so an inherited copy delays
-        // seizing a crashed app's sessions until the last one exits. The same
-        // defect was fixed on the daemon's end of this connection; this is the
-        // app's end of it.
+        // can block and this app forks throughout: the git and PR-status tools
+        // it shells out to, and a `PTYProcess` `forkpty` for every
+        // remote-attach and sign-in terminal, whose child holds the app's
+        // descriptors until it closes them just before its `execve`. A child
+        // that execs with this socket holds the daemon's end of it open for as
+        // long as it lives, and the daemon's only app-death trigger is EOF on
+        // the app's sidecar connection — there is no periodic liveness sweep —
+        // so an inherited copy delays seizing a crashed app's sessions until
+        // the last one exits. The same defect was fixed on the daemon's end of
+        // this connection; this is the app's end of it.
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
 
         // A daemon that dies (or is restarted) between this `connect` and the
