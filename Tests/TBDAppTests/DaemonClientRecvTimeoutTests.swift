@@ -18,14 +18,6 @@ import TestSupport
 @Suite("DaemonClient recv timeout / cancellation")
 struct DaemonClientRecvTimeoutTests {
 
-    /// Stand up a raw AF_UNIX listener that accepts one connection, reads the
-    /// subscribe request, then STAYS SILENT (never sends, never closes) —
-    /// simulating a wedged daemon. The accepted fd is retained in `acceptedBox`
-    /// so it isn't closed early.
-    private final class FdBox: @unchecked Sendable {
-        var fd: Int32 = -1
-    }
-
     /// A raw AF_UNIX listener bound to `path`, with a backlog of one. bind()
     /// creates the socket file, which makeConnectedSocket() requires to exist.
     /// The caller closes the returned fd and unlinks `path`.
@@ -58,22 +50,27 @@ struct DaemonClientRecvTimeoutTests {
         // 1. Raw listener bound to the short temp path.
         let listenFd = Self.makeListeningSocket(path: socketPath)
 
-        let acceptedBox = FdBox()
-        defer {
-            if acceptedBox.fd >= 0 { close(acceptedBox.fd) }
-            close(listenFd)
-            unlink(socketPath)
-        }
+        defer { unlink(socketPath) }
 
-        // 2. Background: accept one connection, drain the subscribe request,
-        //    then stay silent (do not send, do not close). Hold the fd.
+        // 2. Background: a wedged daemon. Accept one connection, read the
+        //    subscribe request, then stay silent: never send, and never close
+        //    before the client does.
+        //
+        //    **This block owns both descriptors and is the only code that
+        //    closes either.** The global queue can start it after this test
+        //    has returned — the client's connection waits in the backlog, so
+        //    nothing here needs the accept to have run. A test that closed the
+        //    listener on its way out would leave a late `accept` on a closed
+        //    number, which the kernel may already have handed to another
+        //    suite's listener in this process, whose next connection the block
+        //    would then take and hold unanswered.
         DispatchQueue.global().async {
-            let clientFd = accept(listenFd, nil, nil)
-            acceptedBox.fd = clientFd
-            if clientFd >= 0 {
-                var buf = [UInt8](repeating: 0, count: 4096)
-                _ = recv(clientFd, &buf, buf.count, 0) // read the subscribe bytes, then go silent
-            }
+            let connection = accept(listenFd, nil, nil)
+            close(listenFd)
+            guard connection >= 0 else { return }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while recv(connection, &buf, buf.count, 0) > 0 {}
+            close(connection)
         }
 
         // 3-4. Connect and enter the subscribe recv loop.
