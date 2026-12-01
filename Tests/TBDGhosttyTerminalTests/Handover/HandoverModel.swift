@@ -1,12 +1,10 @@
-// The engine-neutral screen model the handover suites compare, and the comparison itself. Ported
-// from the libghostty proof of concept's Model.swift, with its readers from GTerm.swift and
-// STerm.swift (spikes/libghostty-vt/check/Sources/vtcheck/ on branch spike/libghostty-vt-poc).
-// The comparison and its category names are the proof of concept's, so a miss here names the
-// same category its handover.json does, except `mouseTracking` and `mouseEncoding`, which across
-// the engines take the place of its per-bit mouse modes. Two libghostty terminals still compare
-// those bits too.
+// The screen model the handover suites compare, the comparison itself, and the libghostty reader
+// that fills the model. Ported from the libghostty proof of concept's Model.swift, with its reader
+// from GTerm.swift (spikes/libghostty-vt/check/Sources/vtcheck/ on branch spike/libghostty-vt-poc).
+// The comparison and its category names are the proof of concept's, so a miss here names the same
+// category its handover.json does. Beside its per-bit mouse modes, the model also compares
+// `mouseTracking` and `mouseEncoding`, the mouse modes in effect.
 import Foundation
-import SwiftTerm
 @testable import TBDGhosttyCore
 @testable import TBDGhosttyTerminal
 
@@ -84,8 +82,8 @@ struct HandoverSnap {
     /// The modes in `handoverComparedModes` other than the mouse modes, by name. A mode the
     /// terminal gave no answer for is missing.
     var modes: [String: Bool] = [:]
-    /// libghostty's bit for each mouse mode, set ones included that a later mode replaced. nil for
-    /// SwiftTerm, which keeps only the ones in effect.
+    /// libghostty's bit for each mouse mode, set ones included that a later mode replaced. nil when
+    /// they were not read.
     var mouseModeBits: [String: Bool]?
     /// The mouse tracking mode in effect: 9, 1000, 1002 or 1003, or 0 for none. nil when unread.
     var mouseTracking: Int?
@@ -106,9 +104,9 @@ struct HandoverSnap {
     }
 }
 
-/// The mouse modes, tracking then encoding. libghostty keeps a bit for each in its mode table and
-/// SwiftTerm keeps one tracking mode and one encoding, so across the two engines they are
-/// compared as `mouseTracking` and `mouseEncoding`, the ones in effect.
+/// The mouse modes, tracking then encoding. libghostty keeps a bit for each in its mode table, but
+/// tracks with one mode and reports in one encoding, the ones set last. So they are compared both
+/// as the bits and as `mouseTracking` and `mouseEncoding`, the ones in effect.
 let handoverMouseTrackingModes: Set<Int> = [9, 1000, 1002, 1003]
 let handoverMouseEncodingModes: Set<Int> = [1005, 1006, 1015, 1016]
 
@@ -127,8 +125,8 @@ let handoverComparedModes: [(name: String, value: Int, decPrivate: Bool)] = [
     ("reverseVideo", 5, true), ("IRM", 4, false), ("LNM", 20, false),
 ]
 
-/// The names `HandoverSnap.modes` holds an answer for on both engines: the compared modes other
-/// than the mouse modes.
+/// The names `HandoverSnap.modes` holds an answer for: the compared modes other than the mouse
+/// modes.
 let handoverAnsweredModeNames: [String] = handoverComparedModes.filter { !isMouseMode($0) }.map { $0.name }
 
 /// The names `HandoverSnap.mouseModeBits` holds, on a snap that has them.
@@ -139,10 +137,6 @@ let handoverMouseModeNames: [String] = handoverComparedModes.filter { isMouseMod
 let handoverScreenCategories: Set<String> = [
     "text", "wide", "fg", "bg", "attrs", "ulColor", "link", "cursorPos", "activeScreen",
 ]
-
-/// Left and right margins while DECLRMM is off. They do nothing, and SwiftTerm keeps its right
-/// margin at column 80 on a wider grid, so a crossing between the engines does not compare them.
-let handoverInertCategories: Set<String> = ["inertMargins"]
 
 /// A state listed as differing in one crossing: why, and the only categories it may differ in.
 /// A difference in any other category fails, as a difference in an unlisted state does.
@@ -219,29 +213,24 @@ private func compareCells(
     if lhs.link != rhs.link { tally.add(prefix + "link", "\(place()): \(lhs.dump) vs \(rhs.dump)") }
 }
 
-/// Compares two snaps, `expected` the reference. History rows are aligned at the newest row,
-/// because the two engines trim scrollback at different granularity.
+/// Compares two snaps, `expected` the reference. History rows are aligned at the newest row: a
+/// snapshot carries the newest rows, so those are the rows two terminals hold in common.
 ///
 /// What is compared: every cell of the screen and the scrollback, soft wraps, the cursor's cell,
 /// pending wrap and visibility, the active screen, the modes in `handoverComparedModes`, the
 /// mouse tracking mode and encoding in effect, the scrolling region and margins, the pen and the
 /// kitty keyboard flags. A mode in `handoverAnsweredModeNames` differs when either side gave no
 /// answer for it, both sides included, and so does a mouse mode in effect either side could not
-/// read: two engines that both stopped answering must not pass as two that agree. libghostty's
+/// read: two terminals that both stopped answering must not pass as two that agree. libghostty's
 /// bits for each mouse mode are compared, a missing one included, when both sides have them.
-/// What SwiftTerm cannot expose, and so is not compared:
+/// What the reader does not read, or nothing sets, and so is not compared:
 ///
-/// - **Character sets and tab stops** – SwiftTerm keeps its G0 to G3 designations, the shift
-///   state and the tab stops private.
-/// - **The pen's hyperlink** – SwiftTerm's pen has none. An open link shows on the cells printed
-///   after it, which are compared.
-/// - **Protection (DECSCA) and modifyOtherKeys** – SwiftTerm implements neither.
-/// - **The title** – SwiftTerm hands it to its delegate and keeps no copy.
-///
-/// And what libghostty cannot expose, or nothing sets:
-///
-/// - **Cursor shape and blink** – libghostty gives the shape only to a render state, and neither
-///   handover writer writes DECSCUSR.
+/// - **Character sets, tab stops, protection (DECSCA), modifyOtherKeys and the title** – the
+///   reader has no getter for them.
+/// - **The pen's hyperlink** – an open link shows on the cells printed after it, which are
+///   compared.
+/// - **Cursor shape and blink** – libghostty gives the shape only to a render state, and the
+///   snapshot writes no DECSCUSR.
 /// - **The saved cursor** – libghostty has no getter for it. The origin-mode test checks the
 ///   cursor that `?1049h` saved, by leaving the alternate screen.
 /// - **The working directory** – no corpus state sets one.
@@ -440,125 +429,5 @@ extension GhosttyTerminal {
         if let margins = takeTail(0x73) { (left, right) = margins }
         if let region = takeTail(0x72) { (top, bottom) = region }
         return (top, bottom, left, right)
-    }
-}
-
-// MARK: - SwiftTerm reader
-
-extension HandoverColor {
-    init(_ color: Attribute.Color?) {
-        switch color {
-        case .none, .some(.defaultColor), .some(.defaultInvertedColor): self = .standard
-        case .some(.ansi256(let code)): self = .palette(code)
-        case .some(.trueColor(let red, let green, let blue)): self = .rgb(red, green, blue)
-        }
-    }
-}
-
-extension HandoverCell {
-    init(_ data: CharData) {
-        self.init(attribute: data.attribute)
-        let scalars = data.getCharacter().unicodeScalars
-        code = scalars.first?.value ?? 0
-        if scalars.count > 1 { more = scalars.dropFirst().map(\.value) }
-        width = UInt8(max(0, data.width))
-        // SwiftTerm keeps an OSC 8 link's whole body, "params;uri".
-        if let payload = data.getPayload() as? String {
-            link = payload.firstIndex(of: ";").map { String(payload[payload.index(after: $0)...]) } ?? payload
-        }
-    }
-
-    /// A pen, or the style half of a cell.
-    init(attribute: Attribute) {
-        foreground = HandoverColor(attribute.fg)
-        background = HandoverColor(attribute.bg)
-        underlineColor = HandoverColor(attribute.underlineColor)
-        let style = attribute.style
-        let pairs: [(CharacterStyle, UInt8)] = [
-            (.bold, HandoverFlag.bold), (.dim, HandoverFlag.dim), (.italic, HandoverFlag.italic),
-            (.blink, HandoverFlag.blink), (.inverse, HandoverFlag.inverse), (.invisible, HandoverFlag.invisible),
-            (.crossedOut, HandoverFlag.strike),
-        ]
-        flags = pairs.reduce(0) { style.contains($1.0) ? $0 | $1.1 : $0 }
-        switch attribute.underlineStyle {
-        case .none: underline = style.contains(.underline) ? 1 : 0
-        case .single: underline = 1
-        case .double: underline = 2
-        case .curly: underline = 3
-        case .dotted: underline = 4
-        case .dashed: underline = 5
-        }
-    }
-}
-
-extension HandoverSwiftTerm {
-    /// Everything the comparison reads, in one locked reading. The modes are read with DECRQM,
-    /// which this fork answers for every compared mode. A mode it answers as unknown, or does not
-    /// answer, is left out of `modes`, and the comparison counts it. For the mouse modes it
-    /// answers with the one tracking mode and the one encoding in effect, so those fill
-    /// `mouseTracking` and `mouseEncoding`, nil when one of their modes went unanswered.
-    ///
-    /// Each query is fed to the emulator, and its ESC ends any string sequence the parser is
-    /// inside, such as the handback's opener for an overlong one. A reading taken while the
-    /// receiver must stay inside a sequence passes `probingModes: false`: no mode is asked for, so
-    /// it has no answer for any, and only the screen categories compare.
-    func handoverSnap(history: Bool = true, probingModes: Bool = true) -> HandoverSnap {
-        locked { terminal in
-            var snap = HandoverSnap()
-            snap.cols = terminal.cols
-            snap.rows = terminal.rows
-            for row in 0..<terminal.rows {
-                guard let line = terminal.getLine(row: row) else {
-                    snap.grid.append([HandoverCell](repeating: HandoverCell(), count: terminal.cols))
-                    snap.wrap.append(false)
-                    continue
-                }
-                snap.grid.append((0..<terminal.cols).map { HandoverCell(line[$0]) })
-                snap.wrap.append(line.isWrapped)
-            }
-            if history {
-                // Scroll-invariant rows count the trimmed ones, so the oldest kept row is the
-                // first one not trimmed and the screen starts `yDisp` rows after it.
-                let oldest = terminal.buffer.totalLinesTrimmed
-                var row = oldest
-                while row < oldest + terminal.buffer.yDisp, let line = terminal.getScrollInvariantLine(row: row) {
-                    snap.history.append((0..<min(terminal.cols, line.count)).map { HandoverCell(line[$0]) })
-                    snap.historyWrap.append(line.isWrapped)
-                    row += 1
-                }
-            }
-            // SwiftTerm marks a pending wrap by putting the cursor one past the last column.
-            snap.cursorX = min(terminal.buffer.x, terminal.cols - 1)
-            snap.cursorY = terminal.buffer.y
-            snap.pending = terminal.buffer.x >= terminal.cols
-            snap.alt = terminal.isCurrentBufferAlternate
-            // The mouse mode in effect after one more answer: nil once any of them went unanswered.
-            func inEffect(_ current: Int?, _ value: Int, _ isSet: Bool?) -> Int? {
-                guard let current, let isSet else { return nil }
-                return isSet ? value : current
-            }
-            var tracking: Int? = 0, encoding: Int? = 0
-            for mode in handoverComparedModes where probingModes {
-                let answer = collector.requestMode(mode.value, decPrivate: mode.decPrivate)
-                let isSet: Bool? = answer == 1 ? true : answer == 2 ? false : nil
-                if mode.decPrivate, handoverMouseTrackingModes.contains(mode.value) {
-                    tracking = inEffect(tracking, mode.value, isSet)
-                } else if mode.decPrivate, handoverMouseEncodingModes.contains(mode.value) {
-                    encoding = inEffect(encoding, mode.value, isSet)
-                } else if let isSet {
-                    snap.modes[mode.name] = isSet
-                }
-            }
-            snap.mouseTracking = probingModes ? tracking : nil
-            snap.mouseEncoding = probingModes ? encoding : nil
-            snap.cursorVisible = snap.modes["DECTCEM"] ?? true
-            snap.top = terminal.buffer.scrollTop
-            snap.bottom = terminal.buffer.scrollBottom
-            snap.left = terminal.buffer.marginLeft
-            snap.right = terminal.buffer.marginRight
-            snap.pen = HandoverCell(attribute: terminal.currentAttribute)
-            snap.kitty = terminal.keyboardEnhancementFlags.rawValue
-            return snap
-        }
     }
 }
