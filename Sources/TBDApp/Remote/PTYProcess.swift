@@ -652,7 +652,8 @@ struct ExecFailureMessage: @unchecked Sendable {
     /// The line for `code`, as text.
     func line(errno code: Int32) -> String {
         let length = fill(errno: code)
-        return String(decoding: UnsafeBufferPointer(start: buffer, count: length), as: UTF8.self)
+        let bytes = UnsafeBufferPointer(start: buffer, count: length)
+        return String(bytes: bytes, encoding: .utf8) ?? ""
     }
 
     /// Writes the line to descriptor 1, the pty. A short or failed write is
