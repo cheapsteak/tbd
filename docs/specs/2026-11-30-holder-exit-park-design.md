@@ -219,10 +219,20 @@ App:
 
 The change ships on, with no flag. The repository rule asks for a default-off
 flag for behavior that changes saved state without a user gesture. This change
-is exempt by an explicit decision: the startup reconcile and `tbd cleanup`
-already park these same rows on the same evidence, so the change moves an
-existing outcome earlier and adds no new kind of outcome. The pull request
-states this.
+is exempt by an explicit decision, for two reasons:
+
+- **The park is not new.** Reconcile already parks these same rows on the same
+  evidence, at daemon start, on `tbd cleanup` and through the reaper's
+  hand-back. This change parks them earlier.
+- **The one new outcome makes TBD do less on its own.** Such a row used to end
+  as `.recovery`, which focusing the worktree or the tab wakes, and which the
+  startup restore pass (`SessionRestoreCondition`) wakes. It now ends as
+  `.exited`, which only a person's gesture wakes. That includes a session
+  killed while the daemon was down whose holder survived to be adopted: it is
+  parked as `.exited` and not restored. The change starts, stops and types
+  into nothing.
+
+The pull request states both, and names the restore change.
 
 No migration and no new column. The change creates no new kind of durable
 resource; it writes a state on an existing row, so no reconciler is added.
