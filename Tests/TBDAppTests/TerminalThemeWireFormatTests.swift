@@ -19,7 +19,7 @@ struct TerminalThemeWireFormatTests {
             cursor: "#c0caf5", selection: "#33467c")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let text = String(decoding: try encoder.encode(theme), as: UTF8.self)
+        let text = try #require(String(bytes: encoder.encode(theme), encoding: .utf8))
         let expected = """
 {
   "ansi" : [
