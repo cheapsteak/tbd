@@ -14,9 +14,10 @@ import TestSupport
 /// frozen on a dead session, and one that comes after a stop asks an owner
 /// already letting go to hand back a second time.
 ///
-/// Driven over a `pipe` standing in for the vended pty: the reader owns the
-/// read end and closes it, and the test plays the session on the write end,
-/// whose close is the session's end.
+/// Driven mostly over a `pipe` standing in for the vended pty: the reader owns
+/// the read end and closes it, and the test plays the session on the write
+/// end, whose close is the session's end. One test drives a real pty pair
+/// instead, because a pty master announces the end in its own way.
 @Suite("A holder reader reports output that ended by itself", .fastPassBounded)
 struct HolderStreamReaderEndTests {
 
@@ -49,6 +50,57 @@ struct HolderStreamReaderEndTests {
             started from it could miss the session's last screen: \
             \(reports.fedAtFirst.debugDescription)
             """)
+    }
+
+    /// The end of a real pty's output, not a pipe's. The reader is handed the
+    /// master, as a panel is handed a dup of one, and the session end closing
+    /// is the job's last slave going away. The kernel says so on the master
+    /// in its own way: measured on macOS, `poll` reports `POLLIN | POLLHUP`
+    /// and `read` returns 0, and a kernel that answers `EIO` instead sends the
+    /// reader down its other branch for the same end. Either way the reader
+    /// reports once, and this asserts the report rather than the spelling.
+    @Test("a reader on a pty whose session end closes reports it once")
+    func aPTYWhoseSessionEndClosesReportsIt() async throws {
+        let pty = try RawPTYPair()
+        // The reader owns the master from `start()` and closes it itself, so
+        // only the session end is ever closed here: closing the master as
+        // well would close a number the kernel may already have reissued.
+        defer { pty.closeSessionEnd() }
+        let fed = Fed()
+        let reports = Reports()
+        let reader = HolderStreamReader(
+            label: "end-pty", fd: pty.ptyFD,
+            onEndedByItself: { reports.record($0, fedSoFar: fed.text) },
+            onChunk: { fed.append($0) })
+        reader.start()
+
+        // Seen reading first, so the end below is what the reader leaves on,
+        // not a descriptor it could never read.
+        let bytes = [UInt8]("READING".utf8)
+        let written = bytes.withUnsafeBytes { Darwin.write(pty.sessionEnd, $0.baseAddress, $0.count) }
+        try #require(written == bytes.count, "the session end took \(written) of \(bytes.count) bytes")
+        try await waitFor(
+            "the reader to feed what the session wrote through the pty",
+            observed: { "fed \(fed.text.debugDescription)" }
+        ) {
+            fed.text == "READING"
+        }
+
+        pty.closeSessionEnd()
+
+        let ended = try await waitFor(
+            "the reader to report that the pty's output ended",
+            observed: { "\(reports.count) reports; fed \(fed.text.debugDescription)" }
+        ) {
+            reports.count > 0
+        }
+        // Released either way, so a reader that kept polling cannot hold the
+        // test past its failure.
+        if !ended { reader.stop() }
+        await reader.awaitClosed()
+
+        #expect(reports.count == 1, "the reader reported the end of the pty's output \(reports.count) times")
+        #expect(reports.first === reader, "the report named a reader other than the one whose output ended")
     }
 
     /// A stop is its owner letting go on purpose, through a path that hands

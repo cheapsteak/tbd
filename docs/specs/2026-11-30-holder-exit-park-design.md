@@ -120,6 +120,20 @@ the snapshot. It does nothing when any of these is true:
 The last three conditions are checked again inside the write as a
 compare-and-set, so the check and the write cannot be split by another writer.
 
+The step also does nothing when the row's job is still running. The status
+that ends a reader can be `exitedStatusUnknown`, which an absent rendezvous
+gives: the holder is dead, but nothing proves its job is. A job that outlived
+its holder and closed its terminal, which is how the output reached its end,
+is still named by the row's `child_pid` and `holder_child_started_at`, and
+those are what the reaper sweeps it by. The park would clear them. So when the
+row's `child_pid` names a running process whose start time does not prove it a
+stranger (`HolderChildDisposition`, the check every holder park asks), the
+step leaves the row alone, as reconcile keeps it (`job-still-running`), and
+the row stays with reconcile and the reaper. A pid that names nothing, a
+corpse, or a process born outside the row's start window lets the park go on.
+A start time the kernel will not give keeps the row. This check runs last,
+just before the write, and is not repeated inside it.
+
 The write sets what the reconcile park sets, in one transaction:
 
 - `hibernatedAt` to now, and a new session incarnation;
@@ -201,6 +215,10 @@ Daemon:
   let-go reason, an already parked row, a deleted row, a tmux row, a row with
   no session, and a `child_pid` that does not match.
 - A row whose holder is respawned between the exit and the write is not parked.
+- A row whose job still runs under its pid, born at the row's start time, or
+  whose live pid's start time cannot be read, is not parked and records
+  nothing. A row whose job is gone, or whose pid names a process born outside
+  the start window, is parked.
 - After the park, a phone `message.send` to the row takes the wake path, not the
   courier.
 - The courier's error names an ended session when the registry remembers the

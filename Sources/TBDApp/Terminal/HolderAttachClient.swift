@@ -535,7 +535,8 @@ final class HolderStreamReader: @unchecked Sendable {
     /// closed. So the panel hands back, on this call, a session the daemon
     /// will park, and the daemon's resumed reader drains the rest and reaches
     /// the end itself. Which sessions those are is the panel's decision
-    /// (`holderOutputEnded`), not this reader's: it reports every end.
+    /// (`holderOutputEnded`), not this reader's: it reports every end of the
+    /// output, and never a fault.
     ///
     /// Passed the reader, like `beforeClose`, so its owner can tell this
     /// reader from one that replaced it without the closure having to capture
@@ -689,10 +690,12 @@ final class HolderStreamReader: @unchecked Sendable {
                 break
             }
             if ready == 0 { continue }
-            // POLLNVAL means the descriptor is gone; POLLHUP on a pty master
-            // means the last slave closed. Both are terminal — but drain what
-            // POLLIN says is still buffered first, so the program's final
-            // output is not thrown away.
+            // POLLNVAL means the descriptor is gone: a fault, not the end of
+            // the output. The loop leaves at once, drains nothing and reports
+            // nothing. POLLHUP on a pty master means the last slave closed,
+            // which is the end of the output — but drain what POLLIN says is
+            // still buffered first, so the program's final output is not
+            // thrown away.
             let revents = Int32(descriptor.revents)
             if revents & POLLNVAL != 0 {
                 logger.error("""

@@ -73,10 +73,12 @@ actor HolderInjectionCourier {
         /// The daemon holds no reader for this session because its job has
         /// ended: the registry remembers the exit. Not a fault, and not a
         /// descriptor problem a reader of the error could do anything about —
-        /// the session is over. A Claude or Codex row parks itself within a
-        /// second of the exit (`HolderExitParker`), after which a send takes
-        /// the wake path and never reaches here; a shell tab's row stays
-        /// until the reaper hands it back to reconcile, which deletes it.
+        /// the session is over. A Claude or Codex row with a session to
+        /// resume parks itself within a second of the exit
+        /// (`HolderExitParker`), after which a send takes the wake path and
+        /// never reaches here. Any other row, such as a shell tab or an agent
+        /// tab with no session ID, stays until the reaper hands it back to
+        /// reconcile, which deletes it.
         case sessionEnded(terminalID: UUID)
 
         var errorDescription: String? {
@@ -357,8 +359,8 @@ actor HolderInjectionCourier {
            case .sessionEnded = courierError {
             return """
                 terminal \(terminalID.uuidString) cannot take input: its session has ended, so \
-                nothing was typed. A Claude or Codex tab parks itself within a second and can \
-                then be woken; close any other tab and open a new one.
+                nothing was typed. A Claude or Codex tab with a session to resume parks itself \
+                within a second and can then be woken; close any other tab and open a new one.
                 """
         }
         switch reason {
