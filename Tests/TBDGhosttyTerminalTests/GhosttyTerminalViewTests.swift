@@ -1186,10 +1186,14 @@ struct GhosttyCommandClickTextTests {
         #expect(wrappedText == expectedWrapped, "row 1 reads \(wrappedText.debugDescription)")
         let wrappedWraps = wrapped.isWrapContinuation
         #expect(wrappedWraps, "row 1 does not continue row 0")
-        // The second half of a wide character holds no text.
+        let wrappedTails = wrapped.spacerTailColumns
+        #expect(wrappedTails.isEmpty, "row 1's empty cells read as halves of wide characters: \(Array(wrappedTails))")
+        // The second half of a wide character holds no text, and its column is marked.
         let wideText = text.rows[2].text
         let wideStart = wideText.hasPrefix("\u{65E5}\0x")
         #expect(wideStart, "row 2 reads \(wideText.debugDescription)")
+        let wideTails = text.rows[2].spacerTailColumns
+        #expect(wideTails == IndexSet(integer: 1), "row 2 marks columns \(Array(wideTails)) as halves of wide characters")
 
         // Control: a press without ⌘ is never offered.
         view.mouseDown(with: try mouseEvent(.leftMouseDown, at: pressed, in: window))

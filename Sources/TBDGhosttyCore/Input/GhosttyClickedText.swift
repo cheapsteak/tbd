@@ -1,8 +1,10 @@
 // The text under a ⌘-click, read at the press for a host that opens what plain text names.
 //
 // The view finds no paths or URLs in it itself. Which text names a file, and what a URL may open,
-// are the host's rules, and TBD's host already has them, written against SwiftTerm's rows; so the
-// rows are handed over in the shape SwiftTerm gives them.
+// are the host's rules, so the rows are handed over as the host reads them: one character per
+// column.
+
+import Foundation
 
 /// The screen under a left ⌘-press that landed on no OSC 8 link: the rows on view, the rows past
 /// them that a line on view runs on into, and the cell pressed, read under the terminal's lock at
@@ -10,17 +12,20 @@
 public struct GhosttyClickedText: Sendable, Equatable {
     /// One row of the screen.
     public struct Row: Sendable, Equatable {
-        /// The row's text, one `Character` per column, as SwiftTerm's
-        /// `BufferLine.translateToString()` reads a row: a cell's text, or `"\0"` for a cell with
+        /// The row's text, one `Character` per column: a cell's text, or `"\0"` for a cell with
         /// none, which is a cell never written, an erased one, or the second half of a wide
         /// character. A printed space is a space.
         public var text: String
         /// True when the row continues the one above it: a soft wrap.
         public var isWrapContinuation: Bool
+        /// The columns that hold the second half of a wide character, which `text` reads as
+        /// `"\0"` like an empty cell.
+        public var spacerTailColumns: IndexSet
 
-        public init(text: String, isWrapContinuation: Bool) {
+        public init(text: String, isWrapContinuation: Bool, spacerTailColumns: IndexSet = []) {
             self.text = text
             self.isWrapContinuation = isWrapContinuation
+            self.spacerTailColumns = spacerTailColumns
         }
     }
 
@@ -53,11 +58,11 @@ extension GhosttyClickedText {
 
     /// The viewport of `state`, with the cell at `column`, `row` of it pressed. Inside the lock.
     ///
-    /// SwiftTerm finds a link on every row of its line, on view or not: the rows a soft wrap joins,
-    /// or, on a row no soft wrap joins, the rows its heuristic for an editor's hard wrap joins. Cut
-    /// at the viewport's edge, a link running off it would open the wrong page, so past each edge
-    /// rows are read on for as long as SwiftTerm could join them (`Row.mayJoin`). A row read that
-    /// SwiftTerm does not join changes nothing it finds.
+    /// The host's link detection finds a link on every row of its line, on view or not: the rows a
+    /// soft wrap joins, or, on a row no soft wrap joins, the rows its heuristic for an editor's hard
+    /// wrap joins. Cut at the viewport's edge, a link running off it would open the wrong page, so
+    /// past each edge rows are read on for as long as the host could join them (`Row.mayJoin`). A
+    /// row read that the host does not join changes nothing it finds.
     init(viewportOf state: GhosttyTerminalState, column: Int, row: Int) {
         let columns = state.cols
         var rows = (0..<state.rows).map { Row(state.gridRow(.viewport, $0)) }
@@ -81,7 +86,7 @@ extension GhosttyClickedText {
 }
 
 extension GhosttyClickedText.Row {
-    /// `gridRow` as SwiftTerm reads a row, or an empty row when it could not be read.
+    /// `gridRow`, one character per column, or an empty row when it could not be read.
     package init(_ gridRow: GhosttyGridRow?) {
         guard let gridRow else {
             self.init(text: "", isWrapContinuation: false)
@@ -89,15 +94,19 @@ extension GhosttyClickedText.Row {
         }
         var text = ""
         text.reserveCapacity(gridRow.cells.count)
-        // The first character only: a cell holds one, and a matcher counts one per column.
-        for cell in gridRow.cells { text.append(cell.text.first ?? "\0") }
-        self.init(text: text, isWrapContinuation: gridRow.isWrapContinuation)
+        var spacerTails = IndexSet()
+        for (column, cell) in gridRow.cells.enumerated() {
+            // The first character only: a cell holds one, and a matcher counts one per column.
+            text.append(cell.text.first ?? "\0")
+            if cell.width == .spacerTail { spacerTails.insert(column) }
+        }
+        self.init(text: text, isWrapContinuation: gridRow.isWrapContinuation, spacerTailColumns: spacerTails)
     }
 
-    /// Whether SwiftTerm could read `upper` and the `lower` row under it as one line: `lower`
-    /// continues a soft wrap, or `upper` has text at or past its middle column. SwiftTerm's
-    /// hard-wrap heuristic joins two rows only when the upper one has text in its last fifth (its
-    /// last two columns, on a grid narrower than ten), so this holds for every pair it joins.
+    /// Whether the host's link detection could read `upper` and the `lower` row under it as one
+    /// line: `lower` continues a soft wrap, or `upper` has text at or past its middle column. The
+    /// host's hard-wrap heuristic joins two rows only when the upper one has text in its last fifth
+    /// (its last two columns, on a grid narrower than ten), so this holds for every pair it joins.
     static func mayJoin(_ upper: Self, _ lower: Self, columns: Int) -> Bool {
         if lower.isWrapContinuation { return true }
         let characters = Array(upper.text)
