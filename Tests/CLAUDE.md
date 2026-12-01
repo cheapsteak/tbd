@@ -650,11 +650,6 @@ synchronous: synchronous tests call it, and so do
 `TranscriptRealizeAboveViewportTests` and `PromptRailJumpTests`, whose subject
 is when a held anchor's deferred re-pin runs.
 
-A yield also lets another test turn the run loop, and that turn can lay out
-this test's offscreen window, so geometry set by hand and never settled can
-move at a yield. `TranscriptEstimatorAccuracyTests` takes its table out of the
-window before it measures for that reason.
-
 **So a new fixture keeps both threads free.** Do no long synchronous CPU work
 on the cooperative pool. Do no work on the main actor that does not need the
 main actor, and yield inside any long loop that does. Build an expensive fixture

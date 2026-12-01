@@ -47,18 +47,17 @@ import TestSupport
 /// share one `measureEveryKind()` per process (`sharedMeasurements()`).
 ///
 /// A yield turns no run loop of its own, though a test that runs in the
-/// meantime may turn one, and that turn can lay out this file's window. The
-/// only geometry the coordinator reads is the table's column width, and the
-/// table is out of the window before anything is measured (`pin(_:to:)`), so
-/// no layout pass reaches it. `measureEveryKind()` still asserts the width
-/// after realizing.
+/// meantime may turn one. A layout pass from there can move nothing this file
+/// reads but the table's column width: every height is cached under the width
+/// it was measured at, and `measureEveryKind()` asserts the width after
+/// realizing.
 ///
 /// ## Why the width is pinned by hand
 /// The scroll view's settled column width depends on the host's scroller style
 /// and on whether the document has outgrown the viewport yet. This file needs two
-/// EXACT widths, so it takes the table out of the scroll view and sets the table's
-/// own frame and column to each, asserting the coordinator's effective width
-/// before any number is recorded. The `scrollerStyle = .legacy` pin from the
+/// EXACT widths, so it lays the scroll view out once at the target and then pins
+/// the table's own frame and column to it, asserting the coordinator's effective
+/// width before any number is recorded. The `scrollerStyle = .legacy` pin from the
 /// sibling harness is kept.
 @Suite("Transcript row-height estimator accuracy")
 @MainActor
@@ -809,14 +808,14 @@ struct TranscriptEstimatorAccuracyTests {
                         + "measured exactly (\(nodes.count) nodes)"))
 
             let scene = makeScene(appState: appState, nodes: nodes)
-            // The whole scene, not only the coordinator: once `pin` detaches the
+            // The whole scene, not only the coordinator: when `pin` detaches the
             // table, the scene is its only owner, and the coordinator holds it
             // weakly.
             defer { withExtendedLifetime(scene) {} }
-            let pinnedWidth = pin(scene, to: width)
-            #expect(pinnedWidth == width,
+            let pinned = pin(scene, to: width)
+            #expect(pinned.pinnedWidth == width,
                     Comment(rawValue: "column width must be pinned to \(width) before recording "
-                        + "(settled=\(pinnedWidth))"))
+                        + "(settled=\(pinned.pinnedWidth))"))
 
             // Exact heights: the same `measuredHeight` a realized row gets.
             scene.coordinator.precomputeBottomWindow()
@@ -1472,30 +1471,29 @@ struct TranscriptEstimatorAccuracyTests {
     }
 
     /// Drives the table's column width — the ONLY geometry input the coordinator
-    /// reads (`columnWidth` is `tableView.bounds.width`) — to exactly `target`,
-    /// and keeps it there, returning the width it set.
+    /// reads (`columnWidth` is `tableView.bounds.width`) — to exactly `target`.
     ///
     /// A live pane reaches 663 because a legacy scroller claims 17pt out of a
     /// 680pt scroll view once the document outgrows the viewport, and 680 because
     /// an overlay scroller claims nothing. Rather than reproduce that race, the
-    /// table is detached from the clip view and its own frame and column are set
-    /// to `target`. It is detached every time: a table left in the scroll view
-    /// takes its width from the window's next layout pass, and the measuring
-    /// loops yield, so a run-loop turn from another test could lay the window out
-    /// mid-measurement and let the autohiding scroller claim its 17pt. Out of the
-    /// window, the table keeps the frame set here. Nothing measured here reads
-    /// the scroll view: every fixture row's exact height is cached before any row
-    /// realizes, so realizing one corrects nothing. The caller asserts the
-    /// returned width before any number is recorded.
-    ///
-    /// The frame is set before the column, so the column ends at `target`
-    /// whether or not the table resizes its column when its own frame changes,
-    /// and the two agree on the width.
-    private static func pin(_ scene: Scene, to target: CGFloat) -> CGFloat {
+    /// scroll view is laid out at `target` and the result checked; if the host's
+    /// scroller took a bite anyway, the table is detached from the clip view so
+    /// its own frame is authoritative. Either way the returned width is asserted
+    /// by the caller before any number is recorded.
+    private static func pin(
+        _ scene: Scene,
+        to target: CGFloat
+    ) -> (naturalTableWidth: CGFloat, pinnedWidth: CGFloat, detached: Bool) {
+        scene.scrollView.frame = NSRect(x: 0, y: 0, width: target, height: viewportHeight)
+        scene.scrollView.layoutSubtreeIfNeeded()
+        scene.tableView.layoutSubtreeIfNeeded()
+        let natural = scene.tableView.bounds.width
+        guard natural != target else { return (natural, natural, false) }
+
         scene.scrollView.documentView = nil
-        scene.tableView.setFrameSize(NSSize(width: target, height: max(scene.tableView.frame.height, 1)))
         scene.column.width = target
-        return scene.tableView.bounds.width
+        scene.tableView.setFrameSize(NSSize(width: target, height: max(scene.tableView.frame.height, 1)))
+        return (natural, scene.tableView.bounds.width, true)
     }
 
     /// Realizes every row once, as a user who scrolled the whole transcript
