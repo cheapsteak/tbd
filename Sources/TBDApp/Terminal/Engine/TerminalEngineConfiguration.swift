@@ -33,6 +33,8 @@ struct TerminalEngineConfiguration: Equatable, Sendable {
     /// Whether the terminal runs Codex, whose image paste is a Ctrl-V.
     var isCodexTerminal: Bool
     /// Whether mouse events go to a program that has asked for them.
+    /// `GhosttyEngine` stores this but does not act on it: it always reports
+    /// by the program's own mouse modes.
     var allowMouseReporting: Bool
     /// Whether an Option-drag selects locally even while a program holds the
     /// mouse.

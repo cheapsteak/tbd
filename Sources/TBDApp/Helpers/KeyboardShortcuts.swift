@@ -283,10 +283,10 @@ private struct TerminalCommandsContent: View {
 
         Divider()
 
-        // ⌘/ is unbound in this app, unclaimed by the terminal view, inert in
-        // SwiftTerm, and not a system default. A terminal with no composer
-        // mounted answers the call with a no-op, which is the honest result for
-        // a pane that is closed or a session the composer's scope excludes.
+        // ⌘/ is unbound in this app, unclaimed by the terminal view, and not
+        // a system default. A terminal with no composer mounted answers the
+        // call with a no-op, which is the honest result for a pane that is
+        // closed or a session the composer's scope excludes.
         Button("Focus Message Composer") {
             Task { @MainActor in
                 guard let terminalID = appState.composerCommandTerminalID else { return }

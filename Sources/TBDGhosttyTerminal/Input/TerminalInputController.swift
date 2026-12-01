@@ -257,15 +257,14 @@ final class TerminalInputController {
         return true
     }
 
-    // MARK: - macOS shortcuts SwiftTerm translates
+    // MARK: - macOS shortcuts
     //
-    // The app's SwiftTerm terminals answer some macOS shortcuts with bytes no key encoder would
-    // produce: `TBDTerminalView`'s natural text editing, and SwiftTerm's own `keyDown` and
-    // `doCommand(by:)`. This engine sends the same for the same keys, so a terminal behaves the
-    // same whichever engine draws it. The text-editing shortcuts are iTerm2's Natural Text Editing
-    // preset, which moves and deletes by line and word at a shell prompt.
+    // The terminal answers some macOS shortcuts with bytes no key encoder would produce: the
+    // natural text-editing shortcuts, PageUp and PageDown, and the ⌘ keys no menu takes. The
+    // text-editing shortcuts are iTerm2's Natural Text Editing preset, which moves and deletes by
+    // line and word at a shell prompt.
 
-    /// What one of the macOS text-editing shortcuts that `TBDTerminalView` turns into shell line
+    /// What one of the macOS text-editing shortcuts that the terminal turns into shell line
     /// editing sends, or nil for any other key:
     ///
     /// * ⌘← is Ctrl-A and ⌘→ is Ctrl-E, beginning and end of line, on the primary screen, where a
