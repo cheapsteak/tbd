@@ -27,7 +27,7 @@ final class AppearanceSettings: ObservableObject {
         static let fontName = "Monaco"
         static let fontSize: CGFloat = 12.0
         static let schemeID = ColorSchemes.defaultScheme.id
-        static let cursorStyle: TerminalCursorStyle =.blinkBlock
+        static let cursorStyle: TerminalCursorStyle = .blinkBlock
         static let thinStrokes = true   // matches iTerm's typical Retina Dark Only behavior
     }
 
