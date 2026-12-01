@@ -784,10 +784,10 @@ struct HolderDetachHandbackTests {
         defer { fixture.tearDown() }
         await fixture.attach()
 
-        // Opened through the production classifier — the marker goes in as its
-        // own chunk, as the engine hands one to its delegate — rather than by
-        // calling `beginUserPaste()`, which would bypass the detection entirely.
-        fixture.coordinator.engine(fixture.engine, send: EscapeSequences.bracketedPasteStart[...])
+        // Opened through the production classifier — the start marker goes in
+        // as a chunk of its own — rather than by calling `beginUserPaste()`,
+        // which would bypass the detection entirely.
+        fixture.coordinator.engine(fixture.engine, send: BracketedPaste.start[...])
         #expect(fixture.coordinator.outgoingQueueForTesting.isPasteOpenForTesting,
                 "the fixture never opened a paste, so the release below would prove nothing")
 
@@ -833,7 +833,7 @@ struct HolderDetachHandbackTests {
         let fixture = try Fixture(readyFails: true)
         defer { fixture.tearDown() }
 
-        fixture.coordinator.engine(fixture.engine, send: EscapeSequences.bracketedPasteStart[...])
+        fixture.coordinator.engine(fixture.engine, send: BracketedPaste.start[...])
         #expect(fixture.coordinator.outgoingQueueForTesting.isPasteOpenForTesting,
                 "the fixture never opened a paste, so the release below would prove nothing")
 

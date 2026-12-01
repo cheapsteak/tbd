@@ -1,5 +1,4 @@
 import Foundation
-import SwiftTerm
 import Testing
 
 @testable import TBDApp
@@ -261,9 +260,9 @@ struct OutgoingOutboxTests {
     @Test("a paste's end marker is delivered after its payload, and a later keystroke after that")
     func pasteMarkersAndKeystrokeKeepTheirOrder() {
         let (queue, transport, _) = makeQueue(capacity: 1_022)
-        let start = Data(EscapeSequences.bracketedPasteStart)
+        let start = Data(BracketedPaste.start)
         let body = Data(repeating: 0x61, count: 4_096)
-        let end = Data(EscapeSequences.bracketedPasteEnd)
+        let end = Data(BracketedPaste.end)
 
         queue.beginUserPaste()
         queue.enqueueUserBytes(start)
@@ -294,7 +293,7 @@ struct OutgoingOutboxTests {
     func releasedInjectionLandsAfterTheStillQueuedEndMarker() async throws {
         let (queue, transport, _) = makeQueue(capacity: 1_022)
         let body = Data(repeating: 0x61, count: 4_096)
-        let end = Data(EscapeSequences.bracketedPasteEnd)
+        let end = Data(BracketedPaste.end)
 
         queue.beginUserPaste()
         queue.enqueueUserBytes(body)
