@@ -21,6 +21,13 @@ import TestSupport
 /// the child when nothing reported its exit and the test did not reap it
 /// itself. Children that a test's child leaves behind (`adoptStray`) are
 /// killed there too.
+///
+/// **No test blocks a concurrency worker.** These tests run on Swift
+/// concurrency's cooperative pool, which has a thread per core, three on a CI
+/// runner, and every suite in the process shares it. So whatever waits —
+/// `terminate()` joining the reader, a `deinit` doing the same, `waitpid`, a
+/// sync on the exit queue — runs on a thread of its own (`runOnThread`, and
+/// `dispose()` hands its teardown to one), and the tests wait by polling.
 @Suite("PTYProcess", .fastPassBounded)
 struct PTYProcessTests {
 
@@ -29,20 +36,87 @@ struct PTYProcessTests {
     /// healthy one takes milliseconds.
     private static let terminateHangGuard: Duration = .seconds(30)
 
+    /// 200 KB, far more than a pty's input queue holds, so a write of it
+    /// meets partial writes and `EAGAIN`.
+    private static let largePayload = (0..<204_800).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ ($0 >> 8)) }
+
+    /// Prints `R` once its pty is in raw mode, then the MD5 of the next
+    /// `largePayload.count` bytes of its input. Raw mode passes every byte
+    /// value through unchanged, and `md5` proves they all arrived, in order.
+    private static let hashLargePayload =
+        "/bin/stty raw -echo; printf R; /usr/bin/head -c \(largePayload.count) | /sbin/md5 -q"
+
+    /// What `hashLargePayload` prints when its input is `largePayload`.
+    private static let largePayloadAnswer =
+        "R" + Insecure.MD5.hash(data: Data(largePayload)).map { String(format: "%02x", $0) }.joined() + "\n"
+
     // MARK: - Spawn
 
-    /// 50,000 lines are 250,000 bytes after `onlcr`, so the output spans many
-    /// reads, including full 64 KB buffers.
+    /// 50,000 numbered lines are 288,894 bytes, so the output spans many
+    /// reads, including full 64 KB buffers, and a chunk lost, repeated or
+    /// reordered shows as a wrong number.
+    ///
+    /// Output processing is off (`stty -opost`), so the bytes arrive as the
+    /// child wrote them. With `onlcr` on, the macOS tty now and then turns a
+    /// newline into `\r\r\n` when its output queue fills partway through the
+    /// conversion: 1 to 5 extra bytes in 250,000 on a local run, 16 on a CI
+    /// run, and the same from a C program reading the pty directly. That is
+    /// the tty's doing, not the reader's, so this test leaves it out.
     @Test("delivers the child's output in order and in full, then its exit")
     func deliversOutputAndExit() async throws {
-        let child = try PTYChild.start("/bin/sh", ["-c", "/usr/bin/yes pty | /usr/bin/head -n 50000"])
+        let child = try PTYChild.start("/bin/sh", ["-c", "/bin/stty -opost; /usr/bin/seq 1 50000"])
         defer { child.dispose() }
         try await child.waitUntilFinished()
 
-        // Compared outside the macro, which would print both 250 KB strings.
-        let complete = child.recorder.text == String(repeating: "pty\r\n", count: 50_000)
+        // Compared outside the macro, which would print both arrays whole.
+        let expected = Array((1...50_000).map { "\($0)\n" }.joined().utf8)
+        let output = child.recorder.output
+        let complete = output == expected
         #expect(child.recorder.exits == [0], "\(child.summary)")
-        #expect(complete, "the output is not 50,000 lines of pty, in order. \(child.summary)")
+        #expect(complete, "\(PTYProbe.firstDifference(output, expected)). \(child.summary)")
+    }
+
+    /// libdispatch's and Swift concurrency's threads block nearly every
+    /// signal, and a signal mask survives `fork` and `execve`. This starts the
+    /// child from a thread that blocks SIGTERM and SIGHUP, so a child that kept
+    /// that mask would outlive both, and the reap below would time out.
+    @Test("a child started from a thread that blocks SIGTERM and SIGHUP still ends on terminate()")
+    func startsWithAnEmptySignalMask() async throws {
+        let child = try await PTYChild.startOnThread(blocking: [SIGTERM, SIGHUP], "/bin/sleep", ["120"])
+        defer { child.dispose() }
+
+        _ = try await child.terminateOffThread()
+        let status = try await child.reapItself(within: Self.terminateHangGuard)
+
+        let endedBy = WaitStatus.termSignal(status)
+        #expect(endedBy == SIGTERM || endedBy == SIGHUP, "the child \(WaitStatus.describe(status))")
+    }
+
+    /// A pipe held open without `FD_CLOEXEC`, as the app holds another
+    /// subprocess's pipe while it spawns that subprocess. A child that
+    /// inherited the write end would keep that pipe's reader from seeing end
+    /// of file for as long as the child lived.
+    @Test("the child inherits no descriptor but its terminal")
+    func inheritsOnlyItsTerminal() async throws {
+        var pipeEnds: [Int32] = [-1, -1]
+        let piped = pipe(&pipeEnds) == 0
+        try #require(piped, "pipe failed: errno \(errno)")
+        let ends = pipeEnds
+        defer {
+            for end in ends { close(end) }
+        }
+        let inheritable = !ends.contains(where: PTYProbe.isCloseOnExec)
+        try #require(inheritable, "the premise: both ends are inheritable")
+        // `[` is a builtin, so `/dev/fd` lists the shell's own descriptors.
+        let script = ends.map { "[ -e /dev/fd/\($0) ] && echo \($0)=open || echo \($0)=closed" }
+            .joined(separator: "; ")
+        let child = try PTYChild.start("/bin/sh", ["-c", script])
+        defer { child.dispose() }
+        try await child.waitUntilFinished()
+
+        let expected = ends.map { "\($0)=closed\r\n" }.joined()
+        #expect(child.recorder.exits == [0], "\(child.summary)")
+        #expect(child.recorder.text == expected, "\(child.summary)")
     }
 
     /// The output needs `argv` to be exactly the executable followed by
@@ -166,7 +240,7 @@ struct PTYProcessTests {
 
         child.releaseExitReports()
         try await child.wait(for: "the exit report once released") { !child.recorder.exits.isEmpty }
-        child.flushExitReports()
+        try await child.flushExitReports()
 
         #expect(reportsBeforeRelease.isEmpty, "\(child.summary)")
         #expect(pidBeforeRelease == child.pid, "end of output released the pid before the exit was seen")
@@ -176,24 +250,56 @@ struct PTYProcessTests {
 
     // MARK: - Write
 
-    /// 200 KB is far more than the pty's input queue holds, so the write meets
-    /// partial writes and `EAGAIN`. The child is in raw mode, so every byte
-    /// value reaches it unchanged, and `md5` proves all of them arrived in
-    /// order.
+    /// Sent in two parts, so the second queues behind the first.
     @Test("send delivers a write far larger than the pty's input queue, byte for byte")
     func sendsALargeWriteCompletely() async throws {
-        let payload = (0..<204_800).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ ($0 >> 8)) }
-        let script = "/bin/stty raw -echo; printf R; /usr/bin/head -c \(payload.count) | /sbin/md5 -q"
-        let child = try PTYChild.start("/bin/sh", ["-c", script])
+        let child = try PTYChild.start("/bin/sh", ["-c", Self.hashLargePayload])
         defer { child.dispose() }
         try await child.wait(for: "the child to enter raw mode") { child.recorder.text.hasPrefix("R") }
 
-        child.process.send(data: payload[...])
+        let payload = Self.largePayload
+        child.process.send(data: payload[..<100_000])
+        child.process.send(data: payload[100_000...])
         try await child.waitUntilFinished()
 
-        let expected = Insecure.MD5.hash(data: Data(payload)).map { String(format: "%02x", $0) }.joined()
         #expect(child.recorder.exits == [0], "\(child.summary)")
-        #expect(child.recorder.text == "R\(expected)\n", "\(child.summary)")
+        #expect(child.recorder.text == Self.largePayloadAnswer, "\(child.summary)")
+    }
+
+    /// libdispatch's constrained worker pool is full whenever enough of the
+    /// process's global-queue work is blocked, and in a test run it often is:
+    /// a CI runner has 15 slots. A `DispatchIO` write needs that pool to
+    /// start, so a `send` that wrote through one delivered nothing here
+    /// until the pool drained. The pool is held only until the answer
+    /// arrives; the 10 s bound is for that failure.
+    @Test("send delivers its bytes while libdispatch's constrained worker pool is full")
+    func sendsWhileTheConstrainedPoolIsFull() async throws {
+        let child = try PTYChild.start("/bin/sh", ["-c", Self.hashLargePayload])
+        defer { child.dispose() }
+        try await child.wait(for: "the child to enter raw mode") { child.recorder.text.hasPrefix("R") }
+
+        let exhaustion = ConstrainedPoolExhaustion()
+        defer { exhaustion.release() }
+        // Not reaching `cap` means the pool was already partly full; see the
+        // fixture. The wait is short because it starves sibling suites.
+        _ = await pollUntilTrue(timeout: .seconds(2), pollInterval: .milliseconds(10)) {
+            exhaustion.parked >= exhaustion.cap
+        }
+        let parked = exhaustion.parked
+        let sent = ContinuousClock.now
+        child.process.send(data: Self.largePayload[...])
+        let answered = await pollUntilTrue(timeout: .seconds(10), pollInterval: .milliseconds(10)) {
+            child.recorder.output.count >= Self.largePayloadAnswer.utf8.count
+        }
+        let took = ContinuousClock.now - sent
+        exhaustion.release()
+        try await child.waitUntilFinished()
+
+        #expect(answered == .satisfied, """
+            no answer within \(took) with \(parked) of \(exhaustion.cap) worker slots parked. \
+            \(child.summary)
+            """)
+        #expect(child.recorder.text == Self.largePayloadAnswer, "\(child.summary)")
     }
 
     // MARK: - Teardown
@@ -209,7 +315,7 @@ struct PTYProcessTests {
 
         let took = try await child.terminateOffThread()
         let status = try await child.reapItself()
-        child.flushExitReports()
+        try await child.flushExitReports()
 
         #expect(took < Self.terminateHangGuard, "terminate() took \(took). \(child.summary)")
         let endedBy = WaitStatus.termSignal(status)
@@ -287,9 +393,9 @@ struct PTYProcessTests {
         defer { child.dispose() }
         try await child.wait(for: "the child to exit, unreaped") { PTYProbe.isUnreapedZombie(child.pid) }
 
-        child.process.terminate()
+        _ = try await child.terminateOffThread()
         child.releaseExitReports()
-        child.flushExitReports()
+        try await child.flushExitReports()
         let stillUnreaped = PTYProbe.isUnreapedZombie(child.pid)
         let status = try await child.reapItself()
 
@@ -298,28 +404,34 @@ struct PTYProcessTests {
         #expect(status == 0, "the child \(WaitStatus.describe(status))")
     }
 
+    /// On a thread of its own, because the `deinit` joins the reader and the
+    /// reap waits for the child.
     @Test("dropping the last reference deinitializes the process while its child still runs")
     func deinitializesWhileTheChildRuns() async throws {
-        let recorder = PTYRecorder()
-        weak var weakProcess: PTYProcess?
-        var pid: pid_t = 0
-        do {
-            let process = PTYProcess(delegate: recorder, dispatchQueue: DispatchQueue(label: PTYChild.queueLabel))
-            try process.startProcess(executable: "/bin/sleep", args: ["120"], environment: [PTYChild.path])
-            pid = process.shellPid
-            weakProcess = process
-        }
-        let leaked = weakProcess
-        // Only when the test fails: stops the leaked process's monitor, so the
-        // reap below is the only wait on the child.
-        leaked?.terminate()
-        if pid > 0 {
-            kill(pid, SIGKILL)
-            ChildReaper.reapBlocking(pid: pid)
+        let outcome = try await runOnThread("a start, a drop and a reap") { () throws -> DropOutcome in
+            let recorder = PTYRecorder()
+            weak var weakProcess: PTYProcess?
+            var pid: pid_t = 0
+            do {
+                let process = PTYProcess(
+                    delegate: recorder, dispatchQueue: DispatchQueue(label: PTYChild.queueLabel))
+                try process.startProcess(executable: "/bin/sleep", args: ["120"], environment: [PTYChild.path])
+                pid = process.shellPid
+                weakProcess = process
+            }
+            let leaked = weakProcess
+            // Only when the test fails: stops the leaked process's monitor, so
+            // the reap below is the only wait on the child.
+            leaked?.terminate()
+            if pid > 0 {
+                kill(pid, SIGKILL)
+                ChildReaper.reapBlocking(pid: pid)
+            }
+            return DropOutcome(pid: pid, leaked: leaked != nil)
         }
 
-        #expect(pid > 0)
-        #expect(leaked == nil, "something still holds the PTYProcess, so its pty stays open after its owner let go")
+        #expect(outcome.pid > 0)
+        #expect(!outcome.leaked, "something still holds the PTYProcess, so its pty stays open after its owner let go")
     }
 
     @Test("a second start throws and starts nothing")
@@ -351,9 +463,9 @@ struct PTYProcessTests {
     }
 
     /// Finds every descriptor in this process open on the child's master
-    /// device: the master itself and the `dup` the write channel uses. A child
-    /// that another thread starts later must inherit neither.
-    @Test("marks the master and its duplicate close-on-exec")
+    /// device, which is the master alone. A child that another thread starts
+    /// later must not inherit it.
+    @Test("marks the master close-on-exec")
     func marksItsDescriptorsCloseOnExec() async throws {
         let child = try PTYChild.start("/bin/sleep", ["120"])
         defer { child.dispose() }
@@ -366,12 +478,59 @@ struct PTYProcessTests {
         let sharing = PTYProbe.descriptors(onDevice: primaryStat.st_rdev)
         let inheritable = sharing.filter { !PTYProbe.isCloseOnExec($0) }
 
-        #expect(sharing.count >= 2, "descriptors on the master's device: \(sharing)")
+        #expect(!sharing.isEmpty, "descriptors on the master's device: \(sharing)")
         #expect(inheritable.isEmpty, "inheritable: \(inheritable) of \(sharing)")
     }
 }
 
 // MARK: - Fixture
+
+/// Polls `condition` every 10 ms until it holds, sleeping between polls, so
+/// the wait never holds a concurrency worker. `context` ends a failure's
+/// message.
+private func pollFor(
+    _ what: String, within timeout: Duration = TestDeadlines.saturatedPass,
+    context: () -> String = { "" }, _ condition: () -> Bool
+) async throws {
+    let started = ContinuousClock.now
+    let outcome = await pollUntilTrue(timeout: timeout, pollInterval: .milliseconds(10)) {
+        condition()
+    }
+    switch outcome {
+    case .satisfied:
+        return
+    case .cancelled:
+        throw PTYTestFailure(
+            "the wait for \(what) was cancelled after \(ContinuousClock.now - started): the time "
+                + "limit fired or the run is ending, which says nothing about PTYProcess. \(context())")
+    case .timedOut:
+        throw PTYTestFailure(
+            "waited \(ContinuousClock.now - started) for \(what), and it never came. \(context())")
+    }
+}
+
+/// Runs `body` on a thread of its own and polls for its result, so a call
+/// that blocks, or hangs, never holds a concurrency worker.
+private func runOnThread<T: Sendable>(
+    _ what: String, context: () -> String = { "" }, _ body: @escaping @Sendable () throws -> T
+) async throws -> T {
+    let result = OSAllocatedUnfairLock<Result<T, any Error>?>(initialState: nil)
+    Thread {
+        let outcome = Result<T, any Error> { try body() }
+        result.withLock { $0 = outcome }
+    }.start()
+    try await pollFor(what, context: context) { result.withLock { $0 != nil } }
+    guard let outcome = result.withLock({ $0 }) else {
+        throw PTYTestFailure("\(what) finished without a result. \(context())")
+    }
+    return try outcome.get()
+}
+
+/// What `deinitializesWhileTheChildRuns` saw on its thread.
+private struct DropOutcome: Sendable {
+    let pid: pid_t
+    let leaked: Bool
+}
 
 /// What `terminateWaitsForTheReader` saw from its terminating thread.
 private struct JoinObservation: Sendable, CustomStringConvertible {
@@ -488,6 +647,25 @@ private final class PTYChild: @unchecked Sendable {
         return PTYChild(process: process, recorder: recorder, queue: queue, held: holdingExitReports)
     }
 
+    /// Starts `executable` from a thread of its own that blocks `signals`, as
+    /// libdispatch's and Swift concurrency's threads block them.
+    static func startOnThread(
+        blocking signals: [Int32], _ executable: String, _ args: [String] = []
+    ) async throws -> PTYChild {
+        try await runOnThread("a start from a thread that blocks \(signals)") { () throws -> PTYChild in
+            var blocked = sigset_t()
+            sigemptyset(&blocked)
+            for number in signals {
+                sigaddset(&blocked, number)
+            }
+            let code = pthread_sigmask(SIG_BLOCK, &blocked, nil)
+            guard code == 0 else {
+                throw PTYTestFailure("pthread_sigmask failed: \(code)")
+            }
+            return try PTYChild.start(executable, args)
+        }
+    }
+
     func releaseExitReports() {
         let wasHeld = flags.withLock { state in
             defer { state.held = false }
@@ -496,9 +674,12 @@ private final class PTYChild: @unchecked Sendable {
         if wasHeld { queue.resume() }
     }
 
-    /// Waits for any exit report already queued or running.
-    func flushExitReports() {
-        queue.sync {}
+    /// Waits for any exit report already queued or running. Polls rather
+    /// than `queue.sync`, which would hold a concurrency worker meanwhile.
+    func flushExitReports() async throws {
+        let flushed = OSAllocatedUnfairLock(initialState: false)
+        queue.async { flushed.withLock { $0 = true } }
+        try await wait(for: "the exit queue to run what was queued before") { flushed.withLock { $0 } }
     }
 
     /// A process the child left behind, killed by `dispose()`.
@@ -508,61 +689,46 @@ private final class PTYChild: @unchecked Sendable {
     }
 
     /// Leaves no child behind. Safe after any test outcome.
+    ///
+    /// Called from a `defer`, which cannot await, so the teardown runs on a
+    /// thread of its own: `terminate()` joins the reader, and the rest waits
+    /// on the exit queue and on `waitpid`. The test returns at once, and the
+    /// thread finishes within milliseconds.
     func dispose() {
         releaseExitReports()
-        process.terminate()
-        // After this, an exit handler has either reaped and reported the
-        // child or never will, so a child with no report is still ours.
-        flushExitReports()
-        let snapshot = flags.withLock { $0 }
-        for stray in snapshot.strays {
-            kill(stray, SIGKILL)
-        }
-        // `pid > 0` is load-bearing: `kill(0, SIGKILL)` signals this whole
-        // process group, the test process included.
-        guard !snapshot.reaped, pid > 0, recorder.exits.isEmpty else { return }
-        kill(pid, SIGKILL)
-        ChildReaper.reapBlocking(pid: pid)
+        Thread { [self] in
+            process.terminate()
+            // After this, an exit handler has either reaped and reported the
+            // child or never will, so a child with no report is still ours.
+            queue.sync {}
+            let snapshot = flags.withLock { $0 }
+            for stray in snapshot.strays {
+                kill(stray, SIGKILL)
+            }
+            // `pid > 0` is load-bearing: `kill(0, SIGKILL)` signals this whole
+            // process group, the test process included.
+            guard !snapshot.reaped, pid > 0, recorder.exits.isEmpty else { return }
+            kill(pid, SIGKILL)
+            ChildReaper.reapBlocking(pid: pid)
+        }.start()
     }
 
     func waitUntilFinished() async throws {
         try await wait(for: "the exit report and the end of output") {
             !recorder.exits.isEmpty && process.childfd == -1
         }
-        flushExitReports()
+        try await flushExitReports()
     }
 
-    func wait(for what: String, _ condition: () -> Bool) async throws {
-        let started = ContinuousClock.now
-        let outcome = await pollUntilTrue(timeout: TestDeadlines.saturatedPass, pollInterval: .milliseconds(10)) {
-            condition()
-        }
-        switch outcome {
-        case .satisfied:
-            return
-        case .cancelled:
-            throw PTYTestFailure(
-                "the wait for \(what) was cancelled after \(ContinuousClock.now - started): the time "
-                    + "limit fired or the run is ending, which says nothing about PTYProcess. \(summary)")
-        case .timedOut:
-            throw PTYTestFailure(
-                "waited \(ContinuousClock.now - started) for \(what), and it never came. \(summary)")
-        }
+    func wait(
+        for what: String, within timeout: Duration = TestDeadlines.saturatedPass, _ condition: () -> Bool
+    ) async throws {
+        try await pollFor(what, within: timeout, context: { summary }, condition)
     }
 
-    /// Runs `body` on a thread of its own, so a call that hangs fails this
-    /// test with a diagnostic instead of holding a concurrency worker.
+    /// `runOnThread`, with this child's summary on a failure.
     func runOffThread<T: Sendable>(_ what: String, _ body: @escaping @Sendable () -> T) async throws -> T {
-        let result = OSAllocatedUnfairLock<T?>(initialState: nil)
-        Thread {
-            let value = body()
-            result.withLock { $0 = value }
-        }.start()
-        try await wait(for: what) { result.withLock { $0 != nil } }
-        guard let value = result.withLock({ $0 }) else {
-            throw PTYTestFailure("\(what) finished without a result. \(summary)")
-        }
-        return value
+        try await runOnThread(what, context: { summary }, body)
     }
 
     /// Calls `terminate()` off the test's thread and returns how long it took.
@@ -576,13 +742,14 @@ private final class PTYChild: @unchecked Sendable {
     }
 
     /// Reaps the child after the test terminated it, and returns its raw
-    /// status. Throws when something else reaped it first.
-    func reapItself() async throws -> Int32 {
+    /// status. Throws when something else reaped it first, or when it is
+    /// still running after `timeout`.
+    func reapItself(within timeout: Duration = TestDeadlines.saturatedPass) async throws -> Int32 {
         let pid = self.pid
         var status: Int32 = 0
         var result: pid_t = 0
         var failure: Int32 = 0
-        try await wait(for: "the terminated child to become reapable") {
+        try await wait(for: "the terminated child to become reapable", within: timeout) {
             result = waitpid(pid, &status, WNOHANG)
             failure = result == -1 ? errno : 0
             return result == pid || (result == -1 && failure != EINTR)
@@ -629,6 +796,19 @@ private enum WaitStatus {
 }
 
 private enum PTYProbe {
+    /// Where `actual` first differs from `expected`, with the next few bytes
+    /// of each.
+    static func firstDifference(_ actual: [UInt8], _ expected: [UInt8]) -> String {
+        let shared = min(actual.count, expected.count)
+        let index = (0..<shared).first { actual[$0] != expected[$0] } ?? shared
+        func excerpt(_ bytes: [UInt8]) -> String {
+            let slice = Array(bytes[index..<min(index + 24, bytes.count)])
+            return (String(bytes: slice, encoding: .utf8) ?? "\(slice)").debugDescription
+        }
+        return "\(actual.count) bytes where \(expected.count) were expected; the first difference is at "
+            + "byte \(index): \(excerpt(actual)) where \(excerpt(expected)) was expected"
+    }
+
     static func isCloseOnExec(_ fd: Int32) -> Bool {
         let flags = fcntl(fd, F_GETFD)
         return flags >= 0 && (flags & FD_CLOEXEC) != 0
