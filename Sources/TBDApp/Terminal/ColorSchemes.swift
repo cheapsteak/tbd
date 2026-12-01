@@ -1,17 +1,26 @@
 import Foundation
-import SwiftTerm
 
-// SwiftTerm.Color is a class but our usage is read-only post-construction.
-extension SwiftTerm.Color: @retroactive @unchecked Sendable {}
+/// A terminal colour with 16-bit channels (0...65535). An 8-bit channel `v` maps to `v * 257`.
+struct TerminalRGB: Sendable, Hashable {
+    let red: UInt16
+    let green: UInt16
+    let blue: UInt16
+
+    init(red: UInt16, green: UInt16, blue: UInt16) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+}
 
 struct TerminalColorScheme {
     let id: String
     let displayName: String
-    let ansi: [SwiftTerm.Color]      // 16 colors, indices 0..15
-    let foreground: SwiftTerm.Color
-    let background: SwiftTerm.Color
-    let cursor: SwiftTerm.Color
-    let selection: SwiftTerm.Color
+    let ansi: [TerminalRGB]      // 16 colors, indices 0..15
+    let foreground: TerminalRGB
+    let background: TerminalRGB
+    let cursor: TerminalRGB
+    let selection: TerminalRGB
 }
 
 enum ColorSchemes {
@@ -41,7 +50,7 @@ enum ColorSchemes {
     ]
 
     // MARK: - tbd-default
-    // Mirrors SwiftTerm's stock palette (xterm-compatible defaults). Provided
+    // Mirrors the stock xterm palette (xterm-compatible defaults). Provided
     // so existing users can revert to today's look.
     static let tbdDefault = TerminalColorScheme(
         id: "tbd-default",
@@ -477,11 +486,11 @@ enum ColorSchemes {
         selection: rgb(240, 235, 220)
     )
 
-    /// 8-bit-per-channel → SwiftTerm.Color (16-bit per channel).
+    /// 8-bit-per-channel → TerminalRGB (16-bit per channel).
     /// `UInt8` parameters make the 0–255 constraint self-documenting and
     /// prevent silent overflow if a future scheme uses an out-of-range literal.
-    private static func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> SwiftTerm.Color {
-        SwiftTerm.Color(
+    private static func rgb(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> TerminalRGB {
+        TerminalRGB(
             red: UInt16(r) * 257,
             green: UInt16(g) * 257,
             blue: UInt16(b) * 257

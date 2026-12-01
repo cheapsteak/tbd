@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import Foundation
-import SwiftTerm
 import TBDShared
 
 /// Global user-customizable terminal appearance settings.
@@ -28,7 +27,7 @@ final class AppearanceSettings: ObservableObject {
         static let fontName = "Monaco"
         static let fontSize: CGFloat = 12.0
         static let schemeID = ColorSchemes.defaultScheme.id
-        static let cursorStyle: CursorStyle = .blinkBlock
+        static let cursorStyle: TerminalCursorStyle =.blinkBlock
         static let thinStrokes = true   // matches iTerm's typical Retina Dark Only behavior
     }
 
@@ -51,7 +50,7 @@ final class AppearanceSettings: ObservableObject {
     var effectiveScheme: TerminalColorScheme {
         draftSchemeOverride ?? ColorSchemes.scheme(forID: schemeID, store: themeStore)
     }
-    @Published var cursorStyle: CursorStyle { didSet { defaults.set(cursorStyle.rawString, forKey: Keys.cursorStyle) } }
+    @Published var cursorStyle: TerminalCursorStyle { didSet { defaults.set(cursorStyle.rawString, forKey: Keys.cursorStyle) } }
     @Published var thinStrokes: Bool { didSet { defaults.set(thinStrokes, forKey: Keys.thinStrokes) } }
 
     init(defaults: UserDefaults = .standard, userThemesDirectory: URL? = nil) {
@@ -86,7 +85,7 @@ final class AppearanceSettings: ObservableObject {
 
         // Cursor — round-trip via rawString; fall back on unknown.
         let storedCursor = defaults.string(forKey: Keys.cursorStyle) ?? ""
-        self.cursorStyle = CursorStyle.from(rawString: storedCursor) ?? Defaults.cursorStyle
+        self.cursorStyle = TerminalCursorStyle.from(rawString: storedCursor) ?? Defaults.cursorStyle
 
         // Thin strokes — UserDefaults.bool(forKey:) returns false for missing keys,
         // so check existence explicitly to apply the default-on behavior.
@@ -112,7 +111,7 @@ final class AppearanceSettings: ObservableObject {
     /// threshold on near-black / near-white terminal backgrounds; do not use this
     /// helper as a general-purpose accessibility-contrast check.
     nonisolated static func colorFgBg(for scheme: TerminalColorScheme) -> String {
-        // Convert SwiftTerm.Color channels (0–65535 scale) to 0–1 range.
+        // Convert TerminalRGB channels (0–65535 scale) to 0–1 range.
         // Bundled scheme values are sRGB hex codes; use sRGB so wide-gamut
         // displays (Display P3) don't drift from the spec.
         let red = CGFloat(scheme.background.red) / 65535.0
@@ -145,9 +144,14 @@ final class AppearanceSettings: ObservableObject {
     }
 }
 
-// MARK: - CursorStyle <-> String
+/// The terminal cursor shape and whether it blinks.
+enum TerminalCursorStyle: CaseIterable, Sendable {
+    case blinkBlock, steadyBlock, blinkUnderline, steadyUnderline, blinkBar, steadyBar
+}
 
-extension CursorStyle {
+// MARK: - TerminalCursorStyle <-> String
+
+extension TerminalCursorStyle {
     /// Stable string keys for UserDefaults round-tripping. Don't rename
     /// without writing a migration — stored in user prefs.
     var rawString: String {
@@ -158,11 +162,10 @@ extension CursorStyle {
         case .steadyUnderline: return "steady-underline"
         case .blinkBar: return "blink-bar"
         case .steadyBar: return "steady-bar"
-        @unknown default: return "blink-block"
         }
     }
 
-    static func from(rawString: String) -> CursorStyle? {
+    static func from(rawString: String) -> TerminalCursorStyle? {
         switch rawString {
         case "blink-block": return .blinkBlock
         case "steady-block": return .steadyBlock
