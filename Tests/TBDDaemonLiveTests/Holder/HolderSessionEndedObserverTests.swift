@@ -8,7 +8,16 @@ import TBDKernel
 /// (plan decision D2): called once per finished session, with the
 /// established status, while the reader is still published and holds the
 /// final screen — and the release still follows.
-@Suite(.serialized)
+///
+/// The suite pins its own one-minute limit, as tier-3 suites do, rather than
+/// taking `.fastPassBounded`, whose five minutes are sized for the fast
+/// parallel pass (Tests/CLAUDE.md, "tier 3 opts out"). It is a hang guard. A
+/// regression that made a second reclaim wait for the first, whose observer
+/// call the test holds open, would otherwise wedge the quiet pass with
+/// nothing going red. One minute affords the first `pollUntil` deadline
+/// (20 s) and the rest of a test, so the first named diagnostic lands inside
+/// it.
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct HolderSessionEndedObserverTests {
     private struct Call: Sendable {
         let terminalID: UUID
@@ -101,8 +110,15 @@ struct HolderSessionEndedObserverTests {
 
         // A second reclaim of the same ended session, as a second drain loop's
         // end would start. Its output is drained and its job's exit recorded,
-        // so it gets as far as the first did.
-        await registry.reclaimIfSessionEnded(sessionID)
+        // so it gets as far as the first did. Should it wait for the first
+        // instead of returning, the suite's time limit cancels the test, and
+        // the hold opens on that cancellation, so the first reclaim finishes,
+        // this call returns and the test fails rather than hangs.
+        await withTaskCancellationHandler {
+            await registry.reclaimIfSessionEnded(sessionID)
+        } onCancel: {
+            Task.detached { await hold.open() }
+        }
 
         #expect(await hold.calls == 1, "the second reclaim called the observer again")
         #expect(await registry.reader(for: sessionID) === reader,
