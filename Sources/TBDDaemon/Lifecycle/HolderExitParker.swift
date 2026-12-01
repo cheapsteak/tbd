@@ -229,10 +229,15 @@ struct HolderExitParker: Sendable {
         // Announce from the committed row, so the delta carries the
         // incarnation and keep-warm pin the row now holds; the snapshot and
         // the reason ride it because the app applies the delta in place.
+        // The snapshot is the one the row keeps, not the capture alone: an
+        // unreadable screen writes none and leaves the row's stored snapshot
+        // in place, and a delta carrying nil would drop that backdrop in the
+        // app. `snapshot ?? …` is the write's own rule, so the value is right
+        // even when the re-read fails and `parked` is the row read before.
         let parked = (try? await db.terminals.get(id: terminalID)) ?? row
         await hibernation.broadcastHibernation(
             terminal: parked, hibernated: true, keepWarm: parked.keepWarm,
-            suspendedSnapshot: snapshot, hibernateReason: .exited)
+            suspendedSnapshot: snapshot ?? parked.suspendedSnapshot, hibernateReason: .exited)
         // A parked session is asking nothing, as the reconcile park says.
         await pendingQuestions.clear(terminalID: terminalID)
         await subscriptions?.broadcastPendingPrompts(

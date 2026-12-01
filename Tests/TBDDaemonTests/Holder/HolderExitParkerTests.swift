@@ -505,6 +505,29 @@ struct HolderExitParkerTests {
         #expect(f.deltas.hibernation().first?.suspendedSnapshot == nil)
     }
 
+    /// An unreadable screen writes no snapshot, so the row keeps the one it
+    /// stored, here from an earlier park that a wake undid (a wake leaves the
+    /// snapshot in place). The delta must carry that one: the app applies
+    /// it in place, and a nil there would drop the backdrop the row holds.
+    @Test func anUnreadableScreenBroadcastsTheSnapshotTheRowKeeps() async throws {
+        let seeded = try await makeFixture(screenIsReadable: false)
+        try await seeded.db.terminals.setHibernated(
+            id: seeded.terminalID, sessionID: "s-1", snapshot: "OLD", reason: .manual)
+        try await seeded.db.terminals.clearHibernated(id: seeded.terminalID)
+        let live = try #require(try await seeded.db.terminals.get(id: seeded.terminalID))
+        try #require(!live.isParked)
+        try #require(live.suspendedSnapshot == "OLD")
+
+        #expect(await seeded.parker.sessionEnded(terminalID: seeded.terminalID) == .parked)
+
+        let parked = try #require(try await seeded.db.terminals.get(id: seeded.terminalID))
+        #expect(parked.suspendedSnapshot == "OLD")
+        let deltas = seeded.deltas.hibernation()
+        #expect(deltas.count == 1)
+        #expect(deltas.first?.suspendedSnapshot == "OLD",
+                "the delta dropped the snapshot the parked row keeps")
+    }
+
     /// Fail closed, as the reconcile park does: no park goes unrecorded.
     @Test func anUnwritableActuationLogSkipsThePark() async throws {
         let f = try await makeFixture(logPath: try makeUnwritableLogPath())
