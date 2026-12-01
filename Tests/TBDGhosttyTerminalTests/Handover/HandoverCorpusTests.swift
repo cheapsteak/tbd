@@ -101,10 +101,15 @@ struct HandoverCorpusTests {
             for cut in cuts {
                 viewer.feed(bytes[fed..<cut.offset])
                 fed = cut.offset
-                let state = HandoverFixtures.state(named: cut.name)
-                let onAlternate: Bool = viewer.withLocked { $0.isAlternateScreen }
-                let source: GhosttyTerminal = try onAlternate ? state.ghostty() : viewer
-                try Self.expectHandbackMatches(cut.name, state: state, source: source)
+                // An error at one cut is recorded against that cut, and the cuts after it still run.
+                do {
+                    let state = HandoverFixtures.state(named: cut.name)
+                    let onAlternate: Bool = viewer.withLocked { $0.isAlternateScreen }
+                    let source: GhosttyTerminal = try onAlternate ? state.ghostty() : viewer
+                    try Self.expectHandbackMatches(cut.name, state: state, source: source)
+                } catch {
+                    Issue.record(error, "at \(cut.name)")
+                }
             }
         }
     }
