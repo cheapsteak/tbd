@@ -324,12 +324,23 @@ extension AppState {
     /// click, Wake menu). nil-reason (legacy), auto, and recovery parks still
     /// focus-wake.
     ///
-    /// Exit-stamped sessions (`hibernateReason == .exited`) are excluded for a
-    /// different reason: `stampSessionExited` writes only two DB columns and
-    /// never replaces the pane with an inert placeholder the way every other
-    /// park path does, so a focus-wake would run `tmux respawn-window -k`
-    /// against the live shell Claude's exit left behind — killing it. They
-    /// wake only via the same explicit affordances as `.manual`.
+    /// Exited sessions (`hibernateReason == .exited`) are excluded too. Two
+    /// writers set that reason, for the same fact — the process left, the tab
+    /// stays, the session ID is known:
+    ///
+    /// - `stampSessionExited`, on tmux, which writes only two DB columns and
+    ///   never replaces the pane with an inert placeholder the way every other
+    ///   park path does, so a focus-wake would run `tmux respawn-window -k`
+    ///   against the live shell Claude's exit left behind — killing it.
+    /// - The daemon's holder-exit park (`HolderExitParker`), when a holder
+    ///   session's job ends while the daemon runs.
+    ///
+    /// Both share the reason that matters most: an exit, whether a deliberate
+    /// `/exit` or a kill, must not be undone by focusing the worktree, because
+    /// TBD cannot tell the two apart — Claude exits cleanly on the soft kill
+    /// macOS sends, so the transcripts look the same — and a deliberate exit
+    /// must stay exited. They wake only via the same explicit affordances as
+    /// `.manual`.
     func terminalIDToWakeOnFocus(worktreeID: UUID) -> UUID? {
         let parked = (terminals[worktreeID] ?? []).filter {
             $0.isParked && $0.isClaudeResumable && $0.hibernateReason != .manual && $0.hibernateReason != .exited
@@ -350,10 +361,13 @@ extension AppState {
     /// never a parallel spawn storm.
     ///
     /// Excludes `.manual` (an explicit "Hibernate now" must not be undone by
-    /// tab activation) AND `.exited` (`stampSessionExited` never replaces the
-    /// pane with an inert placeholder, so waking it would `respawn-window -k`
-    /// the live shell Claude's exit left behind — killing it). Both wake only
-    /// via explicit affordances.
+    /// tab activation) AND `.exited`, which two writers set: the tmux exit
+    /// stamp, `stampSessionExited`, which never replaces the pane with an inert
+    /// placeholder, so waking it would `respawn-window -k` the live shell
+    /// Claude's exit left behind — killing it; and the daemon's holder-exit
+    /// park (`HolderExitParker`). For both, an exit — a deliberate `/exit` or
+    /// a kill, which TBD cannot tell apart — must not be undone by activating
+    /// the tab. Both reasons wake only via explicit affordances.
     func terminalIDsToWakeOnTabActivation(worktreeID: UUID, tabIndex: Int) -> [UUID] {
         guard let worktreeTabs = tabs[worktreeID], worktreeTabs.indices.contains(tabIndex) else { return [] }
         let tab = worktreeTabs[tabIndex]

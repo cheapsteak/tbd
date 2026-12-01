@@ -163,7 +163,8 @@ struct HolderDetachHandbackTests {
         let stub: StubHolderAttach
         let worktreeID: UUID
         let terminalID: UUID
-        private let sessionEnd: Int32
+        /// `-1` once `sessionEnds()` has closed it.
+        private var sessionEnd: Int32
         /// The end handed to the panel. Kept so a test can read the flags the
         /// attach set on it; the panel's reader still owns the close.
         let vendedEnd: Int32
@@ -275,6 +276,21 @@ struct HolderDetachHandbackTests {
         func sessionWrites(_ text: String) {
             let bytes = [UInt8](text.utf8)
             _ = bytes.withUnsafeBytes { Darwin.write(sessionEnd, $0.baseAddress, $0.count) }
+        }
+
+        /// Plays the session's job exiting: the far end closes, so the panel's
+        /// reader reads the end of its output, as a pty master's reader does
+        /// once the last slave is gone.
+        ///
+        /// Retires the stub's descriptor probe first. The probe reads the far
+        /// end by number, and once that number is closed the kernel is free to
+        /// hand it to a concurrent test's descriptor, whose byte the probe
+        /// would then take. A detach after this records `.unreadable(errno: 0)`.
+        func sessionEnds() {
+            stub.descriptorProbe = nil
+            guard sessionEnd >= 0 else { return }
+            Darwin.close(sessionEnd)
+            sessionEnd = -1
         }
 
         /// Plays the session writing `text` the moment the panel's reader has
@@ -1085,5 +1101,95 @@ struct HolderDetachHandbackTests {
             a torn-down live panel handed its session back more than once: \
             \(fixture.stub.detaches.count) detaches
             """)
+    }
+
+    // MARK: - A session whose output ends
+
+    // While a panel reads the pty, the daemon's own reader is suspended, and a
+    // suspended reader never reaches the end of the output. The end edge, where
+    // the daemon confirms the job has exited and parks the row, is therefore
+    // the panel's to pass on: it hands the session back, the daemon's resumed
+    // reader drains the rest and reaches the end itself. A panel that kept the
+    // session would leave the tab frozen and every send to it failing until
+    // the tab closed.
+
+    @MainActor
+    @Test("a session whose output ends is handed back without a teardown")
+    func aSessionWhoseOutputEndsIsHandedBack() async throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        await fixture.attach()
+        #expect(fixture.stub.readyCalls == 1, "the attach must have gone live for its end to mean anything")
+
+        fixture.sessionWrites("LAST-SCREEN\r\n")
+        fixture.sessionEnds()
+        try await waitForDetach(fixture)
+        // Every handback registered for this terminal has sent its RPCs once
+        // this returns, so the count below is final.
+        await fixture.state.holderHandbackLedger.awaitSettled(terminalID: fixture.terminalID)
+
+        #expect(fixture.stub.detaches.count == 1, """
+            a session whose output ended was handed back \(fixture.stub.detaches.count) times
+            """)
+        let detach = try #require(fixture.stub.detaches.first)
+        #expect(detach.generation == Self.generation, """
+            the handback named a different attach, so the daemon's claim under \
+            \(Self.generation) still stands and its reader stays suspended
+            """)
+        #expect(detach.terminalID == fixture.terminalID)
+        let replay = HeadlessReplay()
+        replay.feed(detach.preamble)
+        #expect(replay.screenText().contains("LAST-SCREEN"), """
+            the handback dropped the session's last output, which is the screen its parked tab \
+            shows: \(replay.screenText())
+            """)
+    }
+
+    /// Before `attach.ready` is answered the panel has no attach it could hand
+    /// back, so an end of output in that window is held for the answer, and a
+    /// confirmed ack hands the session back at once rather than going live on
+    /// output that has already ended. The ack is held until the panel has
+    /// heard the end, so the end lands inside the window on every run.
+    @MainActor
+    @Test("output that ends while the ack is in flight is handed back once the ack lands")
+    func outputThatEndsDuringTheAckIsHandedBackAfterIt() async throws {
+        let fixture = try Fixture(preamble: "SHOWN-BEFORE-THE-END\r\n")
+        defer { fixture.tearDown() }
+        let coordinator = fixture.coordinator
+        fixture.stub.beforeReadyReturns = {
+            await MainActor.run { fixture.sessionEnds() }
+            _ = try? await waitFor(
+                "the panel to hear that the output ended while its ack was in flight",
+                observed: {
+                    await MainActor.run {
+                        "ended during the ack: \(coordinator.holderOutputEndedDuringAckForTesting)"
+                    }
+                }
+            ) {
+                await MainActor.run { coordinator.holderOutputEndedDuringAckForTesting }
+            }
+        }
+
+        await fixture.attach()
+        try await waitForDetach(fixture)
+        await fixture.state.holderHandbackLedger.awaitSettled(terminalID: fixture.terminalID)
+
+        #expect(fixture.stub.log.events == ["attach", "ready", "detach"], """
+            output that ended during the ack must be handed back once, after the ack lands: \
+            \(fixture.stub.log.events)
+            """)
+        let detach = try #require(fixture.stub.detaches.first)
+        #expect(detach.generation == Self.generation, """
+            the handback named a different attach, so the daemon's claim under \
+            \(Self.generation) still stands and its reader stays suspended
+            """)
+        let replay = HeadlessReplay()
+        replay.feed(detach.preamble)
+        #expect(replay.screenText().contains("SHOWN-BEFORE-THE-END"), """
+            the handback after the ack dropped the screen the panel was showing: \
+            \(replay.screenText())
+            """)
+        #expect(!coordinator.holderOutputEndedDuringAckForTesting,
+                "the held end outlived the ack that answered it")
     }
 }

@@ -487,6 +487,10 @@ struct HolderAttachClient: HolderAttaching {
 ///   session lives, so the poll timeout is what lets the loop notice the flag
 ///   and release the descriptor.
 ///
+/// When the session's job ends, the output ends with it and the loop ends by
+/// itself; `onEndedByItself` reports that, because its owner then holds a
+/// session nobody else can see end (see that property).
+///
 /// The reader thread OWNS the fd and closes it when the loop exits — never
 /// close it from outside, which would race fd-number reuse.
 final class HolderStreamReader: @unchecked Sendable {
@@ -509,6 +513,29 @@ final class HolderStreamReader: @unchecked Sendable {
     /// the wait is there. A test holds the close here to make "the detach
     /// waited for it" the only way the detach can arrive after it.
     private let beforeClose: (@Sendable (HolderStreamReader) -> Void)?
+    /// Runs on the reader thread, once, when the loop ended by itself — the
+    /// end of the output (`read` returning 0 or `EIO`, `POLLHUP`), or a
+    /// descriptor `poll` refused (`POLLNVAL`, an error) — and never when a
+    /// `stop()` had been asked for by the time the descriptor closed. Called after
+    /// the descriptor is closed and before any `awaitClosed()` waiter is
+    /// resumed, so once `awaitClosed()` returns the report, if there is one,
+    /// has been made. It must not block: it runs on the thread whose last act
+    /// resumes those waiters. A handback it starts waits on `awaitClosed()`
+    /// like any other, so it still reaches the daemon after the close.
+    ///
+    /// **Why the owner needs to hear it.** While a viewer reads the pty, the
+    /// daemon's own reader for the session is suspended, and a suspended
+    /// reader never reaches the end of the output. The end edge, where the
+    /// daemon learns the job has exited and parks the row, is therefore seen
+    /// only here. A panel that heard nothing would keep a dead session claimed
+    /// — frozen on its last screen, every send to it failing — until the tab
+    /// closed. So the panel hands the session back on this call, and the
+    /// daemon's resumed reader drains the rest and reaches the end itself.
+    ///
+    /// Passed the reader, like `beforeClose`, so its owner can tell this
+    /// reader from one that replaced it without the closure having to capture
+    /// the reader it is handed to.
+    private let onEndedByItself: (@Sendable (HolderStreamReader) -> Void)?
     private let stateLock = NSLock()
     private var stopped = false
     private var thread: Thread?
@@ -534,6 +561,7 @@ final class HolderStreamReader: @unchecked Sendable {
     init(
         label: String, fd: Int32,
         beforeClose: (@Sendable (HolderStreamReader) -> Void)? = nil,
+        onEndedByItself: (@Sendable (HolderStreamReader) -> Void)? = nil,
         isAtSequenceBoundary: @escaping @Sendable () -> Bool = { true },
         sequenceBoundaryBudget: Duration = HolderStreamReader.defaultSequenceBoundaryBudget,
         onChunk: @escaping @Sendable (Data) -> Void,
@@ -542,6 +570,7 @@ final class HolderStreamReader: @unchecked Sendable {
         self.label = label
         self.fd = fd
         self.beforeClose = beforeClose
+        self.onEndedByItself = onEndedByItself
         self.isAtSequenceBoundary = isAtSequenceBoundary
         self.sequenceBoundaryBudget = sequenceBoundaryBudget
         self.onChunk = onChunk
@@ -686,6 +715,13 @@ final class HolderStreamReader: @unchecked Sendable {
         beforeClose?(self)
         if stoppedReading { finishOpenSequence(into: &buffer) }
         Darwin.close(fd)
+        // Between the close and the waiters, so whoever has awaited the close
+        // knows the report, if there is one, has been made. `isStopped` is
+        // read again, not only `stoppedReading`: a stop raised while the loop
+        // was already leaving on the end of the output means its owner is
+        // letting go anyway, through a path that hands back or releases the
+        // attach itself, and a report here would only ask it to do so twice.
+        if !stoppedReading && !isStopped { onEndedByItself?(self) }
         noteClosed()
         logger.info("holder reader exited \(self.label, privacy: .public)")
     }
