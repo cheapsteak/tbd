@@ -1,0 +1,216 @@
+import Foundation
+import os
+import TBDShared
+
+private let logger = Logger(subsystem: "com.tbd.daemon", category: "holder-exit-park")
+
+/// What one run of the holder-exit park did.
+enum HolderExitParkOutcome: Sendable, Equatable {
+    /// The row was parked, recorded and announced.
+    case parked
+    /// Nothing was written. The reason is for the log and the tests.
+    case skipped(String)
+}
+
+/// Parks a holder-backed Claude or Codex row at the moment its job ends while
+/// the daemon runs (`docs/specs/2026-11-30-holder-exit-park-design.md`).
+///
+/// **Why it exists.** `HolderRegistry.reclaimIfSessionEnded` is the one place
+/// the daemon establishes that a session's job has exited, and it releases
+/// the reader without writing the row. Left alone, the row stays live-looking
+/// — no `hibernatedAt`, the dead pids, perhaps `working` — until the reaper,
+/// on a sweep that finds the holder gone as well (every 60 s), hands it back
+/// to reconcile, which parks it with `.recovery`. Every send to it meanwhile
+/// routes to the courier, finds no reader and fails. Parking at the end edge
+/// closes that window, and a send then takes the wake path at once.
+///
+/// **Why `.exited` and not `.recovery`.** Reconcile parks the same rows with
+/// `.recovery`, at startup and through the reaper's hand-back, and the app's
+/// focus-wake and tab-activation wake undo that on their own. A job that ends
+/// while the daemon watches may have ended because the person typed `/exit`,
+/// and TBD cannot tell that from a kill: Claude exits cleanly on the soft kill
+/// macOS sends, so the two leave the same transcript. A deliberate exit must
+/// stay exited, so this park wakes only on a gesture — the Wake button,
+/// `tbd terminal wake`, or a send. It runs first, so the reaper's later sweep
+/// finds the row parked and leaves it.
+///
+/// **Where it runs.** `Daemon.swift` installs `sessionEnded(terminalID:)`
+/// behind `HolderRegistry.sessionEndedObserver`, after the dev-server
+/// recorder. The observer runs before the registry releases the reader,
+/// which is what lets the park freeze the session's last screen. The registry
+/// sits below `Lifecycle` and cannot name this type, so the daemon hands it a
+/// closure.
+///
+/// **What it never does.** It never parks a row another owner is changing:
+/// a park, wake or profile swap in flight, or a session the registry let go
+/// for a park or a teardown. It never parks a row whose recorded job is not
+/// the one that ended, since a respawn that raced the exit has a live job
+/// there. The row conditions are checked once here, to skip cheaply, and the
+/// write (`TerminalStore.parkEndedHolderRow`, reconcile's own park) compares
+/// the row against this read, because several suspensions separate the two.
+///
+/// It creates no durable resource: it writes a state on an existing row, the
+/// same state reconcile writes, so no reconciler is owed.
+struct HolderExitParker: Sendable {
+    let db: TBDDatabase
+    let hibernation: HibernationCoordinator
+    let registry: HolderRegistry
+    let actuationLog: ActuationLog
+    let pendingQuestions: PendingPromptStore
+    let subscriptions: StateSubscriptionManager?
+    let now: @Sendable () -> Date
+
+    /// The sessions a run of this parker is working on. The registry may
+    /// call its observer twice for one session (its own doc comment says
+    /// why), and the two calls can interleave across the suspensions below.
+    /// The compare-and-set write alone would keep the second from parking,
+    /// but not from appending a second actuation request first, so the
+    /// second call is turned away here before it reads anything. Shared by
+    /// every copy of this struct, since the lock is a reference.
+    private let running = OSAllocatedUnfairLock<Set<UUID>>(initialState: [])
+
+    init(
+        db: TBDDatabase,
+        hibernation: HibernationCoordinator,
+        registry: HolderRegistry,
+        actuationLog: ActuationLog,
+        pendingQuestions: PendingPromptStore,
+        subscriptions: StateSubscriptionManager?,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.db = db
+        self.hibernation = hibernation
+        self.registry = registry
+        self.actuationLog = actuationLog
+        self.pendingQuestions = pendingQuestions
+        self.subscriptions = subscriptions
+        self.now = now
+    }
+
+    /// The park step behind `HolderRegistry.sessionEndedObserver`. Runs
+    /// before the registry releases the reader.
+    func sessionEnded(terminalID: UUID) async -> HolderExitParkOutcome {
+        let claimed = running.withLock { $0.insert(terminalID).inserted }
+        guard claimed else {
+            return skip(terminalID, "an exit park of this session is already running")
+        }
+        defer { _ = running.withLock { $0.remove(terminalID) } }
+        return await park(terminalID: terminalID)
+    }
+
+    private func park(terminalID: UUID) async -> HolderExitParkOutcome {
+        if await hibernation.transitionInFlight(terminalID: terminalID) {
+            return skip(terminalID, "a park, wake or profile swap of it is in flight")
+        }
+        // Either reason means somebody else owns the row: `.teardown` is
+        // removing it, and `.park` ended this job on purpose and writes its
+        // own park.
+        if let letGo = await registry.letGo(for: terminalID) {
+            return skip(terminalID, "the registry let it go (\(letGo.reason)), so that owner decides the row")
+        }
+
+        let row: TBDShared.Terminal
+        do {
+            guard let found = try await db.terminals.get(id: terminalID) else {
+                return skip(terminalID, "its row is gone")
+            }
+            row = found
+        } catch {
+            return skip(terminalID, "its row could not be read: \(error.localizedDescription)")
+        }
+        guard !row.isParked else { return skip(terminalID, "it is already parked") }
+        guard row.transport == .holder else {
+            return skip(terminalID, "it is not on the holder transport")
+        }
+        // The set reconcile parks: a row with a Claude or Codex session to
+        // resume. A row with nothing to resume is reconcile's to delete, once
+        // the reaper hands it back.
+        guard let plan = row.recoveryResumePlan else {
+            return skip(terminalID, "it has no session to resume")
+        }
+        // The registry's own record of the job whose reader just ended. The
+        // row's pid is compared against it rather than the holder's, because
+        // the registry always knows the child and the kernel may decline to
+        // name the holder.
+        guard let endedChildPID = await registry.adoptedProcess(for: terminalID)?.childPID else {
+            return skip(terminalID, "the registry names no job for it")
+        }
+        if let recorded = row.childPID, recorded != endedChildPID {
+            return skip(terminalID, "its row names job \(recorded), not the job that ended (\(endedChildPID))")
+        }
+
+        // Read while the reader is still in its slot. An unreadable screen
+        // costs the snapshot, never the park.
+        let snapshot = await hibernation.holderParkSnapshot(
+            terminalID: terminalID, registry: registry)
+
+        // This park bypasses `HibernationCoordinator`, so it records its own
+        // actuation, and fails closed as the reconcile park does: no park
+        // goes unrecorded.
+        var request = ActuationRow(actor: .daemon(rail: ActuationRail.holderExit), kind: .hibernate)
+        request.target = .local(worktree: row.worktreeID, terminal: terminalID)
+        let actuationID: String
+        do {
+            actuationID = try await actuationLog.appendRequest(request)
+        } catch {
+            return skip(
+                terminalID, "the actuation record is unwritable: \(error.localizedDescription)",
+                warning: true)
+        }
+
+        let wrote: Bool
+        do {
+            // Reconcile's park, with this park's reason and screen. It
+            // compares against the row as read above, pids included, so a
+            // row that changed during the suspensions since is left alone.
+            wrote = try await db.terminals.parkEndedHolderRow(
+                id: terminalID,
+                expectedState: LiveHolderRowSnapshot(terminal: row),
+                sessionID: plan.identity.sessionID,
+                reason: .exited,
+                snapshot: snapshot,
+                at: now())
+        } catch {
+            await actuationLog.appendOutcome(
+                confirms: actuationID, result: .transportFailed, error: "\(error)")
+            return skip(
+                terminalID, "the park could not be written: \(error.localizedDescription)",
+                warning: true)
+        }
+        guard wrote else {
+            // The reconcile park records a row that moved under it the same
+            // way: refused as not eligible, with what changed.
+            await actuationLog.appendOutcome(
+                confirms: actuationID, result: .refused(.notEligible),
+                error: "row changed before the park")
+            return skip(terminalID, "its row changed before the park")
+        }
+        await actuationLog.appendOutcome(confirms: actuationID, result: .dispatched)
+
+        // Announce from the committed row, so the delta carries the
+        // incarnation and keep-warm pin the row now holds; the snapshot and
+        // the reason ride it because the app applies the delta in place.
+        let parked = (try? await db.terminals.get(id: terminalID)) ?? row
+        await hibernation.broadcastHibernation(
+            terminal: parked, hibernated: true, keepWarm: parked.keepWarm,
+            suspendedSnapshot: snapshot, hibernateReason: .exited)
+        // A parked session is asking nothing, as the reconcile park says.
+        await pendingQuestions.clear(terminalID: terminalID)
+        await subscriptions?.broadcastPendingPrompts(
+            terminalID: terminalID, from: pendingQuestions)
+
+        logger.info("holder exit: parked terminal \(terminalID.uuidString, privacy: .public) — its job ended; session preserved, a person's wake resumes it")
+        return .parked
+    }
+
+    private func skip(
+        _ terminalID: UUID, _ reason: String, warning: Bool = false
+    ) -> HolderExitParkOutcome {
+        if warning {
+            logger.warning("holder exit: left terminal \(terminalID.uuidString, privacy: .public) unparked — \(reason, privacy: .public)")
+        } else {
+            logger.debug("holder exit: left terminal \(terminalID.uuidString, privacy: .public) unparked — \(reason, privacy: .public)")
+        }
+        return .skipped(reason)
+    }
+}

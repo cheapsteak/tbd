@@ -263,6 +263,12 @@ enum ActuationRail {
     /// reaps orphaned windows and dead servers. One row per act — each is an
     /// independent decision about a target the sweep has already resolved.
     static let reconcile = "reconcile"
+    /// `HolderExitParker` parking a holder session whose job ended while the
+    /// daemon ran: the end-edge counterpart of the reconcile rail's park of a
+    /// holder row it finds over, at startup or on the reaper's hand-back, with
+    /// its own name so the record tells a park at the moment of the exit from
+    /// one found later (`docs/specs/2026-11-30-holder-exit-park-design.md`).
+    static let holderExit = "holder-exit"
     /// The paste path of a prompt parked at worktree creation: the coordinator
     /// typing the operator's own words into the primary agent once its
     /// `SessionStart` hook has fired.

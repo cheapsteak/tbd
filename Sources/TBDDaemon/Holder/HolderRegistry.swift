@@ -942,6 +942,14 @@ actor HolderRegistry {
         adoptedProcesses[terminalID] = process
     }
 
+    /// Marks a session let go for `reason`, as a park or a teardown would.
+    /// Test-facing; production never calls it. It exists for the same reason
+    /// as `recordAdoptedProcessForTesting`: each production path that marks a
+    /// let-go first ends or abandons a real holder.
+    func markLetGoForTesting(_ terminalID: UUID, reason: LetGoReason) {
+        markLetGo(terminalID, reason: reason)
+    }
+
     // MARK: - The reader-count assertion
 
     /// Who the daemon's explicit reader state says is on a session's pty right

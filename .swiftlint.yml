@@ -560,6 +560,7 @@ custom_rules:
       - "Sources/TBDDaemon/Server/RPCRouter\\+DevServerHandlers\\.swift"      # server.start / server.stop; spawns and closes server tabs under their row, which covers every server in the call
       - "Sources/TBDDaemon/Lifecycle/HibernationCoordinator\\.swift"          # park/wake engine: RPC rows plus the auto-hibernate rails' entry points; the running-shell move of terminal.migrateTransport
       - "Sources/TBDDaemon/Lifecycle/HibernationCoordinator\\+Holder\\.swift"  # the holder legs of park, wake and profile swap; covered by the same rows as HibernationCoordinator
+      - "Sources/TBDDaemon/Lifecycle/HolderExitParker\\.swift"                # the holder-exit rail's entry point; writes its row, then parks through parkEndedHolderRow
       - "Sources/TBDDaemon/Daemon\\.swift"                                    # composition root: hands the limit-resume rail its courier-backed send, which LimitResumeActuator records under the rail's row; hands the delivery verifier its re-send, recorded against the send's row
       # The shared lifecycle internals and phases. They stay deliberately
       # silent — `worktree.archive` and the reconcile sweep both reach them, and
@@ -578,7 +579,8 @@ custom_rules:
     # its row (`disposeHolder`), and writing input into one
     # (`HolderInjectionCourier.deliver`) — plus `setHibernated`, the park's
     # record, and `parkEndedHolderRow`, the same record written with a
-    # compare-and-set, which the reconcile rail's holder arm writes through.
+    # compare-and-set, which the reconcile rail's holder arm and the
+    # holder-exit rail write through.
     #
     # With them, the wrappers that act on ONE session and leave the row to
     # their caller, so a new caller of one is as unrecorded as a new caller of
