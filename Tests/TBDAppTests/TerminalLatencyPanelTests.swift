@@ -54,6 +54,24 @@ struct TerminalLatencyPanelTests {
         return (pair[0], pair[1])
     }
 
+    /// A live descriptor no write can land on, to vend in place of the pty:
+    /// the read end of a pipe, which `write(2)` refuses with `EBADF`.
+    /// `heldOpen` is the write end, kept only so the vended end never reaches
+    /// the end of its output. Close it after the panel's teardown, never
+    /// before.
+    ///
+    /// Not `/dev/null`: a read there ends at once, and a panel whose output
+    /// ends hands its session back, withdrawing the probe these rows drive at
+    /// a moment that races the test.
+    private func makeUnwritableSessionPipe() throws -> (vended: Int32, heldOpen: Int32) {
+        var fds: [Int32] = [-1, -1]
+        try #require(pipe(&fds) == 0)
+        // Close-on-exec at creation, so no sibling suite's child inherits
+        // either end.
+        for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        return (vended: fds[0], heldOpen: fds[1])
+    }
+
     private func readAvailable(from fd: Int32, within milliseconds: Int32 = 200) -> Data {
         var out = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -297,9 +315,10 @@ struct TerminalLatencyPanelTests {
     /// of it was an `echolost` line blaming the transport.
     @Test("a probe whose write reaches no transport is refused as unwritable")
     func probeOnAnUnwritablePanelIsRefused() async throws {
-        let readOnly = Darwin.open("/dev/null", O_RDONLY)
-        try #require(readOnly >= 0)
-        let panel = try await makePanel(vending: readOnly)
+        let session = try makeUnwritableSessionPipe()
+        // Declared before the panel's teardown, so it runs after it.
+        defer { Darwin.close(session.heldOpen) }
+        let panel = try await makePanel(vending: session.vended)
         defer { panel.tearDown() }
 
         panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 12))
@@ -313,9 +332,10 @@ struct TerminalLatencyPanelTests {
     /// report a loss for bytes no transport was ever given.
     @Test("an unwritable probe leaves no pending token for the next request to lose")
     func unwritableProbeLeavesNoPendingToken() async throws {
-        let readOnly = Darwin.open("/dev/null", O_RDONLY)
-        try #require(readOnly >= 0)
-        let panel = try await makePanel(vending: readOnly)
+        let session = try makeUnwritableSessionPipe()
+        // Declared before the panel's teardown, so it runs after it.
+        defer { Darwin.close(session.heldOpen) }
+        let panel = try await makePanel(vending: session.vended)
         defer { panel.tearDown() }
 
         panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 1))

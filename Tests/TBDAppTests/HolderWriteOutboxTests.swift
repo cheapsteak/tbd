@@ -125,10 +125,12 @@ struct HolderWriteOutboxTests {
         // suites run in parallel in one process and a closed number can be
         // reissued to a stranger's file before the write below runs. It is not
         // closed here either — the panel's reader owns it and closes it on the
-        // way out, exactly as it owns the vended pty in the other rows.
-        let readOnly = Darwin.open("/dev/null", O_RDONLY)
-        try #require(readOnly >= 0)
-        let panel = try await makeHolderPanel(vending: readOnly)
+        // way out, exactly as it owns the vended pty in the other rows. Its
+        // write end is held until after the panel's teardown, which this
+        // `defer`, declared first, runs after.
+        let session = try makeUnwritableSessionPipe()
+        defer { Darwin.close(session.heldOpen) }
+        let panel = try await makeHolderPanel(vending: session.vended)
         defer { panel.tearDown() }
         let handler = try #require(
             panel.state.terminalInjections.registeredHandlerForTesting(
@@ -206,6 +208,24 @@ struct HolderWriteOutboxTests {
     }
 
     // MARK: - The fixture
+
+    /// A live descriptor no write can land on, to vend in place of the pty:
+    /// the read end of a pipe, which `write(2)` refuses with `EBADF`.
+    /// `heldOpen` is the write end, kept only so the vended end never reaches
+    /// the end of its output. Close it after the panel's teardown, never
+    /// before.
+    ///
+    /// Not `/dev/null`: a read there ends at once, and a panel whose output
+    /// ends hands its session back, withdrawing the injection claim this row
+    /// drives at a moment that races the test.
+    private func makeUnwritableSessionPipe() throws -> (vended: Int32, heldOpen: Int32) {
+        var fds: [Int32] = [-1, -1]
+        try #require(pipe(&fds) == 0)
+        // Close-on-exec at creation, so no sibling suite's child inherits
+        // either end.
+        for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        return (vended: fds[0], heldOpen: fds[1])
+    }
 
     /// The panel wired the way production wires one, attached to a real pty
     /// master. `startHolderClient` is the production attach path, so the drain
