@@ -392,6 +392,9 @@ struct HolderInjectionRoutingTests {
         }
         #expect(reason.contains("its session has ended"))
         #expect(reason.contains("nothing was typed"))
+        // The park is promised only to a tab that has a session to resume:
+        // an agent row with no session ID is not parked.
+        #expect(reason.contains("with a session to resume parks itself"))
         #expect(!reason.contains("holds no descriptor"))
         #expect(harness.directWrites.isEmpty)
     }
