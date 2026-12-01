@@ -707,8 +707,8 @@ jobs:
           # A base ref that will not resolve cannot be told apart from "this PR
           # changed nothing", so it resolves to the conservative answer and says
           # so loudly. One PR rebuilding more than it had to is cheap; a wrong
-          # `true` spends 1.5 GB of a 10 GB store and evicts main's entry for
-          # everyone.
+          # `true` spends about 1.7 GB of a 10 GB store and evicts main's entry
+          # for everyone.
           if ! git rev-parse --verify --quiet "origin/$BASE_REF" >/dev/null; then
             echo "::warning::origin/$BASE_REF is absent, so this run cannot tell whether it touched a first-party library; it will not save a cache."
             decide false "origin/$BASE_REF absent"
@@ -815,8 +815,8 @@ jobs:
       #    (docs/specs/2026-08-16-remote-verification-valve-design.md) dispatches
       #    this workflow against an inert `preflight/` ref, which is nobody's
       #    branch and nobody's base and which the preflight sweep then deletes,
-      #    so no later run can ever read what that entry cost 1.5 GB to store.
-      #    That was 77 of the 475.
+      #    so no later run can ever read what that entry cost about 1.7 GB to
+      #    store. That was 77 of the 475.
       #  - A `pull_request` entry is created on that PR's merge ref, so only that
       #    same PR can read it. Those were 317 of the 475, and four of the six
       #    entries in the store — which is what pushes main's entry, the one
@@ -862,14 +862,16 @@ jobs:
           # variables GitHub sets differ every time, so all seven steps of run
           # 46475007013 that ran SwiftPM evaluated the manifests afresh, the two
           # that read the restored cache among them. Its `artifacts/` holds the
-          # 16 MB libghostty-vt download, read only when `.build/artifacts`
-          # lacks the binary.
+          # 16 MB libghostty-vt download, which SwiftPM reads only when it
+          # downloads the artifact: when `.build/workspace-state.json` records
+          # no checksum for it, or one that differs from the manifest's.
           #
           # What leaving it out costs: when the repair step below discards the
           # clones, the resolve after it fetches every dependency from GitHub,
           # about 600 MB, rather than copying them from a restored shared cache.
           # The flake fixer's verification tree, which has no `.build` of its
-          # own, fetches them the same way.
+          # own, copies the clones from its session tree's restored `.build`
+          # instead (its build step in `flake-fixer.yml` says how).
           #
           # This list is part of every entry's identity: `actions/cache` hashes
           # it into an entry's version, and a step that spells another list

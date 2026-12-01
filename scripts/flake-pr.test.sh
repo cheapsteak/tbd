@@ -1141,6 +1141,16 @@ verify_in_tree() {
 }
 test_every_test_running_verifier_step_runs_in_the_verification_tree() { check "builds, baseline and stress run in the verification tree" verify_in_tree 'working-directory: ${{ runner.temp }}/flakefix-verify' 'working-directory: ${{ env.VT }}'; }
 
+# The verification tree's build starts from a copy of the session tree's
+# dependency clones, so it fetches none of them from GitHub inside its bound.
+clones_seeded() {
+  step "$1" fix "Build the verification tree" | awk '
+    index($0, "cp -cR \"$GITHUB_WORKSPACE/.build/repositories\" .build/") { c = NR }
+    index($0, "\"$VS/scripts/swift-safe\" build --build-tests") { b = NR }
+    END { exit !(c && b && c < b) }'
+}
+test_the_verification_tree_starts_from_the_session_trees_clones() { check "the verification tree's build copies the session tree's clones first" clones_seeded 'cp -cR "$GITHUB_WORKSPACE/.build/repositories" .build/' 'true'; }
+
 applied_first() {
   local s block
   for s in "Stress try 1" "Stress try 2"; do
