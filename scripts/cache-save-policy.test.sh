@@ -828,15 +828,50 @@ path_list_verdict() {
   echo "one list"
 }
 
-# The workflow file $1 with the entry $3 put at the head of the `path:` block of
-# the step named $2.
+# The workflow file $1 with the entry $3 put into the `path:` block of the step
+# named $2: at its head (the default), at its tail with $4 `tail`, or with $4
+# `second` right after its first entry, which is the middle of a list of two or
+# more and the tail of a list of one.
 add_cache_path() {
-  awk -v name="      - name: $2" -v extra="            $3" '
+  awk -v name="      - name: $2" -v extra="            $3" -v at="${4:-head}" '
     $0 == name { found = 1 }
     found && /^      - / && $0 != name { found = 0 }
+    inpath && /^            [^ ]/ && at == "second" && ++n == 2 { print extra; inpath = 0 }
+    inpath && !/^            [^ ]/ { print extra; inpath = 0 }
     { print }
-    found && $0 == "          path: |" { print extra; found = 0 }
+    found && $0 == "          path: |" { found = 0; if (at == "head") print extra; else { inpath = 1; n = 0 } }
+    END { if (inpath) print extra }
   ' "$1"
+}
+
+# Each of the four primary steps given the entry $2 at position $1 of its
+# `path:` list (head, tail or second, as add_cache_path takes them), in turn,
+# over the workflows $3 (test.yml), $4 (nightly.yml) and $5 (flake-fixer.yml).
+# Each mutated step must list exactly $6, and the check must name it.
+check_each_step_drift() {
+  local at="$1" extra="$2" test_wf="$3" nightly_wf="$4" fixer_wf="$5" want="$6" d
+  d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
+  FIXTURE_ROOTS+=("$d")
+  add_cache_path "$test_wf" "$RESTORE_STEP_NAME" "$extra" "$at" > "$d/restore.yml"
+  add_cache_path "$test_wf" "$SAVE_STEP_NAME" "$extra" "$at" > "$d/save.yml"
+  add_cache_path "$nightly_wf" "$READ_ONLY_RESTORE_STEP_NAME" "$extra" "$at" > "$d/nightly.yml"
+  add_cache_path "$fixer_wf" "$READ_ONLY_RESTORE_STEP_NAME" "$extra" "$at" > "$d/flake-fixer.yml"
+  assert_eq "mutation ($at): the mutated restore lists it there" "$want" \
+    "$(cache_path_list "$d/restore.yml" "$RESTORE_STEP_NAME")"
+  assert_eq "mutation ($at): the mutated save lists it there" "$want" \
+    "$(cache_path_list "$d/save.yml" "$SAVE_STEP_NAME")"
+  assert_eq "mutation ($at): the mutated nightly restore lists it there" "$want" \
+    "$(cache_path_list "$d/nightly.yml" "$READ_ONLY_RESTORE_STEP_NAME")"
+  assert_eq "mutation ($at): the mutated flake-fixer restore lists it there" "$want" \
+    "$(cache_path_list "$d/flake-fixer.yml" "$READ_ONLY_RESTORE_STEP_NAME")"
+  assert_eq "mutation ($at): a restore with another list is caught" "the test.yml save differs" \
+    "$(path_list_verdict "$d/restore.yml" "$nightly_wf" "$fixer_wf")"
+  assert_eq "mutation ($at): a save with another list is caught" "the test.yml save differs" \
+    "$(path_list_verdict "$d/save.yml" "$nightly_wf" "$fixer_wf")"
+  assert_eq "mutation ($at): a nightly restore with another list is caught" "the nightly.yml restore differs" \
+    "$(path_list_verdict "$test_wf" "$d/nightly.yml" "$fixer_wf")"
+  assert_eq "mutation ($at): a flake-fixer restore with another list is caught" "the flake-fixer.yml restore differs" \
+    "$(path_list_verdict "$test_wf" "$nightly_wf" "$d/flake-fixer.yml")"
 }
 
 # WHICH FILES the entry holds. An entry saved under one `path:` list is
@@ -847,40 +882,42 @@ add_cache_path() {
 # keep them agreeing while it stored the dependency clones twice, which only
 # the pin sees.
 test_every_step_on_this_cache_spells_one_path_list() {
-  local d shared="$SHARED_CACHE_PATH"
+  local d at shared="$SHARED_CACHE_PATH" third='.swiftpm'
   assert_eq "the four primary steps on this cache spell one path list" "one list" "$(path_list_verdict)"
   assert_eq "and that list is $CACHE_PATH_LIST alone" "$CACHE_PATH_LIST" \
     "$(cache_path_list "$WORKFLOW" "$RESTORE_STEP_NAME")"
   d="$(mktemp -d "${TMPDIR:-/tmp}/cache-save-policy.XXXXXX")"
   FIXTURE_ROOTS+=("$d")
-  # MUTATION: each of the four steps given the shared cache as well, in turn.
-  add_cache_path "$WORKFLOW" "$RESTORE_STEP_NAME" "$shared" > "$d/restore.yml"
-  assert_contains "mutation: the mutated restore really lists it" \
-    "$(cache_path_list "$d/restore.yml" "$RESTORE_STEP_NAME")" "$shared"
-  assert_eq "mutation: a restore with another list is caught" "the test.yml save differs" \
-    "$(path_list_verdict "$d/restore.yml")"
-  add_cache_path "$WORKFLOW" "$SAVE_STEP_NAME" "$shared" > "$d/save.yml"
-  assert_eq "mutation: a save with another list is caught" "the test.yml save differs" \
-    "$(path_list_verdict "$d/save.yml")"
-  add_cache_path "$NIGHTLY_WORKFLOW" "$READ_ONLY_RESTORE_STEP_NAME" "$shared" > "$d/nightly.yml"
-  assert_eq "mutation: a nightly restore with another list is caught" "the nightly.yml restore differs" \
-    "$(path_list_verdict "$WORKFLOW" "$d/nightly.yml")"
-  add_cache_path "$FLAKE_FIXER_WORKFLOW" "$READ_ONLY_RESTORE_STEP_NAME" "$shared" > "$d/flake-fixer.yml"
-  assert_eq "mutation: a flake-fixer restore with another list is caught" "the flake-fixer.yml restore differs" \
-    "$(path_list_verdict "$WORKFLOW" "$NIGHTLY_WORKFLOW" "$d/flake-fixer.yml")"
+  # MUTATION: each of the four steps given the shared cache as well, in turn,
+  # at the head of its list and then at its tail, which an extractor that reads
+  # only the first entry cannot see.
+  check_each_step_drift head "$shared" "$WORKFLOW" "$NIGHTLY_WORKFLOW" "$FLAKE_FIXER_WORKFLOW" \
+    "$shared"$'\n'"$CACHE_PATH_LIST"
+  check_each_step_drift tail "$shared" "$WORKFLOW" "$NIGHTLY_WORKFLOW" "$FLAKE_FIXER_WORKFLOW" \
+    "$CACHE_PATH_LIST"$'\n'"$shared"
   # MUTATION: a step renamed out from under the check, which must not read as
   # agreement.
   replace_text "$NIGHTLY_WORKFLOW" "- name: $READ_ONLY_RESTORE_STEP_NAME" "- name: Restore the build cache" \
     > "$d/renamed.yml"
   assert_eq "mutation: a restore the check cannot find is caught" "missing the nightly.yml restore" \
     "$(path_list_verdict "$WORKFLOW" "$d/renamed.yml")"
-  # MUTATION: the shared cache added to all four, which they agree on and only
-  # the pin catches.
-  add_cache_path "$d/restore.yml" "$SAVE_STEP_NAME" "$shared" > "$d/all.yml"
-  assert_eq "mutation: the shared cache in all four steps still agrees" "one list" \
-    "$(path_list_verdict "$d/all.yml" "$d/nightly.yml" "$d/flake-fixer.yml")"
-  assert_ne "mutation: the shared cache in all four steps is caught by the pin" "$CACHE_PATH_LIST" \
-    "$(cache_path_list "$d/all.yml" "$RESTORE_STEP_NAME")"
+  # MUTATION: the shared cache added to all four, at the head and then at the
+  # tail, which they agree on and only the pin catches.
+  for at in head tail; do
+    add_cache_path "$WORKFLOW" "$RESTORE_STEP_NAME" "$shared" "$at" > "$d/$at-restore.yml"
+    add_cache_path "$d/$at-restore.yml" "$SAVE_STEP_NAME" "$shared" "$at" > "$d/$at-test.yml"
+    add_cache_path "$NIGHTLY_WORKFLOW" "$READ_ONLY_RESTORE_STEP_NAME" "$shared" "$at" > "$d/$at-nightly.yml"
+    add_cache_path "$FLAKE_FIXER_WORKFLOW" "$READ_ONLY_RESTORE_STEP_NAME" "$shared" "$at" > "$d/$at-flake-fixer.yml"
+    assert_eq "mutation ($at): the shared cache in all four steps still agrees" "one list" \
+      "$(path_list_verdict "$d/$at-test.yml" "$d/$at-nightly.yml" "$d/$at-flake-fixer.yml")"
+    assert_ne "mutation ($at): the shared cache in all four steps is caught by the pin" "$CACHE_PATH_LIST" \
+      "$(cache_path_list "$d/$at-test.yml" "$RESTORE_STEP_NAME")"
+  done
+  # MUTATION: over four steps that agree on two entries, the tail mutants
+  # above, each given a third between the two in turn, which an extractor that
+  # reads only the first and last entries cannot see.
+  check_each_step_drift second "$third" "$d/tail-test.yml" "$d/tail-nightly.yml" "$d/tail-flake-fixer.yml" \
+    "$CACHE_PATH_LIST"$'\n'"$third"$'\n'"$shared"
 }
 
 # The value written on the line of the key $3 in the step named $2 of the

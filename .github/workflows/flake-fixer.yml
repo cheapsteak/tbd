@@ -394,10 +394,9 @@ jobs:
       # The `path:` list is test.yml's, spelled the same: `actions/cache` hashes
       # it into each entry's version, so a step with any other list restores
       # nothing. `scripts/cache-save-policy.test.sh` fails when they differ, and
-      # test.yml's restore step says why the entry holds `.build` alone. With
-      # no copy of SwiftPM's shared cache in it, the verification tree, which
-      # has no `.build` of its own, fetches its dependencies from GitHub
-      # (about 600 MB) in its cold build below.
+      # test.yml's restore step says why the entry holds `.build` alone. The
+      # verification tree, which has no `.build` of its own, takes a copy of
+      # this tree's dependency clones before its cold build below.
       - name: Restore SwiftPM build cache (read-only)
         if: steps.pick.outputs.attempted == 'true'
         uses: actions/cache/restore@v4
@@ -419,11 +418,40 @@ jobs:
         timeout-minutes: 22
         run: scripts/swift-safe build --build-tests
 
+      # The verification tree has no `.build`, so its build resolves every
+      # dependency. It starts from a copy of the session tree's clones,
+      # `.build/repositories`, which the build above leaves holding every
+      # pinned revision, whether the cache restored them or SwiftPM fetched
+      # them. SwiftPM uses a clone that already holds the pinned revision and
+      # fetches nothing (`performLookup` in SwiftPM 6.3.3's
+      # `RepositoryManager.swift`), then makes each checkout from it. Without
+      # the copy it fetches them from GitHub, about 600 MB: run logs measured
+      # about 26 s for that against 7 s to copy them from a local cache, and
+      # this step has passed with 4 s of its 22 minutes left (run
+      # 46155521632).
+      #
+      # Each clone is a bare `git clone --mirror` with no alternates, and
+      # `cp -c` clones each file on APFS (copying where it cannot), so the
+      # copy is this tree's own: nothing written to the session tree later
+      # reaches it. It is taken before any session runs, and the tree's
+      # digest, taken before session 1, covers it.
+      #
+      # The libghostty-vt binary still downloads, about 3 s. SwiftPM skips
+      # that download only when `.build/workspace-state.json` records the
+      # manifest's checksum for it, and it hashes only the downloaded
+      # archive, which it deletes once it has unpacked it. The session tree
+      # holds the unpacked binary alone, so seeding it would mean writing
+      # that record by hand, which skips the checksum check instead of
+      # passing it.
       - name: Build the verification tree (cold)
         if: steps.pick.outputs.attempted == 'true'
         timeout-minutes: 22
         working-directory: ${{ runner.temp }}/flakefix-verify
-        run: '"$VS/scripts/swift-safe" build --build-tests'
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          cp -cR "$GITHUB_WORKSPACE/.build/repositories" .build/
+          "$VS/scripts/swift-safe" build --build-tests
 
       # §6.3: 20 test-alone iterations on main, which choose the scope and size
       # N. More than two excluded iterations abort the attempt before any
