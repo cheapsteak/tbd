@@ -8,9 +8,10 @@ shows its last screen and stays parked until a person wakes it: the Wake
 button, or for a Claude tab a send from the composer or the phone. A send
 restarts the session with the message as its first prompt.
 
-The daemon already parks these rows when it starts and when someone runs
-`tbd cleanup` (`WorktreeLifecycle+Reconcile`, `sweepTerminals`). This design
-does the same thing earlier: when the job ends.
+Reconcile already parks these rows later: at daemon start, on `tbd cleanup`,
+and when the reaper hands back a row whose holder and job are both gone
+(`WorktreeLifecycle+Reconcile`). This design parks them when the job ends, and
+makes the app hand an open tab's session back so that moment is seen.
 
 ## The problem
 
@@ -39,23 +40,36 @@ Every consumer of the row then treats a dead session as a live one:
   has ended… Close the tab, then reopen it from Session History → Closed
   Terminals".
 
-The row stays this way until the next daemon start or `tbd cleanup`, whose
-reconcile pass parks it. So the same fact, a job that has ended, gives two
-different row states, depending on whether the daemon was running at that
-moment.
+Reconcile repairs the row later, by one of two paths:
+
+- **The startup pass and `tbd cleanup`** (`sweepTerminals`).
+- **The reaper's hand-back.** The reaper sweeps every 60 seconds. When it
+  finds a row whose holder and job are both gone, it hands the row to
+  `WorktreeLifecycle.reconcileHolderRowAfterJobGone` (`AgentReaper.onHolderJobGone`).
+
+Both paths park a row that has a session to resume, with reason `.recovery`,
+and delete any other row. That leaves three gaps:
+
+- Sends fail for up to a minute after the job ends.
+- `.recovery` is a park that opening the worktree or the tab undoes, so a
+  session the person ended on purpose starts again when they look at it.
+- An open tab is never repaired. While the app holds the session's pty, its
+  holder stays alive, so the reaper keeps the row, and the startup pass keeps a
+  row with a viewer attached.
 
 Field evidence: during one `tbd update`, macOS killed 31 sessions. The new
 daemon started at 13:55:53, adopted 17 of those holders while they were still
 alive, and saw them die at 13:55:54–55. Its startup reconcile had already run,
-so all 17 rows stayed live-looking for a day. Sends to them from the phone
-failed with the error above. `tbd cleanup` parked all 17.
+and that build had no reaper hand-back, so all 17 rows stayed live-looking for a
+day. Sends to them from the phone failed with the error above. `tbd cleanup`
+parked all 17.
 
 ## What a person sees
 
 - **Which tabs.** A Claude or Codex tab whose row has a session to resume
   (`Terminal.recoveryResumePlan` is non-nil). That is the same set the startup
   reconcile parks. Shell tabs, dev-server tabs and tabs with no session ID keep
-  their current behavior.
+  their current behavior: the reaper's hand-back deletes their rows.
 - **When.** About a second after the job ends, whether or not the tab is open in
   the app.
 - **What the tab shows.** The session's last screen, frozen under the usual
@@ -142,14 +156,18 @@ reader is suspended. A suspended reader never reaches the end of the output, so
 the end edge above does not fire. Without more, an open tab freezes on its last
 screen, and sends to it fail, until the app hands the session back.
 
-So the app hands the session back when its own output ends:
+So the app hands the session back when its own output ends, for a tab the
+daemon will park:
 
 - `HolderStreamReader` (`TBDApp/Terminal/HolderAttachClient.swift`) reports
   when its read loop ended by itself — end of file, `EIO` or `POLLHUP` — and
   not because `stop()` asked it to.
-- On that report, `TerminalPanelView`'s coordinator runs its existing
-  `detachHolderSession`, which waits for the reader to close, captures the
-  screen as the handback preamble and sends `pane.detach`.
+- On that report, `TerminalPanelView`'s coordinator checks the tab's row with
+  `Terminal.hasRecoverableAgentSession`. That is the rule
+  `Terminal.recoveryResumePlan` applies, moved to `TBDShared` so the app and
+  the daemon read one statement of it. For such a tab, the coordinator runs its
+  existing `detachHolderSession`, which waits for the reader to close, captures
+  the screen as the handback preamble and sends `pane.detach`.
 - The daemon resumes its own reader. The reader drains what is left, reaches the
   end of the output, and the end edge parks the row. The hibernation delta then
   flips the tab to its parked view, whose snapshot is the screen the panel
@@ -157,8 +175,11 @@ So the app hands the session back when its own output ends:
 
 A job can close its terminal and keep running. Its holder then answers "alive",
 the registry keeps its reader, nothing is parked, and the tab keeps its last
-screen, as it does today. A tab that is not resumable, such as a shell tab,
-also keeps its last screen.
+screen, as it does today. A tab that is not resumable, such as a shell tab, is
+not handed back and keeps its last screen, as it does today. Handing it back
+would end it: its holder winds down once the daemon confirms the exit, and the
+reaper's hand-back then deletes a row with nothing to resume, which would
+remove a tab the person is looking at.
 
 ### Clearer error text
 
@@ -187,8 +208,12 @@ Daemon:
 
 App:
 
-- A reader whose loop ends by itself calls the handback.
-- A reader stopped by `stop()` does not.
+- A reader whose loop ends by itself reports it, and a Claude tab with a
+  session hands its session back.
+- A reader stopped by `stop()` does not report.
+- Output that ends while the attach's acknowledgement is in flight is handed
+  back once the acknowledgement lands.
+- A shell tab whose output ends is not handed back.
 
 ## Rollout
 
@@ -208,14 +233,11 @@ resource; it writes a state on an existing row, so no reconciler is added.
   would park first when the registry remembers the exit. The sidebar and the
   phone's list would still show the session as running, even working, until
   then.
-- **Run the reconcile's holder pass on a timer.** It could be up to an interval
-  late, and it asks every holder each round. The holder transport design
-  rejects a timer for the same moment: the end of the output is an edge, not a
+- **Rely on the reaper's hand-back.** It is up to a minute late, it parks with
+  `.recovery`, and it never repairs an open tab. The holder transport design
+  rejects a timer for this moment: the end of the output is an edge, not a
   state a sweep can sample.
 - **Park with `.recovery`, as the startup reconcile does.** Opening the tab would
   restart a session the person ended on purpose.
-- **Delete rows that have nothing to resume, as the startup reconcile does.** A
-  shell tab would vanish when its shell exits, which removes something a person
-  is looking at.
 - **Fix only the daemon side.** An open tab is the common place for a person to
   end a session, and it would keep freezing until the app handed it back.
