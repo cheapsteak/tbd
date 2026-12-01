@@ -155,7 +155,7 @@ struct HolderClaimReconcileLiveTests {
         let viewer = try await fixture.attachAViewer(attachSeq: Self.attachSeq)
         let suspended = try #require(await registry.reader(for: terminalID))
         let generation = viewer.generation
-        let preamble = viewer.terminal.snapshot()
+        let preamble = try viewer.terminal.snapshot()
         viewer.close()
 
         let barrier = ReentryBarrier()
@@ -252,7 +252,7 @@ struct HolderClaimReconcileLiveTests {
             try response.decodeResult(AttachRequestResult.self).generation)
         let (vendedFD, _) = try SidecarTestSupport.receiveVend(from: harness.appSide)
         #expect(vendedFD >= 0)
-        let viewer = Viewer(
+        let viewer = try Viewer(
             ptyFD: vendedFD, generation: generation,
             terminal: ViewerTerminal(columns: 80, rows: 24))
         defer { viewer.close() }

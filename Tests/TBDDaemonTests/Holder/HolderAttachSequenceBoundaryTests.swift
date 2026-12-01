@@ -1,8 +1,10 @@
 import Clocks
 import Darwin
 import Foundation
-import SwiftTerm
-// Scoped, beside SwiftTerm: only the writer's overlong-sequence opener.
+// Scoped: a headless viewer to replay a snapshot into, and the writer's
+// overlong-sequence opener.
+import class TBDGhosttyCore.GhosttyTerminal
+import struct TBDGhosttyCore.GhosttyTerminalCallbacks
 import enum TBDGhosttyCore.GhosttySnapshotWriter
 import Testing
 import TestSupport
@@ -105,8 +107,8 @@ import TestSupport
         defer { close(vended) }
         let preamble = await harness.reader.snapshotPreamble()
 
-        let viewer = ViewerTerminal(columns: 40, rows: 8)
-        viewer.feed(preamble)
+        let viewer = try ViewerTerminal(columns: 40, rows: 8)
+        viewer.ingestSnapshot(preamble)
         viewer.feed(Self.readAvailable(from: vended))
         let painted = viewer.screenText()
 
@@ -170,8 +172,8 @@ import TestSupport
 
         #expect(waited == .zero, "the libghostty attach waited \(waited) for the child's sequence")
         #expect(abandoned == 0, "the libghostty attach logged a wait it should never have started")
-        let viewer = ViewerTerminal(columns: 40, rows: 8)
-        viewer.feed(preamble)
+        let viewer = try ViewerTerminal(columns: 40, rows: 8)
+        viewer.ingestSnapshot(preamble)
         let painted = viewer.screenText()
         #expect(painted.contains("BEFORE"), "the viewer painted: \(painted.debugDescription)")
         #expect(!painted.contains("never-ends"), "the viewer printed the open title: \(painted.debugDescription)")
@@ -199,8 +201,8 @@ import TestSupport
             !preamble.suffix(GhosttySnapshotWriter.overlongSequenceSink.count)
                 .elementsEqual(GhosttySnapshotWriter.overlongSequenceSink),
             "the snapshot ends in the opener that drops the rest, so the attach did not wait")
-        let viewer = ViewerTerminal(columns: 40, rows: 8)
-        viewer.feed(preamble)
+        let viewer = try ViewerTerminal(columns: 40, rows: 8)
+        viewer.ingestSnapshot(preamble)
         viewer.feed(Self.readAvailable(from: vended))
         let painted = viewer.screenText()
         #expect(painted.contains("BEFORE"), "the viewer painted: \(painted.debugDescription)")
@@ -264,8 +266,8 @@ import TestSupport
             preamble.suffix(GhosttySnapshotWriter.overlongSequenceSink.count)
                 .elementsEqual(GhosttySnapshotWriter.overlongSequenceSink),
             "a snapshot inside a sequence too long to carry should end with the opener that drops the rest")
-        let viewer = ViewerTerminal(columns: 40, rows: 8)
-        viewer.feed(preamble)
+        let viewer = try ViewerTerminal(columns: 40, rows: 8)
+        viewer.ingestSnapshot(preamble)
         let painted = viewer.screenText()
         #expect(painted.contains("BEFORE"), "the viewer painted: \(painted.debugDescription)")
         #expect(!painted.contains("tttt"), "the viewer printed the open title: \(painted.debugDescription)")
@@ -526,31 +528,33 @@ import TestSupport
         }
     }
 
-    /// A terminal that has never seen the session, for replaying a snapshot
-    /// into. `Terminal.tdel` is weak, so the delegate is held here.
+    /// A headless libghostty terminal that has never seen the session, for
+    /// replaying a snapshot into. It has no callbacks, so it answers nothing.
     private final class ViewerTerminal {
-        private let terminal: SwiftTerm.Terminal
-        private let delegate = SilentDelegate()
+        private let terminal: GhosttyTerminal
 
-        init(columns: Int, rows: Int) {
-            terminal = SwiftTerm.Terminal(
-                delegate: delegate, options: TerminalOptions(cols: columns, rows: rows))
+        init(columns: Int, rows: Int) throws {
+            terminal = try GhosttyTerminal(
+                cols: columns, rows: rows, scrollbackLines: 500, callbacks: GhosttyTerminalCallbacks())
         }
 
+        /// The snapshot, fed muted, as the app's engine ingests one.
+        func ingestSnapshot(_ data: Data) {
+            terminal.isMuted = true
+            terminal.feed([UInt8](data)[...])
+            terminal.isMuted = false
+        }
+
+        /// What the viewer reads from the pty after the snapshot.
         func feed(_ data: Data) {
-            terminal.terminalLock.withLock { terminal.feed(byteArray: [UInt8](data)) }
+            terminal.feed([UInt8](data)[...])
         }
 
+        /// Every row of the viewport, trailing blanks trimmed.
         func screenText() -> String {
-            terminal.terminalLock.withLock {
-                (0..<terminal.rows)
-                    .map { terminal.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
-                    .joined(separator: "\n")
+            terminal.withLocked { state in
+                (0..<state.rows).map { state.lineText($0) }.joined(separator: "\n")
             }
         }
-    }
-
-    private final class SilentDelegate: TerminalDelegate {
-        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {}
     }
 }
