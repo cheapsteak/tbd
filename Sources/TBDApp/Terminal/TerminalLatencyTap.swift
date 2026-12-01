@@ -44,12 +44,13 @@ import os
 /// otherwise, and neither belongs under a lock the IO thread holds per chunk.
 ///
 /// The echo search is outside it too, and for the same reason: the main thread
-/// takes this same unfair lock from `viewWillDraw`, so anything proportional to
-/// a chunk's size must not run while the IO thread holds it. `noteChunk`
-/// therefore *snapshots* the pending echo under the lock, searches outside it,
-/// and re-acquires to commit — committing only if the pending echo is still the
-/// one it snapshotted, since `armEcho` can land in that window. Two searches
-/// never race each other: one panel's chunks arrive on one IO thread.
+/// takes this same unfair lock as each draw begins (`noteDrawWillBegin`), so
+/// anything proportional to a chunk's size must not run while the IO thread
+/// holds it. `noteChunk` therefore *snapshots* the pending echo under the
+/// lock, searches outside it, and re-acquires to commit — committing only if
+/// the pending echo is still the one it snapshotted, since `armEcho` can land
+/// in that window. Two searches never race each other: one panel's chunks
+/// arrive on one IO thread.
 final class TerminalLatencyTap: @unchecked Sendable {
     /// How many un-drawn chunk timestamps one panel keeps. TBD feeds panels
     /// for unselected worktrees that never draw, so the ring is what bounds an
@@ -282,7 +283,7 @@ final class TerminalLatencyTap: @unchecked Sendable {
     /// Naive substring search. The needle is a handful of bytes and the
     /// haystack is one terminal chunk, so nothing cleverer earns its
     /// complexity here — and its caller runs it on the IO thread with the
-    /// state lock RELEASED, so the main thread's `viewWillDraw` never waits
+    /// state lock RELEASED, so a draw starting on the main thread never waits
     /// behind a scan proportional to a chunk.
     private static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
         guard !needle.isEmpty, haystack.count >= needle.count else { return false }

@@ -3,12 +3,12 @@ import Foundation
 /// What a terminal engine tells the coordinator that runs it.
 ///
 /// **Every method arrives on the main thread.** That includes the ones a parse
-/// provokes: SwiftTerm hops each callback through `TerminalView.onMain`, an
-/// unconditional `DispatchQueue.main.async`, so a callback the IO thread's
-/// parse produces is queued on main during the parse and delivered a later
-/// main-queue turn. Which turn matters in two places, and each is written on
-/// the method it governs: `engine(_:send:)` for parser replies, and the ingest
-/// mute that `TerminalEngine.ingestSnapshot(_:)` holds.
+/// provokes: the engine hops each callback to main with an unconditional
+/// `DispatchQueue.main.async`, so a callback the IO thread's parse produces is
+/// queued on main during the parse and delivered a later main-queue turn.
+/// Which turn matters in two places, and each is written on the method it
+/// governs: `engine(_:send:)` for parser replies, and the ingest mute that
+/// `TerminalEngine.ingestSnapshot(_:)` holds.
 ///
 /// **What the engine swallows before it gets here.** While a snapshot preamble
 /// is being ingested, `send`, `sizeChanged`, `engineBell` and `clipboardCopy`

@@ -62,7 +62,7 @@ import os
 ///
 /// The lag investigation closed off everything upstream with numbers: TBD's
 /// client parity with other emulators (#750), a main thread measured 83% idle
-/// during a confirmed lag episode, idle SwiftTerm IO threads, and tmux at
+/// during a confirmed lag episode, idle terminal IO threads, and tmux at
 /// 0.1–0.4% CPU. `sample` could follow the trail as far as
 /// `CA::Transaction::commit` and then lost it at the process boundary, with
 /// `WindowServer` at 57–66% CPU. The remaining hypothesis is that TBD's deep

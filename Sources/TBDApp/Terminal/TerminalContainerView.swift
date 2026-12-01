@@ -860,7 +860,7 @@ private struct MultiWorktreeCell: View {
             // Terminal placeholder content. The GeometryReader below
             // (only attached on the primary cell) measures this slot
             // specifically — excluding the header HStack and divider above
-            // — so MainAreaSizeKey reflects the actual SwiftTerm rendering
+            // — so MainAreaSizeKey reflects the actual terminal rendering
             // area, not the full grid cell.
             terminalContent
                 .background(

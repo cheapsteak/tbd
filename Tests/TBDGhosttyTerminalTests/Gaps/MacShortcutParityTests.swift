@@ -240,10 +240,9 @@ private func deliver(_ event: NSEvent, to view: GhosttyTerminalView) {
     view.keyDown(with: event)
 }
 
-/// The macOS shortcuts the app's SwiftTerm terminals answer with bytes of their own, through
-/// `TBDTerminalView`'s natural text editing and SwiftTerm's `keyDown` and `doCommand(by:)`. The
-/// libghostty view has to send the same bytes for the same keys, so a terminal behaves the same
-/// whichever engine draws it.
+/// The macOS shortcuts the terminal answers with bytes no key encoder would produce: the natural
+/// text-editing shortcuts, PageUp and PageDown, and the ⌘ keys no menu takes. Each test pins
+/// what the libghostty view does with its keys.
 @Suite(.fastPassBounded)
 @MainActor
 struct MacShortcutParityTests {
@@ -289,10 +288,10 @@ struct MacShortcutParityTests {
         }
     }
 
-    /// Only the one modifier: Shift, Control, or ⌘ and ⌥ together decline, as in
-    /// `TBDTerminalView`, and so do the keys on their own and other ⌘ and ⌥ keys, on either
-    /// screen. Fn-Delete on its own is one of them: iTerm2's preset sends Ctrl-D for it, which
-    /// ends the shell on an empty line, so it stays forward Delete.
+    /// Only the one modifier: Shift, Control, or ⌘ and ⌥ together decline, and so do the keys on
+    /// their own and other ⌘ and ⌥ keys, on either screen. Fn-Delete on its own is one of them:
+    /// iTerm2's preset sends Ctrl-D for it, which ends the shell on an empty line, so it stays
+    /// forward Delete.
     @Test(arguments: [false, true])
     func naturalTextEditingDeclinesOtherModifiersAndKeys(onAlternateScreen: Bool) throws {
         let cases: [(name: String, event: NSEvent)] = try [
@@ -319,8 +318,8 @@ struct MacShortcutParityTests {
     }
 
     /// AppKit offers ⌘ keys to `performKeyEquivalent` before any menu, and the view takes the
-    /// three ⌘ shortcuts there, as `TBDTerminalView` does, so a menu item with the same key does
-    /// not win. A ⌘ key that is not one of them goes on to the menus.
+    /// three ⌘ shortcuts there, so a menu item with the same key does not win. A ⌘ key that is
+    /// not one of them goes on to the menus.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func commandEditingShortcutsAreTakenAsKeyEquivalents() throws {
         let fixture = try ShortcutViewFixture()

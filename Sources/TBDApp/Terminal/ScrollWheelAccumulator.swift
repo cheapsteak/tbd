@@ -1,21 +1,16 @@
 import AppKit
 
 /// The scroll monitor's per-panel wheel state: whether it claims a scroll
-/// event, and how many SGR wheel reports that event becomes.
+/// event, and how many wheel reports that event becomes.
 ///
-/// `TerminalPanelRepresentable.Coordinator`'s monitor hand-encodes wheel
-/// reports because SwiftTerm's own `scrollWheel` cannot run in this
-/// embedding: a tmux panel keeps `allowMouseReporting` off, so on the
-/// alternate screen that handler returns before reporting anything. A holder
-/// panel reports, but the monitor still claims every wheel event while a
-/// mouse mode is on, so the wheel takes this one path, with its rate bound,
-/// on both transports. Bypassing the entry point also bypassed its
-/// arithmetic, and the monitor sent `max(1, Int(abs(deltaY)))` reports for
-/// every event — a 0.3-line trackpad delta became a full report, and a
-/// flick's 60-120 Hz momentum tail became one report per event. Each report makes a fullscreen TUI repaint, so
-/// scrolling manufactured an output flood: 634 output chunks/s while
-/// scrolling against 79.5/s while typing (#719). This restores the
-/// arithmetic of `MacTerminalView.scrollWheel`, not its entry point:
+/// `TerminalPanelRepresentable.Coordinator`'s monitor claims every wheel event
+/// while a mouse mode is on and sends the reports itself, so the wheel takes
+/// this one path, with its rate bound. The arithmetic matters because each
+/// report makes a fullscreen TUI repaint. With `max(1, Int(abs(deltaY)))`
+/// reports per event, a 0.3-line trackpad delta becomes a full report and a
+/// flick's 60-120 Hz momentum tail one report per event; scrolling that way
+/// measured 634 output chunks/s against 79.5/s while typing (#719). The
+/// arithmetic instead:
 ///
 /// - **Precise devices** (trackpad, Magic Mouse) deliver point deltas. They
 ///   accumulate signed against the cell height, one report per whole cell
@@ -99,29 +94,28 @@ struct ScrollWheelAccumulator {
     /// (button 5) — and its magnitude is the report count.
     ///
     /// The claim depends only on the modes, never on the arithmetic. A wheel
-    /// event the monitor passes through reaches SwiftTerm's own
-    /// `scrollWheel`, whose fallback (no mouse reporting) differs by buffer:
-    /// on the alternate screen it converts accumulated motion into Up/Down
-    /// arrow keys, which land on whatever is attached, including a composer
-    /// draft; on the normal screen it instead scrolls SwiftTerm's own local
+    /// event the monitor passes through reaches the terminal view's own wheel
+    /// handling, which with no mouse reporting differs by screen: on the
+    /// alternate screen it turns motion into Up/Down arrow keys (alternate
+    /// scroll, `?1007`), which land on whatever is attached, including a
+    /// composer draft; on the normal screen it scrolls the terminal's own
     /// scrollback, which is exactly what an un-mouse-aware shell prompt
     /// needs. Claiming must tell those two apart — claiming on the normal
     /// screen would silence scrollback for every ordinary shell tab.
     ///
-    /// Once reporting is on, buffer doesn't matter: always claim, including
-    /// an event that sends nothing — a zero delta, a sub-cell delta being
-    /// banked, or reports the bucket drops — since an unclaimed one would
-    /// fall through to the arrow-key fallback and interleave stray keys with
-    /// the real reports.
+    /// Once reporting is on, the screen doesn't matter: always claim,
+    /// including an event that sends nothing — a zero delta, a sub-cell delta
+    /// being banked, or reports the bucket drops — since an unclaimed one
+    /// would reach the view, which would report it by its own arithmetic,
+    /// outside this bucket, interleaved with the reports sent here.
     ///
     /// Before reporting is on — at spawn, or any other moment it is
     /// transiently off — claim and drop on the alternate screen (there is no
     /// reporting session to forward to, and dropping is far less surprising
     /// than turning a scroll into keystrokes), but pass through unclaimed on
-    /// the normal screen so SwiftTerm's native scrollback keeps working.
-    /// Either way the bank is discarded, as upstream does, so motion
-    /// suppressed now is not handed to the first event after reporting
-    /// comes back.
+    /// the normal screen so the terminal's own scrollback keeps working.
+    /// Either way the bank is discarded, so motion suppressed now is not
+    /// handed to the first event after reporting comes back.
     mutating func reports(
         for event: Event, cellHeight: CGFloat, mouseReporting: Bool, alternateScreen: Bool
     ) -> (claim: Bool, lines: Int) {

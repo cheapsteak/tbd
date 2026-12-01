@@ -3,14 +3,12 @@ import AppKit
 import TBDGhosttyCore
 import TBDGhosttyTerminal
 
-/// The libghostty appearance that matches what `TBDTerminalView` draws from the same settings:
-/// the font, the thin-strokes choice, the scheme's foreground, background, cursor, selection and
-/// sixteen ANSI colours, and the cursor style. Entries 16 to 255 of the palette stay libghostty's
-/// xterm colours.
+/// The libghostty appearance TBD's appearance settings describe: the font, the thin-strokes
+/// choice, the scheme's foreground, background, cursor, selection and sixteen ANSI colours, and
+/// the cursor style. Entries 16 to 255 of the palette stay libghostty's xterm colours.
 ///
-/// `thinStrokes` is the same switch on both engines. SwiftTerm turns CoreGraphics font smoothing
-/// off for it; libghostty, which rasterizes its own glyphs, leaves out the stem darkening that
-/// font smoothing adds.
+/// With `thinStrokes` on, libghostty, which rasterizes its own glyphs, leaves out the stem
+/// darkening that font smoothing adds.
 extension GhosttyAppearance {
     @MainActor
     init(settings: AppearanceSettings) {

@@ -43,11 +43,12 @@ enum ViewerScreenProducer {
     /// `DECTCEM`'s default — the cursor is shown unless a child has hidden it.
     ///
     /// Reported as the value, and flagged on the payload as *not* an
-    /// observation. SwiftTerm's `TerminalView` implements `TerminalDelegate`
-    /// itself and forwards neither `showCursor` nor `hideCursor` onward, and
-    /// the only other route is a `DECRQM 25` probe, which must never be fed to
-    /// a live parser whose last chunk may have ended mid-sequence. A producer
-    /// that can one day observe it changes this and the flag below; the wire
+    /// observation: `TerminalScreenReader` does not carry the cursor's
+    /// visibility, and a `DECRQM 25` probe must never be fed to a live parser
+    /// whose last chunk may have ended mid-sequence. libghostty holds the
+    /// mode (`GhosttyTerminalState.isCursorVisible`, which the daemon's
+    /// emulator reports). Exposing it on the reader turns this into an
+    /// observation, a change to this producer and the flag below; the wire
     /// does not move.
     static let cursorVisibleDefault = true
 
