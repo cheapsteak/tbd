@@ -5,7 +5,7 @@ import Testing
 @testable import TBDApp
 import TestSupport
 
-/// A holder reader reports a loop that ended by itself, and only that.
+/// A holder reader reports output that ended by itself, and only that.
 ///
 /// While a viewer reads a session's pty, the daemon's own reader is
 /// suspended, so the end of the output — the edge at which the daemon parks a
@@ -105,7 +105,58 @@ struct HolderStreamReaderEndTests {
         #expect(reports.count == 0, "a reader stopped as its output ended reported the end anyway")
     }
 
+    /// A descriptor `poll` refuses is not the end of the output. It says
+    /// nothing about the session's job, which may be running still, so the
+    /// reader leaves its loop and logs, and reports nothing.
+    ///
+    /// `POLLNVAL` comes from a number that is not open, not from closing the
+    /// reader's descriptor under it. Every test target shares this process,
+    /// and a number closed there is free at once for a sibling suite's next
+    /// descriptor, which the reader would then poll, read from and close.
+    /// `Int32.max` is past any descriptor the kernel hands out, so nobody can
+    /// own it, and the reader's own close of it fails harmlessly.
+    @Test("a reader whose descriptor is not open leaves without reporting")
+    func aDescriptorThatIsNotOpenDoesNotReport() async throws {
+        let reports = Reports()
+        let reader = HolderStreamReader(
+            label: "end-not-open", fd: Int32.max,
+            onEndedByItself: { reports.record($0, fedSoFar: "") },
+            onChunk: { _ in })
+        reader.start()
+
+        // No stop: the loop has to leave by itself, on the refusal.
+        let closed = Closed()
+        let watcher = Task {
+            await reader.awaitClosed()
+            closed.raise()
+        }
+        let left = try await waitFor(
+            "the reader to leave its loop on a descriptor that is not open",
+            observed: { "closed: \(closed.isRaised), reports: \(reports.count)" }
+        ) {
+            closed.isRaised
+        }
+        // Released either way, so a reader that kept polling cannot hold the
+        // test past its failure.
+        if !left { reader.stop() }
+        await watcher.value
+
+        #expect(reports.count == 0, """
+            a reader whose descriptor could not be polled reported that the session's output \
+            ended, so its panel would hand back a session whose job may still be running
+            """)
+    }
+
     // MARK: - Support
+
+    /// Raised once `awaitClosed()` has returned.
+    private final class Closed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var raised = false
+
+        func raise() { lock.withLock { raised = true } }
+        var isRaised: Bool { lock.withLock { raised } }
+    }
 
     /// A pipe standing in for the vended pty. The reader owns `readEnd` and
     /// closes it; the test plays the session on the write end.

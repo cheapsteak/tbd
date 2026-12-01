@@ -513,15 +513,18 @@ final class HolderStreamReader: @unchecked Sendable {
     /// the wait is there. A test holds the close here to make "the detach
     /// waited for it" the only way the detach can arrive after it.
     private let beforeClose: (@Sendable (HolderStreamReader) -> Void)?
-    /// Runs on the reader thread, once, when the loop ended by itself — the
-    /// end of the output (`read` returning 0 or `EIO`, `POLLHUP`), or a
-    /// descriptor `poll` refused (`POLLNVAL`, an error) — and never when a
-    /// `stop()` had been asked for by the time the descriptor closed. Called after
-    /// the descriptor is closed and before any `awaitClosed()` waiter is
-    /// resumed, so once `awaitClosed()` returns the report, if there is one,
-    /// has been made. It must not block: it runs on the thread whose last act
-    /// resumes those waiters. A handback it starts waits on `awaitClosed()`
-    /// like any other, so it still reaches the daemon after the close.
+    /// Runs on the reader thread, once, when the output ended: `read`
+    /// returned 0 or `EIO`, or `poll` reported `POLLHUP`. Never when a
+    /// `stop()` had been asked for by the time the descriptor closed, and
+    /// never for a loop that left because the descriptor could not be read —
+    /// a `poll` error, `POLLNVAL`, or any other `read` error. Those say
+    /// nothing about the session's job, which may be running still; they log
+    /// at `.error` and report nothing. Called after the descriptor is closed
+    /// and before any `awaitClosed()` waiter is resumed, so once
+    /// `awaitClosed()` returns the report, if there is one, has been made. It
+    /// must not block: it runs on the thread whose last act resumes those
+    /// waiters. A handback it starts waits on `awaitClosed()` like any other,
+    /// so it still reaches the daemon after the close.
     ///
     /// **Why the owner needs to hear it.** While a viewer reads the pty, the
     /// daemon's own reader for the session is suspended, and a suspended
@@ -661,8 +664,14 @@ final class HolderStreamReader: @unchecked Sendable {
     private func readLoop() {
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
         // Set only where a stop ends the loop. Every other exit is the end of
-        // the output, which leaves nothing to wait for.
+        // the output or a descriptor that cannot be read, and neither leaves
+        // anything to wait for.
         var stoppedReading = false
+        // Set only where the output itself ended: `read` returning 0 or `EIO`,
+        // or `POLLHUP`. Only these are reported (`onEndedByItself`); a
+        // descriptor this reader cannot read is a fault here, not the job's
+        // exit.
+        var outputEnded = false
         loop: while true {
             guard !isStopped else {
                 stoppedReading = true
@@ -671,7 +680,12 @@ final class HolderStreamReader: @unchecked Sendable {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let ready = poll(&descriptor, 1, Self.pollIntervalMilliseconds)
             if ready < 0 {
-                if errno == EINTR { continue }
+                let pollError = errno
+                if pollError == EINTR { continue }
+                logger.error("""
+                    holder reader \(self.label, privacy: .public) stopped: poll failed, \
+                    errno \(pollError, privacy: .public)
+                    """)
                 break
             }
             if ready == 0 { continue }
@@ -680,7 +694,13 @@ final class HolderStreamReader: @unchecked Sendable {
             // POLLIN says is still buffered first, so the program's final
             // output is not thrown away.
             let revents = Int32(descriptor.revents)
-            if revents & POLLNVAL != 0 { break }
+            if revents & POLLNVAL != 0 {
+                logger.error("""
+                    holder reader \(self.label, privacy: .public) stopped: its descriptor is not \
+                    open (POLLNVAL)
+                    """)
+                break
+            }
             while true {
                 let count = buffer.withUnsafeMutableBytes {
                     Darwin.read(fd, $0.baseAddress, $0.count)
@@ -707,23 +727,39 @@ final class HolderStreamReader: @unchecked Sendable {
                 }
                 // 0 is EOF. EIO is what a pty master reports once its last
                 // slave is gone, which is the same thing said differently.
-                if count == 0 { break loop }
-                if errno == EINTR { continue }
-                if errno == EAGAIN { break }
+                if count == 0 {
+                    outputEnded = true
+                    break loop
+                }
+                let readError = errno
+                if readError == EINTR { continue }
+                if readError == EAGAIN { break }
+                if readError == EIO {
+                    outputEnded = true
+                    break loop
+                }
+                logger.error("""
+                    holder reader \(self.label, privacy: .public) stopped: read failed, \
+                    errno \(readError, privacy: .public)
+                    """)
                 break loop
             }
-            if revents & POLLHUP != 0 { break }
+            if revents & POLLHUP != 0 {
+                outputEnded = true
+                break
+            }
         }
         beforeClose?(self)
         if stoppedReading { finishOpenSequence(into: &buffer) }
         Darwin.close(fd)
         // Between the close and the waiters, so whoever has awaited the close
         // knows the report, if there is one, has been made. `isStopped` is
-        // read again, not only `stoppedReading`: a stop raised while the loop
-        // was already leaving on the end of the output means its owner is
-        // letting go anyway, through a path that hands back or releases the
-        // attach itself, and a report here would only ask it to do so twice.
-        if !stoppedReading && !isStopped { onEndedByItself?(self) }
+        // read even though a stop never sets `outputEnded`: a stop raised
+        // while the loop was already leaving on the end of the output means
+        // its owner is letting go anyway, through a path that hands back or
+        // releases the attach itself, and a report here would only ask it to
+        // do so twice.
+        if outputEnded && !isStopped { onEndedByItself?(self) }
         noteClosed()
         logger.info("holder reader exited \(self.label, privacy: .public)")
     }
