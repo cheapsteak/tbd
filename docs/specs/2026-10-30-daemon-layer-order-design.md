@@ -119,10 +119,10 @@ Stage 2's PRs may shift a unit by a layer. The file holds whatever order the cod
 ## The holder client stays a folder
 
 A related change would move `Sources/TBDDaemon/Holder` into a module of its own, with its links up into the rest of the daemon passed in. It waits, for these reasons:
-- **Its upward links are few:** about 45 sites, to Process, ProgramStatus, Database and Tmux. Stage 2 already points them all downward, and stage 3 holds that direction.
-- **The module would cost a lot.** It would need about 100 `public` declarations for the daemon to use it. It would also need about 90 files to change their imports: 22 source files and about 70 test files.
-- **Its API isn't stable yet.** Of the 40 commits that touched `Holder/` since 1 September, 34 also touched another daemon folder, mostly Server or Lifecycle. Most holder changes would therefore change the module's public API.
-- **Removing tmux doesn't change this.** It would cut none of Holder's upward links.
+- **Its upward links are few:** 38 references, all in two files, to Process, ProgramStatus, Database and Base. Process takes 33 of them. The layer order already points them all downward and holds that direction. Holder has no link to Tmux.
+- **The module would cost a lot.** Other daemon folders use 13 of Holder's top-level declarations, from 15 files in Lifecycle, Server, GC, DevServers and the root. Each of those types would need `public`, and so would every member the daemon calls on them. A name match finds 207 member names declared in `Holder/` and called from outside it. That is an upper bound, because other types share many of those names. About 100 files would also need their imports changed: those 15 source files and 82 test files in `TBDDaemonTests` and `TBDDaemonLiveTests`.
+- **Its API isn't stable yet.** Over the 30 days to 1 December 2026, 7 of the 13 commits that touched `Holder/` also touched Server or Lifecycle. In the 30 days before that, 17 of 20 did. The folders that most often change with `Holder/` are Server, Database and Lifecycle. So more than half of holder changes would change the module's public API.
+- **No second program needs it.** The app, the CLI, the holder program and the helpers each depend on `TBDShared` or `TBDKernel`, not on `TBDDaemonLib`. Outside the daemon and its test targets, the holder client's type names appear only in comments and strings. The app talks to holders through its own client in `Sources/TBDApp/Terminal`. No open issue, open PR or spec proposes that another program use the daemon's holder client.
 
 **When to look again:** when, over 30 days, fewer than half of the commits that touch `Holder/` also touch Server or Lifecycle. Or when a second program needs the holder client. Either one calls for a new design with fresh numbers.
 
