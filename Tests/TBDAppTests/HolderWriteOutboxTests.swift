@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import struct SwiftTerm.EscapeSequences
 import TBDShared
 import Testing
 
@@ -27,13 +26,13 @@ struct HolderWriteOutboxTests {
     func largePasteIsDeliveredWhole() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
-        let start = Data(EscapeSequences.bracketedPasteStart)
+        let start = Data(BracketedPaste.start)
         let body = Data(repeating: 0x61, count: 8 * 1024)
-        let end = Data(EscapeSequences.bracketedPasteEnd)
+        let end = Data(BracketedPaste.end)
 
         // The production path: four chunks through the coordinator's
-        // `engine(_:send:)`, in one main-actor turn, exactly as a bracketed
-        // paste emits the first three.
+        // `engine(_:send:)`, in one main-actor turn, the markers as chunks of
+        // their own so the paste hold opens and closes around the payload.
         panel.coordinator.engine(panel.engine, send: [UInt8](start)[...])
         panel.coordinator.engine(panel.engine, send: [UInt8](body)[...])
         panel.coordinator.engine(panel.engine, send: [UInt8](end)[...])

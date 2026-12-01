@@ -102,6 +102,15 @@ struct TerminalEngineFactoryTests {
         #expect(TerminalEngineFactory.describe(TerminalEngineConfiguration()) == "a local PTY")
     }
 
+    // MARK: - History
+
+    /// The app engine's history depth, pinned so a change to it is a choice
+    /// someone makes in a test as well as in the engine.
+    @Test("A new terminal keeps 500 lines of scrollback")
+    func scrollbackIsFiveHundredLines() {
+        #expect(GhosttyEngine.scrollbackLines == 500)
+    }
+
     // MARK: - Local PTY focus
 
     /// A remote attach pane built on libghostty joins the focus registry: the
