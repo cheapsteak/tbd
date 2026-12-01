@@ -19,6 +19,18 @@ private final class StartReport {
     var date: Date?
 }
 
+/// Catches the exit reports of a host that never started a child. Lock-guarded,
+/// because `onExit` is a plain closure the host calls from the main queue.
+private final class ExitReports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Int32?] = []
+
+    var codes: [Int32?] { lock.withLock { stored } }
+    /// Returns how many reports have arrived, this one included.
+    @discardableResult
+    func record(_ code: Int32?) -> Int { lock.withLock { stored.append(code); return stored.count } }
+}
+
 /// Everything one attempt observed, all of it read before that attempt's
 /// coordinator was torn down.
 private struct StartAttempt {
@@ -96,20 +108,20 @@ private struct StartWentUnreported: Error, CustomStringConvertible {
 /// — with `argv` and `environment` passed verbatim, as the representable passes
 /// them. It runs only where libghostty can start.
 ///
-/// **The negative branch is deliberately untested.** A spawn that throws needs
-/// a `forkpty` that fails, which cannot be induced from inside the process
-/// without exhausting the machine's ptys — and doing that would take every
-/// concurrently running suite down with it. The report is covered only in the
-/// direction that has an observable: a child exists, therefore a start is
-/// reported.
+/// **The spawn that throws is deliberately untested.** It needs a `forkpty`
+/// that fails, which cannot be induced from inside the process without
+/// exhausting the machine's ptys — and doing that would take every
+/// concurrently running suite down with it. The start report is covered only
+/// in the direction that has an observable: a child exists, therefore a start
+/// is reported. The engine that cannot start has its own test at the end.
 ///
 /// **`@MainActor` on the whole suite, unlike `TerminalTeardownReapTests`.**
 /// That suite avoids it because its tests re-acquire main at each of ~200 poll
 /// resumptions; this one contains no poll, no wait and no suspension point at
 /// all — every statement is synchronous main-isolated work — so the suite-wide
 /// annotation costs exactly the one main acquisition a `MainActor.run` would.
-/// For the same reason it carries no time limit: there is no wait here for a
-/// hang guard to bound.
+/// The one exception is the unavailable-engine test, which awaits a report
+/// that arrives on the next main-queue turn, under a time limit.
 @MainActor
 @Suite("Local PTY start report")
 struct LocalPTYTerminalStartReportTests {
@@ -232,5 +244,32 @@ struct LocalPTYTerminalStartReportTests {
         #expect(
             reported >= attempt.before && reported <= attempt.after,
             "the reported instant must be the spawn's own, not one taken elsewhere")
+    }
+
+    /// The branch where libghostty cannot start: no engine, so no child and no
+    /// `start`. The host still has to say so, or a sign-in sheet or an attach
+    /// pane waiting on the exit never moves on. Needs no Metal device, because
+    /// the factory's failure is handed in.
+    @Test("an engine that cannot start reports one exit with no status and shows the placard",
+          .timeLimit(.minutes(1)))
+    func unavailableEngineReportsAnExit() async throws {
+        let reports = ExitReports()
+        var view: NSView?
+        let first: Int32?? = await withCheckedContinuation { continuation in
+            view = LocalPTYTerminalRepresentable.unavailableView(
+                TerminalEngineUnavailable(reason: "metalUnavailable"),
+                onExit: { code in
+                    if reports.record(code) == 1 { continuation.resume(returning: .some(code)) }
+                })
+        }
+        #expect(first == .some(nil), "the first report was \(String(describing: first))")
+        let host = try #require(view)
+
+        let label = try #require(host as? NSTextField, "the host shows a \(type(of: host))")
+        #expect(label.stringValue.contains("metalUnavailable"), "the placard reads \(label.stringValue)")
+
+        // A second report would arrive on a later turn of the main queue.
+        await Task.yield()
+        #expect(reports.codes == [nil], "reported \(reports.codes)")
     }
 }

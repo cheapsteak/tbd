@@ -93,23 +93,17 @@ ignored, because a relaunch rebuilds every panel. An app build too old to log
 the SwiftTerm line never confirms a SwiftTerm arm, so the check refuses every
 run against it.
 
-A build while the engine is off logs nothing, so a libghostty panel rebuilt
-then becomes SwiftTerm while its latest line still says libghostty. Two checks
-close that gap. The flag itself must read as on, the way the app reads it, in
-the app's own defaults domain (`com.github.cheapsteak.tbd` for an app inside a
-`.app` bundle, `TBDApp` for an unbundled build). The app takes a boolean, or a
-number that is exactly 1 or 0, as the value it holds. An unset key, or any
-other value, follows the shipped default, which is on. That includes a string
-"1", which `defaults read` prints just as it prints a boolean. And no flag line
-may come after an arm's latest build line: the flag was off at some point
-since.
+The app always asks for libghostty, so no defaults key picks the engine. A
+build that could not start libghostty logs an "unavailable" line and leaves the
+terminal on no engine, which the check refuses. And no flag line may come after
+an arm's latest build line: an app that logged one changed engines at some
+point since.
 
-The run is refused before any keystroke when the flag is not on, no build
-line names an arm's id, the latest one names the other engine, or a flag line
-follows it. After the run the flag and the lines are read again, and the
-report is refused when the flag is off, a flag line landed, or either arm's
-latest build line has changed: an arm that was rebuilt during the run, even
-on the same engine, does not hold one panel's samples.
+The run is refused before any keystroke when no build line names an arm's id,
+the latest one names the other engine, or a flag line follows it. After the run
+the lines are read again, and the report is refused when a flag line landed or
+either arm's latest build line has changed: an arm that was rebuilt during the
+run, even on the same engine, does not hold one panel's samples.
 
 Why the log, and not the caller's word: an A/B that measured one engine twice
 by mistake looks like a flat result, and a flat result decides the engine's
@@ -657,117 +651,6 @@ def app_launched_at(pid: int) -> datetime.datetime:
     return datetime.datetime.now().astimezone() - datetime.timedelta(seconds=age) - LAUNCH_SLACK
 
 
-# The defaults domain the app's `UserDefaults.standard` reads: its bundle id
-# inside a `.app` bundle, its executable's name in an unbundled `swift run`
-# build.
-BUNDLED_DOMAIN = "com.github.cheapsteak.tbd"
-UNBUNDLED_DOMAIN = APP_PROCESS_NAME
-# The defaults key the probe's engine check reads. The app itself reads no
-# such key: every terminal asks for libghostty.
-ENGINE_FLAG_KEY = "useGhosttyTerminalEngine"
-# What the probe takes an unset key, or a value that is no Bool, to mean: on,
-# which matches an app that always asks for libghostty.
-ENGINE_FLAG_DEFAULT = True
-
-
-@dataclass(frozen=True)
-class EngineFlag:
-    """The app's libghostty engine flag, as `defaults read` and
-    `defaults read-type` give it."""
-
-    domain: str
-    value: str | None  # as printed, or None when the key is unset
-    value_type: str | None  # "boolean", "string", ..., or None when unset or unread
-
-    @property
-    def stored(self) -> bool | None:
-        """The key read as Swift's `object(forKey:) as? Bool` would read it,
-        or None where that gives no Bool and the probe follows
-        `ENGINE_FLAG_DEFAULT`.
-
-        A boolean is its own value. Swift bridges an `NSNumber` to `Bool` only
-        when it is exactly 1 or 0, so an integer or a float is a Bool at 1 or
-        0 and no Bool otherwise. `defaults read` prints a boolean, an integer
-        1 and a float 1.0 all as 1; `read-type` tells them apart. A string,
-        even "1", and every other type is no Bool.
-        """
-        if self.value is None or self.value_type not in ("boolean", "integer", "float"):
-            return None
-        try:
-            number = float(self.value)
-        except ValueError:
-            return None
-        if number == 1:
-            return True
-        if number == 0:
-            return False
-        return None
-
-    @property
-    def enabled(self) -> bool:
-        # A value whose type `read-type` did not give is not taken as on:
-        # how the app reads it cannot be told.
-        if self.value is not None and self.value_type is None:
-            return False
-        stored = self.stored
-        return ENGINE_FLAG_DEFAULT if stored is None else stored
-
-
-def defaults_domain(executable: str) -> str:
-    return BUNDLED_DOMAIN if ".app/Contents/MacOS/" in executable else UNBUNDLED_DOMAIN
-
-
-def read_engine_flag(pid: int) -> EngineFlag:
-    """The flag in the defaults domain of the app running as `pid`."""
-    located = subprocess.run(
-        ["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=30
-    )
-    executable = located.stdout.strip()
-    if located.returncode != 0 or not executable:
-        raise SystemExit(
-            f"process {pid} is not running, so the libghostty engine flag cannot be read."
-        )
-    domain = defaults_domain(executable)
-    # A missing key and a missing domain both exit non-zero: unset.
-    value = subprocess.run(
-        ["defaults", "read", domain, ENGINE_FLAG_KEY], capture_output=True, text=True, timeout=30
-    )
-    if value.returncode != 0:
-        return EngineFlag(domain, None, None)
-    # Prints "Type is boolean".
-    kind = subprocess.run(
-        ["defaults", "read-type", domain, ENGINE_FLAG_KEY], capture_output=True, text=True, timeout=30
-    )
-    value_type = kind.stdout.strip().removeprefix("Type is ") if kind.returncode == 0 else None
-    return EngineFlag(domain, value.stdout.strip(), value_type)
-
-
-def engine_flag_problem(flag: EngineFlag) -> str | None:
-    """Why the flag is not on, or None when it is."""
-    if flag.enabled:
-        return None
-    shipped = "on" if ENGINE_FLAG_DEFAULT else "off"
-    read_type = f"`defaults read-type {flag.domain} {ENGINE_FLAG_KEY}`"
-    if flag.value is None:
-        reads = f"nothing (unset, which follows the shipped default, {shipped})"
-    elif flag.value_type is None:
-        reads = f"{flag.value!r}, but {read_type} gave no type, so how the app reads it cannot be told"
-    elif flag.stored is None:
-        reads = (
-            f"{flag.value!r}, but {read_type} says {flag.value_type}. The app takes no Bool from"
-            f" that, so it follows the shipped default, {shipped}"
-        )
-    else:
-        reads = repr(flag.value)
-    return (
-        f"the libghostty engine flag is not on: `defaults read {flag.domain} {ENGINE_FLAG_KEY}`"
-        f" reads {reads}. While it is off, a panel that is rebuilt lands on SwiftTerm and logs"
-        " nothing, so an arm's latest engine line can name an engine it has left. Turn on"
-        " Settings > Terminal > Experimental > \"Use the libghostty terminal engine\", and"
-        " leave it on until the run ends."
-    )
-
-
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
@@ -884,12 +767,12 @@ def build_engine_parser() -> argparse.ArgumentParser:
         "--trust-engines",
         action="store_true",
         help="Skip the log check of each arm's engine, with a banner on the report, for"
-        " when the app's log cannot answer. The flag check still runs.",
+        " when the app's log cannot answer.",
     )
     parser.add_argument(
         "--app-pid",
         type=int,
-        help="The TBDApp whose log and defaults to check, when more than one is running.",
+        help="The TBDApp whose log to check, when more than one is running.",
     )
     add_run_options(parser)
     return parser
@@ -981,11 +864,6 @@ def main(argv: list[str] | None = None) -> int:
     trust_note = None
     if engine_mode:
         engine_pid = resolve_app_pid(args.app_pid)
-        flag_problem = engine_flag_problem(read_engine_flag(engine_pid))
-        if flag_problem is not None:
-            raise SystemExit(
-                f"REFUSING TO RUN — {flag_problem}\nNothing has been written to any terminal."
-            )
     if engine_mode and args.trust_engines:
         trust_note = (
             "!!!!  ENGINES NOT VERIFIED — --trust-engines skipped the log check. Each arm's"
@@ -1074,9 +952,6 @@ def main(argv: list[str] | None = None) -> int:
     # again whether or not the log check ran.
     if engine_mode:
         problems: list[str] = []
-        flag_problem = engine_flag_problem(read_engine_flag(engine_pid))
-        if flag_problem is not None:
-            problems.append(flag_problem)
         if engine_evidence is not None:
             try:
                 time.sleep(ENGINE_RECHECK_SETTLE_SECONDS)

@@ -190,6 +190,10 @@ final class PTYProcess: @unchecked Sendable {
         var noSignals = sigset_t()
         sigemptyset(&noSignals)
         let descriptorCeiling = Self.descriptorCeiling()
+        // What the child writes to its terminal when `execve` fails, built
+        // here because the child may call only async-signal-safe functions.
+        let failure = ExecFailureMessage(executable: executable)
+        defer { failure.deallocate() }
 
         var primaryFD: Int32 = -1
         let pid = forkpty(&primaryFD, nil, nil, &size)
@@ -206,6 +210,9 @@ final class PTYProcess: @unchecked Sendable {
                 descriptor += 1
             }
             _ = execve(path, argv.pointers, envp.pointers)
+            // `execve` failed, so `errno` says why. Without this the user
+            // sees a blank terminal and the status 32512.
+            failure.writeToStdout(errno: errno)
             _exit(127)
         }
         guard pid > 0 else {
@@ -594,5 +601,65 @@ private struct CStringArray {
     func deallocate() {
         for index in 0..<count { free(pointers[index]) }
         pointers.deallocate()
+    }
+}
+
+
+/// The line a child writes to its terminal when `execve` fails: the
+/// executable and the errno, such as `tbd: cannot execute /no/such: errno 2`.
+///
+/// The child of a `fork` may call only async-signal-safe functions, so the
+/// text and its buffer are built in the parent. The child fills in the digits
+/// by hand and calls `write`, which is on the safe list. `strerror` is not.
+struct ExecFailureMessage: @unchecked Sendable {
+    /// A sign and the 10 digits of the longest `Int32`, with room to spare.
+    private static let digitCapacity = 12
+
+    private let buffer: UnsafeMutablePointer<UInt8>
+    private let prefixCount: Int
+
+    init(executable: String) {
+        let prefix = Array("tbd: cannot execute \(executable): errno ".utf8)
+        prefixCount = prefix.count
+        buffer = .allocate(capacity: prefix.count + Self.digitCapacity + 2)
+        buffer.initialize(from: prefix, count: prefix.count)
+    }
+
+    func deallocate() { buffer.deallocate() }
+
+    /// Writes the whole line for `code` into the buffer and returns its
+    /// length. Async-signal-safe: plain arithmetic on preallocated memory.
+    func fill(errno code: Int32) -> Int {
+        var value = Int64(code)
+        var length = prefixCount
+        if value < 0 {
+            buffer[length] = UInt8(ascii: "-")
+            length += 1
+            value = -value
+        }
+        var divisor: Int64 = 1
+        while value / divisor >= 10 { divisor *= 10 }
+        while divisor > 0 {
+            buffer[length] = UInt8(ascii: "0") + UInt8(truncatingIfNeeded: (value / divisor) % 10)
+            length += 1
+            divisor /= 10
+        }
+        buffer[length] = 13
+        buffer[length + 1] = 10
+        return length + 2
+    }
+
+    /// The line for `code`, as text.
+    func line(errno code: Int32) -> String {
+        let length = fill(errno: code)
+        let bytes = UnsafeBufferPointer(start: buffer, count: length)
+        return String(bytes: bytes, encoding: .utf8) ?? ""
+    }
+
+    /// Writes the line to descriptor 1, the pty. A short or failed write is
+    /// ignored: the child is about to exit.
+    func writeToStdout(errno code: Int32) {
+        let length = fill(errno: code)
+        _ = write(1, buffer, length)
     }
 }

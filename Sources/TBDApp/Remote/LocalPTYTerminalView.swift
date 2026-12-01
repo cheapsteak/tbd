@@ -81,8 +81,9 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
             engine = made
         case .failure(let unavailable):
             // No engine, so no child: `start` never runs, and `cleanup` finds
-            // no process to end.
-            return unavailable.placard()
+            // no process to end. The failed start is reported, so a flow
+            // waiting on the exit moves on.
+            return Self.unavailableView(unavailable, onExit: onExit)
         }
         engine.delegate = coordinator
         coordinator.engine = engine
@@ -107,6 +108,19 @@ struct LocalPTYTerminalRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+
+    /// What the host shows when libghostty cannot start: the placard, and a
+    /// report to `onExit` with no status, since no child ran. The report goes
+    /// out on the next main-queue turn, because SwiftUI forbids a state change
+    /// while it builds a view, and `onExit` is how the caller changes state.
+    @MainActor
+    static func unavailableView(
+        _ unavailable: TerminalEngineUnavailable, onExit: @escaping (Int32?) -> Void
+    ) -> NSView {
+        ptyLogger.error("local PTY: \(unavailable.localizedDescription, privacy: .public)")
+        DispatchQueue.main.async { onExit(nil) }
+        return unavailable.placard()
+    }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         if let terminalView = nsView as? any RemoteFocusTerminalView {

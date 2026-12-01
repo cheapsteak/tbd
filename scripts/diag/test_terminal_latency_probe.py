@@ -2,10 +2,10 @@
 
 They cover the arguments of both modes, the daemon-row refusals, engine
 mode's check of each arm's engine against canned `log show --style ndjson`
-lines and a canned `defaults read` and `read-type`, the A/B/B/A request order,
+lines, the A/B/B/A request order,
 the shared `log show` call, and whole runs
 of both modes with every outside call replaced. Nothing here reaches `tbd`,
-`log`, `defaults`, `pgrep`, `ps` or a running app. Request files go to a temp
+`log`, `pgrep`, `ps` or a running app. Request files go to a temp
 directory.
 
     python3 -I -m unittest discover -s scripts/diag -p 'test_terminal_latency_probe.py'
@@ -61,7 +61,6 @@ TMUX_ID = "7C7C7C7C-0000-4000-8000-000000000003"
 AGENT_ID = "8D8D8D8D-0000-4000-8000-000000000004"
 ENGINE_TERMINALS = {"swiftterm": SWIFTTERM_ID, "libghostty": GHOSTTY_ID}
 BASE = datetime.datetime(2026, 11, 8, 10, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-5)))
-FLAG_ON = probe.EngineFlag("com.github.cheapsteak.tbd", "1", "boolean")
 
 
 def at(seconds: float) -> datetime.datetime:
@@ -122,19 +121,6 @@ class FakeLog:
             if datetime.datetime.strptime(json.loads(line)["timestamp"], "%Y-%m-%d %H:%M:%S.%f%z") >= start
         ]
         return "\n".join(kept) + "\n"
-
-
-class FakeFlag:
-    """`read_engine_flag`'s stand-in: the flag reads `initial` until a test
-    changes `self.flag`."""
-
-    def __init__(self, initial=FLAG_ON) -> None:
-        self.flag = initial
-        self.calls: list[int] = []
-
-    def __call__(self, pid):
-        self.calls.append(pid)
-        return self.flag
 
 
 def confirm(lines: list[str], terminals: dict[str, str] = ENGINE_TERMINALS):
@@ -469,120 +455,6 @@ class LogShowTests(unittest.TestCase):
                 self.assertIn(f"` {how}, {consequence}", message)
 
 
-class EngineFlagTests(unittest.TestCase):
-    def read(
-        self, executable: str, returncode: int, stdout: str = "", stderr: str = "", value_type: str = "boolean"
-    ):
-        """`read_engine_flag` against a `ps` that finds `executable`, a
-        `defaults read` that exits `returncode`, and a `defaults read-type`
-        that says `value_type`, and each command it ran."""
-        commands: list[list[str]] = []
-
-        def run(command, **kwargs):
-            commands.append(command)
-            if command[0] == "ps":
-                return subprocess.CompletedProcess(command, 0, stdout=executable + "\n", stderr="")
-            if command[1] == "read-type":
-                return subprocess.CompletedProcess(command, 0, stdout=f"Type is {value_type}\n", stderr="")
-            return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr=stderr)
-
-        with mock.patch.object(probe.subprocess, "run", run):
-            return probe.read_engine_flag(PID), commands
-
-    def test_a_bundled_app_reads_its_bundle_domain(self):
-        flag, commands = self.read("/Applications/TBD.app/Contents/MacOS/TBDApp", 0, "1\n")
-        self.assertEqual(commands[0], ["ps", "-o", "comm=", "-p", str(PID)])
-        self.assertEqual(commands[1], ["defaults", "read", "com.github.cheapsteak.tbd", "useGhosttyTerminalEngine"])
-        self.assertEqual(commands[2], ["defaults", "read-type", "com.github.cheapsteak.tbd", "useGhosttyTerminalEngine"])
-        self.assertEqual(flag, FLAG_ON)
-        self.assertIsNone(probe.engine_flag_problem(flag))
-
-    def test_an_unbundled_build_reads_the_tbdapp_domain(self):
-        flag, commands = self.read("/Users/someone/tbd/.build/debug/TBDApp", 0, "1\n")
-        self.assertEqual(commands[1][2], "TBDApp")
-        self.assertTrue(flag.enabled)
-
-    def test_an_unset_key_follows_the_shipped_default(self):
-        flag, _ = self.read(
-            "/Applications/TBD.app/Contents/MacOS/TBDApp", 1,
-            stderr="Error: Could not find key 'useGhosttyTerminalEngine' in domain 'com.github.cheapsteak.tbd'.",
-        )
-        self.assertEqual(flag, probe.EngineFlag("com.github.cheapsteak.tbd", None, None))
-        self.assertIsNone(flag.stored)
-        # The shipped default is on, so an install that never chose passes.
-        self.assertTrue(flag.enabled)
-        self.assertIsNone(probe.engine_flag_problem(flag))
-        # Whichever way the default points.
-        with mock.patch.object(probe, "ENGINE_FLAG_DEFAULT", False):
-            self.assertFalse(flag.enabled)
-            problem = probe.engine_flag_problem(flag)
-            assert problem is not None
-            self.assertIn(
-                "`defaults read com.github.cheapsteak.tbd useGhosttyTerminalEngine` reads nothing"
-                " (unset, which follows the shipped default, off)",
-                problem,
-            )
-
-    def test_each_value_reads_as_the_app_reads_it(self):
-        # (printed value, `read-type`'s type, what `as? Bool` gives the app:
-        # None for no Bool, which follows the shipped default)
-        for value, value_type, stored in (
-            ("1", "boolean", True),
-            ("0", "boolean", False),
-            # An NSNumber is a Bool only at exactly 1 or 0.
-            ("1", "integer", True),
-            ("0", "integer", False),
-            ("2", "integer", None),
-            ("1", "float", True),
-            ("0", "float", False),
-            ("0.5", "float", None),
-            # `defaults write ... -string 1` prints 1 too, and is no Bool.
-            ("1", "string", None),
-            ("0", "string", None),
-            ("true", "string", None),
-            ("YES", "string", None),
-            ("", "string", None),
-            ("(\n    1\n)", "array", None),
-        ):
-            flag, _ = self.read("/Users/someone/tbd/.build/debug/TBDApp", 0, value + "\n", value_type=value_type)
-            self.assertEqual(flag, probe.EngineFlag("TBDApp", value, value_type))
-            self.assertEqual(flag.stored, stored, (value, value_type))
-            for shipped in (True, False):
-                with mock.patch.object(probe, "ENGINE_FLAG_DEFAULT", shipped):
-                    expected = shipped if stored is None else stored
-                    self.assertEqual(flag.enabled, expected, (value, value_type, shipped))
-                    problem = probe.engine_flag_problem(flag)
-                    if expected:
-                        self.assertIsNone(problem, (value, value_type, shipped))
-                        continue
-                    assert problem is not None
-                    self.assertIn(f"reads {value!r}", problem)
-                    if stored is None:
-                        self.assertIn(
-                            f"`defaults read-type TBDApp useGhosttyTerminalEngine` says {value_type}."
-                            " The app takes no Bool from that, so it follows the shipped default, off",
-                            problem,
-                        )
-
-    def test_a_value_of_unknown_type_is_not_taken_as_on(self):
-        # `read-type` failed, so the app's reading cannot be told from `1`.
-        flag = probe.EngineFlag("TBDApp", "1", None)
-        self.assertFalse(flag.enabled)
-        problem = probe.engine_flag_problem(flag)
-        assert problem is not None
-        self.assertIn(
-            "reads '1', but `defaults read-type TBDApp useGhosttyTerminalEngine` gave no type", problem
-        )
-
-    def test_a_process_that_is_gone_is_refused(self):
-        def run(command, **kwargs):
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
-
-        with mock.patch.object(probe.subprocess, "run", run), self.assertRaises(SystemExit) as raised:
-            probe.read_engine_flag(PID)
-        self.assertIn(f"process {PID} is not running", str(raised.exception.code))
-
-
 class RunTests(unittest.TestCase):
     def test_engine_arms_interleave_a_b_b_a(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -748,7 +620,7 @@ class EngineRunTests(unittest.TestCase):
     ARGV = ["--worktree", "w", "--swiftterm-terminal", SWIFTTERM_ID,
             "--ghostty-terminal", GHOSTTY_ID, "--samples", "2", "--gap-ms", "0"]
 
-    def run_main(self, log, argv=None, during_run=None, engine_flag=None, capture=CAPTURE, sleep=None):
+    def run_main(self, log, argv=None, during_run=None, capture=CAPTURE, sleep=None):
         # Requests 1 and 2 at idle, 3 and 4 under load: each arm gets one
         # sample in each band.
         whole = WholeRun(self.ROWS, capture, [1.0, 1.0, 30.0, 30.0])
@@ -756,7 +628,6 @@ class EngineRunTests(unittest.TestCase):
             (probe, "resolve_app_pid", lambda given: PID),
             (probe, "app_launched_at", lambda pid: at(-60)),
             (probe, "read_app_log", log),
-            (probe, "read_engine_flag", engine_flag or FakeFlag()),
         ]
         if sleep is not None:
             patches.append((probe.time, "sleep", sleep))
@@ -857,38 +728,22 @@ class EngineRunTests(unittest.TestCase):
         self.assertEqual(written, [])
         self.assertEqual(out, "")
 
-    def test_flag_off_refuses_before_any_keystroke(self):
-        engine_flag = FakeFlag(probe.EngineFlag("com.github.cheapsteak.tbd", "0", "boolean"))
+    def test_a_stored_engine_key_is_ignored(self):
+        # The app ignores `useGhosttyTerminalEngine`, so the probe never reads it.
         log = FakeLog(STANDARD_ENGINE_LINES)
-        status, out, err, written = self.run_main(log, engine_flag=engine_flag)
-        self.assertIn("REFUSING TO RUN — the libghostty engine flag is not on", str(status))
-        self.assertIn("`defaults read com.github.cheapsteak.tbd useGhosttyTerminalEngine` reads '0'", str(status))
-        self.assertIn("Nothing has been written to any terminal.", str(status))
-        self.assertEqual(engine_flag.calls, [PID])
-        self.assertEqual(written, [])
-        self.assertEqual(out, "")
-
-    def test_an_unset_flag_runs_on_the_shipped_default(self):
-        engine_flag = FakeFlag(probe.EngineFlag("com.github.cheapsteak.tbd", None, None))
-        status, out, err, written = self.run_main(FakeLog(STANDARD_ENGINE_LINES), engine_flag=engine_flag)
+        status, out, err, written = self.run_main(log)
         self.assertEqual(status, 0, err)
-        self.assertEqual(engine_flag.calls, [PID, PID])
         self.assertEqual(len(written), 4)
-        self.assertIn("terminal engine latency, milliseconds", out)
+        self.assertNotIn("useGhosttyTerminalEngine", out + err)
 
-    def test_flag_turned_off_during_the_run_refuses_the_report(self):
-        engine_flag = FakeFlag()
+    def test_a_flag_line_during_the_run_refuses_the_report(self):
         log = FakeLog(STANDARD_ENGINE_LINES)
-
-        def turn_off():
-            engine_flag.flag = probe.EngineFlag("com.github.cheapsteak.tbd", "0", "boolean")
-            log.lines.append(flag(100, False))
-
-        status, out, err, written = self.run_main(log, during_run=turn_off, engine_flag=engine_flag)
+        status, out, err, written = self.run_main(
+            log, during_run=lambda: log.lines.append(flag(100, False))
+        )
         self.assertEqual(status, 1)
         self.assertEqual(len(written), 4)
         self.assertIn("REFUSING TO REPORT — the engine check no longer holds after the run", err)
-        self.assertIn("`defaults read com.github.cheapsteak.tbd useGhosttyTerminalEngine` reads '0'", err)
         self.assertIn("\"libghostty engine experiment turned off\"", err)
         self.assertEqual(out, "")
 
@@ -905,25 +760,12 @@ class EngineRunTests(unittest.TestCase):
 
     def test_trust_engines_skips_the_log_and_says_so(self):
         log = FakeLog([])
-        engine_flag = FakeFlag()
-        status, out, err, written = self.run_main(
-            log, argv=self.ARGV + ["--trust-engines"], engine_flag=engine_flag
-        )
+        status, out, err, written = self.run_main(log, argv=self.ARGV + ["--trust-engines"])
         self.assertEqual(status, 0, err)
         self.assertEqual(log.calls, [])
-        # The flag is still checked, before the run and after it.
-        self.assertEqual(engine_flag.calls, [PID, PID])
         self.assertIn("ENGINES NOT VERIFIED", err)
         # Above the figures, so a reader meets it before any number.
         self.assertLess(out.index("ENGINES NOT VERIFIED"), out.index("ECHO"))
-
-    def test_trust_engines_still_refuses_with_the_flag_off(self):
-        engine_flag = FakeFlag(probe.EngineFlag("TBDApp", "0", "boolean"))
-        status, out, err, written = self.run_main(
-            FakeLog([]), argv=self.ARGV + ["--trust-engines"], engine_flag=engine_flag
-        )
-        self.assertIn("REFUSING TO RUN — the libghostty engine flag is not on", str(status))
-        self.assertEqual(written, [])
 
 
 class TransportRunTests(unittest.TestCase):
@@ -947,7 +789,7 @@ class TransportRunTests(unittest.TestCase):
         whole = WholeRun(self.ROWS, capture, [1.0, 1.0, 30.0, 30.0])
         patches = [
             (probe, name, self.forbidden(name))
-            for name in ("resolve_app_pid", "app_launched_at", "read_app_log", "read_engine_flag")
+            for name in ("resolve_app_pid", "app_launched_at", "read_app_log")
         ]
         return whole.run(self.ARGV, patches)
 
