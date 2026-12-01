@@ -171,8 +171,7 @@ private struct PinnedTerminalCell: View {
                 .id(TerminalPanePresentation.identity(
                     for: terminal, switching: nil,
                     attachEpoch: appState.terminalAttachEpochs[terminal.id] ?? 0,
-                    attachRetry: appState.terminalAttachRetries[terminal.id] ?? 0,
-                    engineOverride: appState.terminalEngineOverrides[terminal.id]))
+                    attachRetry: appState.terminalAttachRetries[terminal.id] ?? 0))
             } else if let worktree {
                 // A row a person's wake moves off tmux reaches this branch
                 // still parked: the daemon publishes the moved row
@@ -195,13 +194,12 @@ private struct PinnedTerminalCell: View {
                     worktreePath: worktree.path
                 )
                 // The identity every terminal host shares, so the attach-failed
-                // placard's Retry, an account switch's wake, and an engine
-                // switch rebuild this panel too, as they do a pane's.
+                // placard's Retry and an account switch's wake rebuild this
+                // panel too, as they do a pane's.
                 .id(TerminalPanePresentation.attachIdentity(
                     for: terminal,
                     attachEpoch: appState.terminalAttachEpochs[terminal.id] ?? 0,
-                    attachRetry: appState.terminalAttachRetries[terminal.id] ?? 0,
-                    engineOverride: appState.terminalEngineOverrides[terminal.id]))
+                    attachRetry: appState.terminalAttachRetries[terminal.id] ?? 0))
             } else {
                 ZStack {
                     Color(nsColor: .textBackgroundColor)

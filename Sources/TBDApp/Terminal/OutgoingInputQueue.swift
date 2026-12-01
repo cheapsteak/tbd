@@ -4,6 +4,16 @@ import os
 
 private let logger = Logger(subsystem: "com.tbd.app", category: "outgoingInputQueue")
 
+/// The bracketed-paste markers (mode 2004). A chunk that is exactly one of
+/// them opens or closes the queue's paste hold
+/// (`TerminalPanelRepresentable.Coordinator.deliverOutgoing(_:)`).
+enum BracketedPaste {
+    /// `ESC [ 2 0 0 ~`, which opens a paste.
+    static let start: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e]
+    /// `ESC [ 2 0 1 ~`, which closes it.
+    static let end: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x31, 0x7e]
+}
+
 /// The single serialization point for everything one terminal panel writes to
 /// its session: the person at the keyboard, and — once the daemon injects
 /// through the app while a holder-backed session is attached (the "typing"
@@ -23,7 +33,7 @@ private let logger = Logger(subsystem: "com.tbd.app", category: "outgoingInputQu
 ///
 /// Every producer is already main-actor-confined, and enforceably so:
 /// `TerminalPanelView.Coordinator` gets `@MainActor` by inference through its
-/// `TerminalViewDelegate` conformance, which SwiftTerm declares `@MainActor`.
+/// conformance to `TerminalEngineDelegate`, which is declared `@MainActor`.
 /// So an `actor` here would buy no exclusion that the compiler does not
 /// already guarantee, and would cost two scheduling transitions per keystroke
 /// — off the main actor into the actor's executor, and straight back onto the
@@ -35,11 +45,10 @@ private let logger = Logger(subsystem: "com.tbd.app", category: "outgoingInputQu
 /// main-actor methods that act inline, and a keystroke reaches the pty in the
 /// same turn it arrived in.
 ///
-/// One serial executor also makes ordering free rather than argued: the three
-/// synchronous SwiftTerm delegate calls that make up a bracketed paste — start
-/// marker, payload, end marker — run to completion in the order they are
-/// called, and nothing can interleave between them, because there is no
-/// suspension point for anything to interleave at.
+/// One serial executor also makes ordering free rather than argued: the
+/// synchronous delegate calls that carry a bracketed paste run to completion
+/// in the order they are called, and nothing can interleave between them,
+/// because there is no suspension point for anything to interleave at.
 ///
 /// ## The outbox, and what it holds behind it
 ///
@@ -74,9 +83,13 @@ private let logger = Logger(subsystem: "com.tbd.app", category: "outgoingInputQu
 /// The guarantee is a **safety** guarantee, not an ordering one: **while a
 /// paste is open, an injection is held rather than written — for up to
 /// `pasteHoldBound`.** A paste that closes within that bound therefore never
-/// has an injection written between its markers, and that is every paste a
-/// working viewer produces, because the markers are enqueued from three
-/// synchronous delegate calls in one main-actor turn.
+/// has an injection written between its markers, and that is every paste
+/// whose markers arrive as chunks of their own, because they are enqueued from
+/// synchronous delegate calls in one main-actor turn. A paste that arrives as
+/// one chunk, markers and payload together, which is how libghostty hands one
+/// over, never opens the hold and needs none: it is one `enqueueUserBytes`
+/// call, written whole or finished from the outbox ahead of anything queued
+/// behind it, so an injection lands wholly before or after it.
 ///
 /// The bound is not a weakening of that; it is what the guarantee is traded
 /// against. A paste that never closes — a wedged panel, a torn-down transport,
@@ -99,7 +112,7 @@ private let logger = Logger(subsystem: "com.tbd.app", category: "outgoingInputQu
 /// the marker span.
 ///
 /// That span is airtight because of the call order in
-/// `Coordinator.send(source:data:)`: `beginUserPaste()` runs **before** the
+/// `Coordinator.deliverOutgoing(_:)`: `beginUserPaste()` runs **before** the
 /// start marker is enqueued, and `endUserPaste()` **after** the end marker is
 /// enqueued. The paste is thus already open when its own first byte goes out,
 /// and still open when its last byte goes out.
@@ -298,23 +311,21 @@ final class OutgoingInputQueue {
     private(set) var userWriteOutcomeTransitionsForTesting = 0
 
     /// Test-only: whether a user paste is currently open. Lets a test drive
-    /// the *production* marker-detection path (`Coordinator.send`) and observe
-    /// what it decided, instead of calling `beginUserPaste()` directly and
-    /// bypassing the classification entirely.
+    /// the *production* marker-detection path (`Coordinator.deliverOutgoing`)
+    /// and observe what it decided, instead of calling `beginUserPaste()`
+    /// directly and bypassing the classification entirely.
     var isPasteOpenForTesting: Bool {
         isPasteOpen
     }
 
     // MARK: - User input
 
-    /// Write a chunk of user-originated bytes (a keystroke, or one of the
-    /// three chunks of a bracketed paste). Goes out immediately, in this same
-    /// main-actor turn — or, if the transport is still owed bytes from an
-    /// earlier short write, joins the back of the outbox, which is an O(1)
-    /// append with no hop. Fire-and-forget by design: the caller is a
-    /// synchronous SwiftTerm delegate callback with nobody to report a
-    /// transport failure to, exactly as it was before this queue existed
-    /// (`localProcess?.send` was already fire-and-forget).
+    /// Write a chunk of user-originated bytes (a keystroke, a paste, or a
+    /// paste marker). Goes out immediately, in this same main-actor turn — or,
+    /// if the transport is still owed bytes from an earlier short write, joins
+    /// the back of the outbox, which is an O(1) append with no hop.
+    /// Fire-and-forget by design: the caller is a synchronous engine delegate
+    /// callback with nobody to report a transport failure to.
     ///
     /// Nobody to report to is not the same as nothing to say: the transport
     /// now *knows* when the bytes reached nothing, and on a panel whose child
@@ -391,7 +402,7 @@ final class OutgoingInputQueue {
     /// deliberate. It is the only answer available for two very different
     /// states: a pty whose child has exited, which will refuse forever, and a
     /// panel whose transport is merely absent for a moment — a sidecar between
-    /// reconnects, a `localProcess` not yet built. Short-circuiting every later
+    /// reconnects, a holder pty not yet taken. Short-circuiting every later
     /// chunk on the first `.unwritable` would silently wedge the second kind
     /// for the life of the panel, and would make `noteUserWriteOutcome`'s
     /// "reaching a transport again" edge unreachable. Re-attempting costs one
@@ -546,10 +557,8 @@ final class OutgoingInputQueue {
     ///
     /// `true` covers both "the transport took every byte" and "the transport
     /// took a prefix, or none, and this queue owns the rest": in either case
-    /// the bytes are with a writer that will finish them, which is the meaning
-    /// `true` already carries on the `localProcess` and sidecar arms of
-    /// `performOutgoingWrite`. `false` means, and only means, that nothing was
-    /// written and nothing will be.
+    /// the bytes are with a writer that will finish them. `false` means, and
+    /// only means, that nothing was written and nothing will be.
     ///
     /// `async` because it may have to wait for a paste to close. When no
     /// paste is open it returns without ever suspending.

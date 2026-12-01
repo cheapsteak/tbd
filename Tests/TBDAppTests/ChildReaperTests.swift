@@ -10,10 +10,10 @@ import TestSupport
 /// It lives in `TBDAppTests` rather than the tier-3 target because
 /// `Tests/TBDDaemonLiveTests` does not link `TBDApp`.
 ///
-/// What these pin: the reaper actually reaps. SwiftTerm's `LocalProcess`
-/// cancels its own exit monitor before the child exits, so `waitpid` never
-/// runs and every torn-down terminal leaves a permanent `<defunct>` child under
-/// TBDApp. `ChildReaper` is the guaranteed `waitpid`; a non-blocking (`WNOHANG`)
+/// What these pin: the reaper actually reaps. `PTYProcess` cancels its own
+/// exit monitor at teardown, before the child exits, so its `waitpid` never
+/// runs and every torn-down terminal would leave a permanent `<defunct>` child
+/// under TBDApp. `ChildReaper` is the guaranteed `waitpid`; a non-blocking (`WNOHANG`)
 /// or event-source implementation fails `reapsAChildThatIsStillRunning` below.
 ///
 /// HOW THESE TESTS WAIT. The background-reap tests await an **event**, not a
@@ -147,7 +147,7 @@ struct ChildReaperTests {
     /// **Both ends are close-on-exec from the moment they exist**, which is
     /// load-bearing rather than tidy. A pipe is inheritable by default, this
     /// target's sibling suites spawn children that close nothing
-    /// (`posix_spawn` with no attributes, SwiftTerm's `forkpty`), and a child
+    /// (`posix_spawn` with no attributes, `PTYProcess`'s `forkpty`), and a child
     /// that inherited a copy of the write end would hold the pipe open after
     /// this test closed its own — so the `read` would never see EOF, the child
     /// would never exit, and the reap would never finish. The residual is the
@@ -292,12 +292,12 @@ struct ChildReaperTests {
 
     // MARK: - The teardown decision
 
-    @Test("reaps when SwiftTerm's monitor has not claimed the child")
+    @Test("reaps when PTYProcess's monitor has not claimed the child")
     func shouldReapUnobservedChild() {
         #expect(ChildReaper.shouldReap(pid: 4242, alreadyObserved: false))
     }
 
-    @Test("skips when SwiftTerm's monitor already reaped the child")
+    @Test("skips when PTYProcess's monitor already reaped the child")
     func shouldNotReapObservedChild() {
         // The monitor's own `waitpid` already ran, so the pid is free and may
         // have been recycled — waiting on it could steal another child's status.
@@ -308,7 +308,7 @@ struct ChildReaperTests {
     func shouldNotReapNonPositivePids() {
         // waitpid(0, …) waits on the whole process group and waitpid(-1, …) on
         // any child — either would park on, and reap, unrelated processes. A
-        // coordinator whose LocalProcess never started lands here with 0.
+        // coordinator whose PTYProcess never started lands here with 0.
         for observed in [false, true] {
             #expect(!ChildReaper.shouldReap(pid: 0, alreadyObserved: observed))
             #expect(!ChildReaper.shouldReap(pid: -1, alreadyObserved: observed))
@@ -491,78 +491,7 @@ struct ChildReaperTests {
 
     // MARK: - The worker pool the reaper must not depend on
 
-    /// Holds libdispatch's constrained (non-overcommit) worker pool full for
-    /// as long as it lives: one block per worker slot, each parked in a `read`
-    /// on a pipe nobody writes to, plus a margin so the pool stays full while
-    /// the kernel is still spinning workers up. `release()` closes the write
-    /// ends, every read returns 0, and the workers go back to the pool.
-    ///
-    /// The cap is `kern.wq_max_constrained_threads` (64 on a stock install),
-    /// read from the kernel so the test exhausts *this* box's pool rather
-    /// than a remembered number. Every `DispatchQueue.global()` block and every
-    /// private concurrent queue draws from that pool, which is what makes it a
-    /// process-wide hazard: while it is full, nothing dispatched to any of
-    /// those queues starts, at any QoS.
-    ///
-    /// Held for milliseconds on the healthy path — the reap and drain it
-    /// brackets — because for that window it also starves any sibling test's
-    /// global-queue work in this process.
-    ///
-    /// `parked` counts the blocks that have actually reached their `read`. The
-    /// kernel spins workers up one at a time over several milliseconds, so a
-    /// caller that reaps the instant this returns races the fill and proves
-    /// nothing — the first revision of the test below passed in 3 ms against
-    /// the very queue it was written to fail on. Give `parked` a moment to
-    /// reach `cap` first: from then on the margin's blocks are queued with no
-    /// worker to run them, which is what "full" means.
-    ///
-    /// `parked` can legitimately stop short of `cap`, and that is the pool
-    /// being full *by somebody else*: in the fast pass, three whole-pass runs
-    /// on a 14-core box each saw only 64–67 of this kernel's 70 slots go to
-    /// these blockers, because sibling suites' subprocess reads already held
-    /// the rest — the very condition the reaper has to survive. So the wait is
-    /// short and its expiry is not a failure; a long wait would hold every
-    /// sibling's global-queue work hostage for its whole duration.
-    private final class ConstrainedPoolExhaustion: @unchecked Sendable {
-        private let lock = NSLock()
-        private var writeEnds: [Int32] = []
-        private var parkedCount = 0
-        /// `kern.wq_max_constrained_threads` as this kernel reports it.
-        let cap: Int
-        let workers: Int
-
-        var parked: Int { lock.lock(); defer { lock.unlock() }; return parkedCount }
-
-        init() {
-            var value: Int32 = 64
-            var size = MemoryLayout<Int32>.size
-            if sysctlbyname("kern.wq_max_constrained_threads", &value, &size, nil, 0) != 0 { value = 64 }
-            cap = Int(value)
-            workers = cap + 16
-            for _ in 0..<workers {
-                var fds: [Int32] = [-1, -1]
-                guard pipe(&fds) == 0 else { break }
-                let readEnd = fds[0]
-                writeEnds.append(fds[1])
-                DispatchQueue.global().async { [self] in
-                    lock.lock(); parkedCount += 1; lock.unlock()
-                    var byte: UInt8 = 0
-                    _ = read(readEnd, &byte, 1)
-                    close(readEnd)
-                }
-            }
-        }
-
-        func release() {
-            lock.lock()
-            let ends = writeEnds
-            writeEnds.removeAll()
-            lock.unlock()
-            for fd in ends { close(fd) }
-        }
-
-        deinit { release() }
-    }
+    // `ConstrainedPoolExhaustion` (TestSupport) holds the pool full.
 
     /// The failure this pins was measured with the reaper on a private
     /// concurrent queue: once the process had ~64 global-queue workers parked

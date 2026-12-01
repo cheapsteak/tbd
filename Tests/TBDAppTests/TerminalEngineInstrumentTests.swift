@@ -26,9 +26,8 @@ struct TerminalEngineInstrumentTests {
     @Test("After a feed, each engine calls onDrawStart as its frame begins and onFramePresented once it is drawn",
           arguments: TerminalEngineFactory.availableKinds)
     func bothEnginesFireDrawStartAndFramePresented(kind: TerminalEngineKind) async throws {
-        let fixture = EngineUnderTest(kind: kind, label: "EngineInstruments.Hooks")
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInstruments.Hooks")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
         let host = Self.mount(fixture.engine)
         defer { host.tearDown() }
         let events = InstrumentEvents()
@@ -72,9 +71,8 @@ struct TerminalEngineInstrumentTests {
     @Test("A chunk fed through the holder is reported by the next frame's draw on each engine, and not once the tap is withdrawn",
           arguments: TerminalEngineFactory.availableKinds)
     func latencyTapStampsFeedsOnBothEngines(kind: TerminalEngineKind) async throws {
-        let fixture = EngineUnderTest(kind: kind, label: "EngineInstruments.Tap")
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInstruments.Tap")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
         let host = Self.mount(fixture.engine)
         defer { host.tearDown() }
         let terminalID = UUID()

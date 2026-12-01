@@ -58,11 +58,8 @@ struct TerminalEngineContractTests {
     /// An engine from the factory, its recorder, and the isolated defaults its
     /// appearance reads. Settled, and the recorder cleared, before it is
     /// returned.
-    private func makeFixture(kind: TerminalEngineKind) async -> EngineFixture {
-        let fixture = EngineFixture(kind: kind)
-        // A kind in `availableKinds` that fell back would run this suite
-        // against SwiftTerm twice and pass.
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
+    private func makeFixture(kind: TerminalEngineKind) async throws -> EngineFixture {
+        let fixture = try EngineFixture(kind: kind)
         await settle()
         fixture.recorder.reset()
         return fixture
@@ -85,8 +82,8 @@ struct TerminalEngineContractTests {
     /// the scheduler.
     @Test("Every screen read made while a background task feeds sees a whole line",
           arguments: TerminalEngineFactory.availableKinds)
-    func feedFromBackgroundWhileReadingIsConsistent(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func feedFromBackgroundWhileReadingIsConsistent(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         let engine = fixture.engine
         let progress = OSAllocatedUnfairLock(initialState: FeedProgress())
@@ -150,8 +147,8 @@ struct TerminalEngineContractTests {
 
     @Test("A snapshot's DA1 and OSC 7501 probe produce no send",
           arguments: TerminalEngineFactory.availableKinds)
-    func ingestSnapshotDropsReplies(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func ingestSnapshotDropsReplies(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         fixture.engine.setProgramStatusReporting(enabled: true)
         let bytes = Self.probe + Self.da1
@@ -172,8 +169,8 @@ struct TerminalEngineContractTests {
 
     @Test("A snapshot's OSC 777 and OSC 7501 report reach no delegate method",
           arguments: TerminalEngineFactory.availableKinds)
-    func ingestSnapshotSuppressesOscEvents(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func ingestSnapshotSuppressesOscEvents(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         fixture.engine.setProgramStatusReporting(enabled: true)
         let bytes = Self.notify + Self.report
@@ -206,8 +203,8 @@ struct TerminalEngineContractTests {
     /// main-queue turn later.
     @Test("The OSC 7501 probe is answered inside the parse, ahead of DA1, and reaches send one main-queue turn after feed returns",
           arguments: TerminalEngineFactory.availableKinds)
-    func programStatusProbeIsAnsweredInsideTheParseAndDeliveredOneMainTurnLater(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func programStatusProbeIsAnsweredInsideTheParseAndDeliveredOneMainTurnLater(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         fixture.engine.setProgramStatusReporting(enabled: true)
 
@@ -227,8 +224,8 @@ struct TerminalEngineContractTests {
     /// the pasteboard: a test must not overwrite the developer's.
     @Test("A BEL, an OSC 52 copy and an OSC 777 notification each reach the delegate once",
           arguments: TerminalEngineFactory.availableKinds)
-    func bellClipboardAndNotificationReachTheDelegate(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func bellClipboardAndNotificationReachTheDelegate(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         let marker = "tbd-engine-contract-\(UUID().uuidString)"
         let osc52 = "\u{1b}]52;c;\(Data(marker.utf8).base64EncodedString())\u{07}"
@@ -257,7 +254,7 @@ struct TerminalEngineContractTests {
     @Test("The grid is resized before sizeChanged reports it",
           arguments: TerminalEngineFactory.availableKinds)
     func resizeHappensBeforeSizeChanged(kind: TerminalEngineKind) async throws {
-        let fixture = await makeFixture(kind: kind)
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         let before = fixture.engine.gridSize
 
@@ -284,7 +281,7 @@ struct TerminalEngineContractTests {
     @Test("A view resize just after a DECCOLM leaves the delegate with the grid the terminal has, not the DECCOLM one",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func resizeJustAfterDeccolmReportsTheCurrentGrid() async throws {
-        let fixture = await makeFixture(kind: .ghostty)
+        let fixture = try await makeFixture(kind: .ghostty)
         defer { fixture.tearDown() }
         feed("\u{1b}[?40h", into: fixture.engine)
         await settle()
@@ -320,10 +317,10 @@ struct TerminalEngineContractTests {
     /// reset prelude is what makes this hold.
     @Test("prepareForPreamble on a reused engine gives the preamble a fresh screen",
           arguments: TerminalEngineFactory.availableKinds)
-    func prepareForPreambleOnAReusedEngineGivesAFreshScreen(kind: TerminalEngineKind) async {
-        let source = await makeFixture(kind: kind)
-        let used = await makeFixture(kind: kind)
-        let fresh = await makeFixture(kind: kind)
+    func prepareForPreambleOnAReusedEngineGivesAFreshScreen(kind: TerminalEngineKind) async throws {
+        let source = try await makeFixture(kind: kind)
+        let used = try await makeFixture(kind: kind)
+        let fresh = try await makeFixture(kind: kind)
         defer {
             source.tearDown()
             used.tearDown()
@@ -359,8 +356,8 @@ struct TerminalEngineContractTests {
 
     @Test("Applying an appearance with a larger font grows the cell",
           arguments: TerminalEngineFactory.availableKinds)
-    func appearanceIsApplied(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func appearanceIsApplied(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         let before = fixture.engine.cellSize
 
@@ -379,8 +376,8 @@ struct TerminalEngineContractTests {
 
     @Test("The handback's mode-probe replies never reach send",
           arguments: TerminalEngineFactory.availableKinds)
-    func handbackRepliesNeverReachSend(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func handbackRepliesNeverReachSend(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         feed("hello\r\n$ ", into: fixture.engine)
         await settle()
@@ -407,8 +404,8 @@ struct TerminalEngineContractTests {
     /// ends of a holder attach read an open sequence alike.
     @Test("isAtSequenceBoundary is false part-way through an escape sequence or a UTF-8 character, and true once it ends",
           arguments: TerminalEngineFactory.availableKinds)
-    func sequenceBoundaryFollowsTheParser(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func sequenceBoundaryFollowsTheParser(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         #expect(fixture.engine.isAtSequenceBoundary, "a fresh \(kind) engine reads as mid-sequence")
 
@@ -439,9 +436,9 @@ struct TerminalEngineContractTests {
     /// emulator (xterm's `allowC132`), as `QuietIngestTests` records.
     @Test("A snapshot's BEL, OSC 52 copy and DECCOLM ring nothing, copy nothing and report no size",
           arguments: TerminalEngineFactory.availableKinds)
-    func ingestSnapshotMutesBellClipboardAndResize(kind: TerminalEngineKind) async {
-        let muted = await makeFixture(kind: kind)
-        let live = await makeFixture(kind: kind)
+    func ingestSnapshotMutesBellClipboardAndResize(kind: TerminalEngineKind) async throws {
+        let muted = try await makeFixture(kind: kind)
+        let live = try await makeFixture(kind: kind)
         defer {
             muted.tearDown()
             live.tearDown()
@@ -476,8 +473,8 @@ struct TerminalEngineContractTests {
 
     @Test("With program status reporting off, an OSC 7501 report is not delivered; on, it is",
           arguments: TerminalEngineFactory.availableKinds)
-    func programStatusReportingOffDeliversNoPayload(kind: TerminalEngineKind) async {
-        let fixture = await makeFixture(kind: kind)
+    func programStatusReportingOffDeliversNoPayload(kind: TerminalEngineKind) async throws {
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
 
         fixture.engine.setProgramStatusReporting(enabled: false)
@@ -512,7 +509,7 @@ struct TerminalEngineContractTests {
     @Test("With click routing off, no click or focus change reaches the delegate; on, each does",
           arguments: TerminalEngineFactory.availableKinds)
     func routingOffReportsNoClickOrFocus(kind: TerminalEngineKind) async throws {
-        let fixture = await makeFixture(kind: kind)
+        let fixture = try await makeFixture(kind: kind)
         defer { fixture.tearDown() }
         let window = Self.mount(fixture.engine.view)
         defer {
@@ -538,44 +535,37 @@ struct TerminalEngineContractTests {
 
     // MARK: - Factory
 
-    /// Not parameterised: it is about what a libghostty request yields on this
-    /// machine. With a Metal device it is libghostty and no fallback; without
-    /// one it is SwiftTerm and one fallback that says why. The fallback is
-    /// observed through the factory's `onFallback`.
-    @Test("A libghostty request yields libghostty where it can start and SwiftTerm, reported once, where it cannot; a SwiftTerm request reports none")
-    func ghosttyRequestFallsBackToSwiftTerm() {
+    /// Not parameterised: it is about what the factory yields on this machine.
+    /// With a Metal device it is libghostty, reported once; without one it is
+    /// no engine and one unavailable notice that says why.
+    @Test("The factory yields libghostty where it can start and no engine, reported once, where it cannot")
+    func factoryYieldsNoEngineWithoutMetal() {
         let suite = TestDefaultsSuite("TBDAppTests.TerminalEngineContract")
         defer { suite.tearDown() }
         let appearance = AppearanceSettings(defaults: suite.defaults)
-        var fallbacks: [(requested: TerminalEngineKind, reason: String)] = []
+        var notices: [TerminalEngineNotice] = []
 
-        let ghostty = TerminalEngineFactory.make(
-            kind: .ghostty,
+        let result = TerminalEngineFactory.make(
             font: appearance.font,
             appearance: appearance,
             configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false,
-            onFallback: { fallbacks.append((requested: $0, reason: $1)) })
-        if TerminalEngineFactory.availableKinds.contains(.ghostty) {
-            #expect(ghostty.kind == .ghostty)
-            #expect(fallbacks.isEmpty, "a libghostty request that could start reported a fallback: \(fallbacks)")
-        } else {
-            #expect(ghostty.kind == .swiftTerm)
-            #expect(fallbacks.count == 1)
-            #expect(fallbacks.first?.requested == .ghostty)
-            #expect(fallbacks.first?.reason.contains("Metal") == true, "reason: \(fallbacks.first?.reason ?? "none")")
+            onNotice: { notices.append($0) })
+        switch result {
+        case .success(let engine):
+            #expect(TerminalEngineFactory.availableKinds.contains(.ghostty),
+                    "the factory built \(type(of: engine)) on a machine with no Metal device")
+            #expect(notices == [.active(.ghostty, terminal: "a local PTY")],
+                    "a libghostty build that could start sent \(notices)")
+        case .failure(let unavailable):
+            #expect(!TerminalEngineFactory.availableKinds.contains(.ghostty),
+                    "libghostty could not start on a machine with a Metal device: \(unavailable.reason)")
+            guard notices.count == 1, case .unavailable(_, let reason) = notices[0] else {
+                Issue.record("expected one unavailable notice: \(notices)")
+                return
+            }
+            #expect(reason == unavailable.reason)
+            #expect(reason.contains("Metal"), "reason: \(reason)")
         }
-
-        fallbacks = []
-        let swiftTerm = TerminalEngineFactory.make(
-            kind: .swiftTerm,
-            font: appearance.font,
-            appearance: appearance,
-            configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false,
-            onFallback: { fallbacks.append((requested: $0, reason: $1)) })
-        #expect(swiftTerm.kind == .swiftTerm)
-        #expect(fallbacks.isEmpty, "a SwiftTerm request reported a fallback: \(fallbacks)")
     }
 
     // MARK: - Helpers
@@ -742,17 +732,24 @@ private final class EngineFixture {
     let engine: any TerminalEngine
     let recorder: RecordingEngineDelegate
 
-    init(kind: TerminalEngineKind) {
+    init(kind: TerminalEngineKind) throws {
         // Isolated defaults: `UserDefaults.standard` on this unbundled
         // executable is the developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.TerminalEngineContract")
         let appearance = AppearanceSettings(defaults: suite.defaults)
-        let engine = TerminalEngineFactory.make(
-            kind: kind,
-            font: appearance.font,
-            appearance: appearance,
-            configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false)
+        let engine: any TerminalEngine
+        do {
+            switch kind {
+            case .ghostty:
+                engine = try TerminalEngineFactory.make(
+                    font: appearance.font,
+                    appearance: appearance,
+                    configuration: TerminalEngineConfiguration()).get()
+            }
+        } catch {
+            suite.tearDown()
+            throw error
+        }
         let recorder = RecordingEngineDelegate()
         engine.delegate = recorder
         self.suite = suite

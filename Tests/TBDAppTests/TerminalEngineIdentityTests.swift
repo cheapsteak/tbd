@@ -8,13 +8,12 @@ import TBDGhosttyTerminal
 import TBDShared
 import TestSupport
 
-/// A program sees one terminal whichever engine draws it: libghostty answers
-/// the identity queries and the OSC 7501 probe with SwiftTerm's bytes, and
-/// the reports it hands over parsed come out the other side as the daemon
-/// would have read the raw ones. The identity it answers with is frozen in
-/// `TerminalDeviceIdentity`, and a check here holds that to SwiftTerm's own.
+/// A program sees one terminal however it reaches TBD: libghostty answers the
+/// identity queries with the frozen bytes in `TerminalDeviceIdentity` and the
+/// OSC 7501 probe with TBD's reply, and the reports it hands over parsed come
+/// out the other side as the daemon would have read the raw ones.
 ///
-/// The engine-level checks build both engines through the factory and need a
+/// The engine-level checks build the engine through the factory and need a
 /// Metal device for libghostty's view; without one they skip with that reason.
 /// The checks below them drive a headless libghostty terminal, which needs no
 /// Metal, so the parts of the identity that live in the adapter are covered on
@@ -30,151 +29,104 @@ struct TerminalEngineIdentityTests {
     /// What starts libghostty's own probe answer, which must never reach a pty.
     private static var libghosttyAnswerStart: [UInt8] { Array("\u{1b}]7501;?:".utf8) }
 
-    // MARK: - Both engines
+    // MARK: - The engine
 
-    @Test("DA1, DA2 and XTVERSION get the same bytes from libghostty as from SwiftTerm",
+    @Test("DA1, DA2 and XTVERSION get the frozen identity's bytes from the engine",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
-    func bothEnginesAnswerDeviceAttributesTheSame() async {
-        let swiftTerm = EngineUnderTest(kind: .swiftTerm, label: "EngineIdentity.SwiftTerm")
-        let ghostty = EngineUnderTest(kind: .ghostty, label: "EngineIdentity.Ghostty")
-        defer {
-            swiftTerm.tearDown()
-            ghostty.tearDown()
-        }
-        #expect(ghostty.engine.kind == .ghostty, "the factory fell back, so this compares SwiftTerm with itself")
+    func theEngineAnswersDeviceAttributesWithTheFrozenBytes() async throws {
+        let fixture = try EngineUnderTest(kind: .ghostty, label: "EngineIdentity.DeviceAttributes")
+        defer { fixture.tearDown() }
         await EngineTestSupport.settle()
 
-        let queries: [(name: String, query: String, replyStart: String)] = [
-            ("DA1", Self.da1, "\u{1b}[?"),
-            ("DA2", Self.da2, "\u{1b}[>"),
-            ("XTVERSION", Self.xtversion, "\u{1b}P>|"),
+        let queries: [(name: String, query: String, expected: [UInt8])] = [
+            ("DA1", Self.da1, TerminalDeviceIdentity.da1Reply),
+            ("DA2", Self.da2, TerminalDeviceIdentity.da2Reply),
+            ("XTVERSION", Self.xtversion, TerminalDeviceIdentity.xtversionReply),
         ]
-        for (name, query, replyStart) in queries {
-            swiftTerm.recorder.reset()
-            ghostty.recorder.reset()
-            swiftTerm.feed(query)
-            ghostty.feed(query)
+        for (name, query, expected) in queries {
+            fixture.recorder.reset()
+            fixture.feed(query)
             let answered = await EngineTestSupport.waitUntil(
-                "both engines to answer \(name)",
-                observed: { "SwiftTerm \(swiftTerm.recorder.summary); libghostty \(ghostty.recorder.summary)" }
+                "the engine to answer \(name)", observed: { fixture.recorder.summary }
             ) {
-                !swiftTerm.recorder.sent.isEmpty && !ghostty.recorder.sent.isEmpty
+                !fixture.recorder.sent.isEmpty
             }
             guard answered else { return }
             await EngineTestSupport.settle()
-
-            let expected = swiftTerm.recorder.sent
-            #expect(expected.starts(with: Array(replyStart.utf8)),
-                    "SwiftTerm's \(name) reply \(EngineTestSupport.describe(expected)) is not one, so this compares nothing")
-            #expect(ghostty.recorder.sent == expected,
-                    "\(name): libghostty answered \(EngineTestSupport.describe(ghostty.recorder.sent)), SwiftTerm \(EngineTestSupport.describe(expected))")
+            #expect(fixture.recorder.sent == expected,
+                    "\(name): the engine answered \(EngineTestSupport.describe(fixture.recorder.sent)), frozen \(EngineTestSupport.describe(expected))")
         }
     }
 
     /// DA1 follows the probe as Claude Code sends it, and is the barrier: once
     /// its reply is in, the probe has been decided.
-    @Test("The OSC 7501 probe, then DA1, gets the same bytes from both engines, with reporting on and with it off",
+    @Test("The OSC 7501 probe, then DA1, gets TBD's probe reply and then DA1's, with reporting on, and DA1's alone with it off",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice),
           arguments: [true, false])
-    func bothEnginesAnswerTheProgramStatusProbeTheSame(reporting: Bool) async {
-        let swiftTerm = EngineUnderTest(kind: .swiftTerm, label: "EngineIdentity.ProbeSwiftTerm")
-        let ghostty = EngineUnderTest(kind: .ghostty, label: "EngineIdentity.ProbeGhostty")
-        defer {
-            swiftTerm.tearDown()
-            ghostty.tearDown()
-        }
-        #expect(ghostty.engine.kind == .ghostty, "the factory fell back, so this compares SwiftTerm with itself")
-        swiftTerm.engine.setProgramStatusReporting(enabled: reporting)
-        ghostty.engine.setProgramStatusReporting(enabled: reporting)
+    func theEngineAnswersTheProgramStatusProbe(reporting: Bool) async throws {
+        let fixture = try EngineUnderTest(kind: .ghostty, label: "EngineIdentity.Probe")
+        defer { fixture.tearDown() }
+        fixture.engine.setProgramStatusReporting(enabled: reporting)
         await EngineTestSupport.settle()
-        swiftTerm.recorder.reset()
-        ghostty.recorder.reset()
+        fixture.recorder.reset()
 
-        swiftTerm.feed(Self.probe + Self.da1)
-        ghostty.feed(Self.probe + Self.da1)
-        let da1ReplyStart = Array("\u{1b}[?".utf8)
+        fixture.feed(Self.probe + Self.da1)
         let answered = await EngineTestSupport.waitUntil(
-            "both engines to answer the DA1 behind the probe",
-            observed: { "SwiftTerm \(swiftTerm.recorder.summary); libghostty \(ghostty.recorder.summary)" }
+            "the engine to answer the DA1 behind the probe", observed: { fixture.recorder.summary }
         ) {
-            Self.contains(da1ReplyStart, in: swiftTerm.recorder.sent)
-                && Self.contains(da1ReplyStart, in: ghostty.recorder.sent)
+            Self.contains(TerminalDeviceIdentity.da1Reply, in: fixture.recorder.sent)
         }
         guard answered else { return }
         await EngineTestSupport.settle()
 
-        let expected = swiftTerm.recorder.sent
-        let actual = ghostty.recorder.sent
+        let expected = (reporting ? Self.probeReply : []) + TerminalDeviceIdentity.da1Reply
+        let actual = fixture.recorder.sent
         #expect(actual == expected,
-                "reporting \(reporting): libghostty sent \(EngineTestSupport.describe(actual)), SwiftTerm \(EngineTestSupport.describe(expected))")
+                "reporting \(reporting): the engine sent \(EngineTestSupport.describe(actual)), expected \(EngineTestSupport.describe(expected))")
         #expect(!Self.contains(Self.libghosttyAnswerStart, in: actual),
                 "libghostty's own probe answer reached send: \(EngineTestSupport.describe(actual))")
-        if reporting {
-            #expect(actual.starts(with: Self.probeReply), "with reporting on the probe must be answered first")
-        } else {
-            #expect(!Self.contains(Self.probeReply, in: actual), "with reporting off the probe must go unanswered")
-        }
     }
 
-    /// Two ways a probe reaches an engine that the test above does not make:
+    /// Two ways a probe reaches the engine that the test above does not make:
     /// after reporting was turned on and then off again, and split across two
-    /// feeds where a pty read ended inside it. SwiftTerm's bytes are the
-    /// answer each time, and its shape is checked first, so the comparison
-    /// cannot pass on two engines that both said nothing.
-    @Test("The probe gets SwiftTerm's exact bytes from libghostty after reporting goes on and off, and when a read splits it",
+    /// feeds where a pty read ended inside it.
+    @Test("The probe gets the expected bytes after reporting goes on and off, and when a read splits it",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice),
           arguments: ProbeDelivery.allCases)
-    func bothEnginesAnswerAProbeTheSameAfterAGateChangeOrASplit(_ delivery: ProbeDelivery) async {
-        let swiftTerm = EngineUnderTest(kind: .swiftTerm, label: "EngineIdentity.\(delivery.rawValue).SwiftTerm")
-        let ghostty = EngineUnderTest(kind: .ghostty, label: "EngineIdentity.\(delivery.rawValue).Ghostty")
-        defer {
-            swiftTerm.tearDown()
-            ghostty.tearDown()
-        }
-        #expect(ghostty.engine.kind == .ghostty, "the factory fell back, so this compares SwiftTerm with itself")
+    func theEngineAnswersAProbeAfterAGateChangeOrASplit(_ delivery: ProbeDelivery) async throws {
+        let fixture = try EngineUnderTest(kind: .ghostty, label: "EngineIdentity.\(delivery.rawValue)")
+        defer { fixture.tearDown() }
         for setting in delivery.reportingSettings {
-            swiftTerm.engine.setProgramStatusReporting(enabled: setting)
-            ghostty.engine.setProgramStatusReporting(enabled: setting)
+            fixture.engine.setProgramStatusReporting(enabled: setting)
             await EngineTestSupport.settle()
         }
-        swiftTerm.recorder.reset()
-        ghostty.recorder.reset()
+        fixture.recorder.reset()
 
         // Each part is parsed to the end, and its replies, if any, delivered,
         // before the next one arrives.
         for part in delivery.feeds {
-            swiftTerm.feed(part)
-            ghostty.feed(part)
+            fixture.feed(part)
             await EngineTestSupport.settle()
         }
-        let da1ReplyStart = Array("\u{1b}[?".utf8)
         let answered = await EngineTestSupport.waitUntil(
-            "both engines to answer the DA1 behind the \(delivery.rawValue) probe",
-            observed: { "SwiftTerm \(swiftTerm.recorder.summary); libghostty \(ghostty.recorder.summary)" }
+            "the engine to answer the DA1 behind the \(delivery.rawValue) probe",
+            observed: { fixture.recorder.summary }
         ) {
-            Self.contains(da1ReplyStart, in: swiftTerm.recorder.sent)
-                && Self.contains(da1ReplyStart, in: ghostty.recorder.sent)
+            Self.contains(TerminalDeviceIdentity.da1Reply, in: fixture.recorder.sent)
         }
         guard answered else { return }
         await EngineTestSupport.settle()
 
-        let expected = swiftTerm.recorder.sent
-        let actual = ghostty.recorder.sent
         let reporting = delivery.reportingSettings.last ?? false
-        let expectedDA1 = reporting ? Array(expected.dropFirst(Self.probeReply.count)) : expected
-        if reporting {
-            #expect(expected.starts(with: Self.probeReply),
-                    "SwiftTerm did not answer the probe first: \(EngineTestSupport.describe(expected))")
-        }
-        #expect(expectedDA1.starts(with: da1ReplyStart),
-                "SwiftTerm sent \(EngineTestSupport.describe(expected)) for the \(delivery.rawValue) probe, not \(reporting ? "the probe's answer, then " : "")DA1's")
+        let expected = (reporting ? Self.probeReply : []) + TerminalDeviceIdentity.da1Reply
+        let actual = fixture.recorder.sent
         #expect(actual == expected,
-                "\(delivery.rawValue): libghostty sent \(EngineTestSupport.describe(actual)), SwiftTerm \(EngineTestSupport.describe(expected))")
+                "\(delivery.rawValue): the engine sent \(EngineTestSupport.describe(actual)), expected \(EngineTestSupport.describe(expected))")
         #expect(!Self.contains(Self.libghosttyAnswerStart, in: actual),
                 "libghostty's own probe answer reached send: \(EngineTestSupport.describe(actual))")
     }
 
-    /// How the probe reaches the engines in the test above.
+    /// How the probe reaches the engine in the test above.
     enum ProbeDelivery: String, CaseIterable, Sendable {
         /// Whole, after reporting was turned on and then off.
         case reportingOnThenOff
@@ -201,19 +153,31 @@ struct TerminalEngineIdentityTests {
         }
     }
 
-    // MARK: - The adapter, headless
+    // MARK: - The frozen bytes
 
-    /// The frozen identity is SwiftTerm's at the pinned revision, byte for
-    /// byte. Each reply is its own expectation, and each side is compared as
-    /// escaped text, so a failure reads as the two replies.
-    @Test("The frozen DA1, DA2 and XTVERSION replies are SwiftTerm's, byte for byte")
-    func frozenIdentityIsSwiftTermsBytes() {
-        let swiftTerm = SwiftTermDeviceIdentity.rawAnswers()
-        #expect(Self.escaped(TerminalDeviceIdentity.da1Reply) == Self.escaped(swiftTerm.da1))
-        #expect(Self.escaped(TerminalDeviceIdentity.da2Reply) == Self.escaped(swiftTerm.da2))
-        #expect(Self.escaped(TerminalDeviceIdentity.xtversionReply) == Self.escaped(swiftTerm.xtversion))
+    /// The identity never changes: programs key features off it, and Claude
+    /// Code turns on synchronized output only when XTVERSION is answered. Each
+    /// reply is written out byte by byte, so no edit to the constants can pass
+    /// unseen. Each is compared as escaped text, so a failure reads as the two
+    /// replies.
+    @Test("The frozen DA1, DA2 and XTVERSION replies keep their bytes")
+    func theFrozenIdentityKeepsItsBytes() {
+        let da1: [UInt8] = [
+            0x1B, 0x5B, 0x3F, 0x36, 0x35, 0x3B, 0x34, 0x3B, 0x31, 0x3B, 0x32, 0x3B, 0x36,
+            0x3B, 0x32, 0x31, 0x3B, 0x32, 0x32, 0x3B, 0x31, 0x37, 0x3B, 0x32, 0x38, 0x63,
+        ]
+        let da2: [UInt8] = [0x1B, 0x5B, 0x3E, 0x36, 0x35, 0x3B, 0x32, 0x30, 0x3B, 0x31, 0x63]
+        let xtversion: [UInt8] = [
+            0x1B, 0x50, 0x3E, 0x7C, 0x53, 0x77, 0x69, 0x66, 0x74, 0x54, 0x65, 0x72, 0x6D, 0x2B,
+            0x62, 0x34, 0x64, 0x62, 0x35, 0x62, 0x30, 0x65, 0x63, 0x64, 0x36, 0x32, 0x3A, 0x1B, 0x5C,
+        ]
+        #expect(Self.escaped(TerminalDeviceIdentity.da1Reply) == Self.escaped(da1))
+        #expect(Self.escaped(TerminalDeviceIdentity.da2Reply) == Self.escaped(da2))
+        #expect(Self.escaped(TerminalDeviceIdentity.xtversionReply) == Self.escaped(xtversion))
     }
 
+
+    // MARK: - The adapter, headless
     /// The engine hands libghostty the frozen identity in libghostty's terms.
     /// Fed to a headless libghostty terminal, those must give the frozen bytes
     /// exactly; this runs without Metal, where the engine-level check above

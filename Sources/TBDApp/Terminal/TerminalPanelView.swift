@@ -1,12 +1,7 @@
 import SwiftUI
-// Scoped, not a whole-module import: the panel reaches its terminal through
-// `TerminalEngine`. What it still takes from SwiftTerm is not the emulator —
-// outgoing bytes are classified by SwiftTerm's own paste markers.
-import struct SwiftTerm.EscapeSequences
 import AppKit
 import Darwin
 import TBDShared
-import TBDTerminalSerialization
 import os
 
 private let logger = Logger(subsystem: "com.tbd.app", category: "TerminalPanel")
@@ -83,9 +78,9 @@ private final class WeakEngineRef: @unchecked Sendable {
 
 // MARK: - TerminalPanelView
 
-/// SwiftUI view that hosts a SwiftTerm-backed terminal panel and, for terminals
-/// pinned to a proxy profile (`baseURL != nil`), shows a one-shot
-/// proxy-unreachable banner driven by a TCP-connect health probe.
+/// SwiftUI view that hosts a terminal panel and, for terminals pinned to a
+/// proxy profile (`baseURL != nil`), shows a one-shot proxy-unreachable
+/// banner driven by a TCP-connect health probe.
 struct TerminalPanelView: View {
     let terminalID: UUID
     var tabCloseContext: TabCloseContext? = nil
@@ -383,14 +378,15 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
     var isSuspendedSnapshot: Bool = false
     var parkedNoticeMessage: String? = nil
     var shouldSuppressEvents: @MainActor () -> Bool = { false }
-    /// Whether a panel lets SwiftTerm report mouse events to the program: only
-    /// on the holder transport, where the mode SwiftTerm sees is the
-    /// program's own, so a plain shell — no mouse mode — keeps local
-    /// selection.
+    /// Whether a panel asks its engine to report mouse events to the program:
+    /// only on the holder transport, where the modes the terminal holds are
+    /// the program's own. `GhosttyEngine` stores the answer but does not act
+    /// on it: it reports by the program's own mouse modes, so a plain shell,
+    /// with no mouse mode, keeps local selection.
     ///
-    /// Any other answer stays off: a panel whose row AppState has not loaded
-    /// resolves as `.tmux` (`panelTransport()`), and reports nothing for a
-    /// session it cannot yet vouch for.
+    /// Every other transport answers no: a panel whose row AppState has not
+    /// loaded resolves as `.tmux` (`panelTransport()`), and asks for no
+    /// reports for a session it cannot yet vouch for.
     nonisolated static func reportsMouseToApps(transport: TerminalTransport) -> Bool {
         transport == .holder
     }
@@ -414,33 +410,24 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             .lazy
             .flatMap { $0 }
             .first(where: { $0.id == terminalID })
-        // The engine is chosen once, here: a holder panel may be built on
-        // libghostty while `useGhosttyTerminalEngine` is on, or on whichever
-        // engine Switch Terminal Engine chose for it, and every other panel
-        // stays on SwiftTerm. A panel whose row AppState has not loaded yet
-        // resolves as tmux, as `panelTransport()` does, and so is built on
-        // SwiftTerm, where it stays unless a switch moves it once its row is
-        // in.
-        let engineKind = appState.terminalEngineKind(for: terminalID)
         // Wire up Cmd+Click file path detection: the worktree path is what a
         // clicked relative path resolves against.
-        let engine = TerminalEngineFactory.make(
-            kind: engineKind,
+        let engine: any TerminalEngine
+        switch TerminalEngineFactory.make(
             font: appearance.font,
             appearance: appearance,
             configuration: TerminalEngineConfiguration(
                 terminalID: terminalID,
                 worktreePath: worktreePath,
                 remoteURL: remoteURL,
-                isCodexTerminal: panelRow?.isCodexTerminal == true),
-            experimentEnabled: appState.ghosttyTerminalEngineEnabled)
-
-        // Experimental GPU draw path (default off — Settings → Terminal →
-        // Experimental). Requested here rather than in `updateNSView` so a
-        // view never swaps renderers mid-life; flipping the toggle therefore
-        // reaches terminals opened afterwards, and an app restart moves them
-        // all. A throw leaves this view on CoreGraphics.
-        engine.applyRendererPreference(metalEnabled: AppState.metalTerminalRendererEnabled())
+                isCodexTerminal: panelRow?.isCodexTerminal == true)) {
+        case .success(let made):
+            engine = made
+        case .failure(let unavailable):
+            // No engine, so nothing to attach: the coordinator keeps a nil
+            // engine, and its teardown has nothing to hand back.
+            return unavailable.placard()
+        }
 
         coordinator.onFilePathClicked = onFilePathClicked
         coordinator.onTerminalNotification = onTerminalNotification
@@ -502,8 +489,9 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                 feedText = snapshot
             }
             if let feedText {
-                // SwiftTerm expects \r\n line endings. Normalize first to avoid
-                // doubling any \r\n that might already exist in the snapshot.
+                // A bare \n moves the cursor down without returning it to
+                // column 0, so the snapshot needs \r\n line endings. Normalize
+                // first to avoid doubling any \r\n already in it.
                 // The composed notice block rides the same normalization so
                 // it cannot stair-step.
                 let normalized = feedText
@@ -523,58 +511,8 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         }
 
         appState.registerTerminalView(engine.view, for: terminalID)
-        Self.registerEngineRecords(
-            of: coordinator, requested: engineKind, builtOn: engine.kind, in: appState, terminalID: terminalID)
 
         return engine.view
-    }
-
-    /// Enters a newly made panel in AppState's per-terminal engine records:
-    /// Switch Terminal Engine reaches the panel through
-    /// `terminalEngineSwitchers`, and the tab's engine label names the engine
-    /// it was actually built on from `terminalEnginesInUse`. The coordinator
-    /// keeps what the panel asked for, `requested`, beside the override its
-    /// identity carries, for the switch to decide by (`TerminalEngineBuild`).
-    ///
-    /// The label's record is observed, so it is written a main-queue turn
-    /// later rather than inside the view update that made the panel;
-    /// `unregisterEngineRecords` forgets it the same way, queued after, so a
-    /// panel's two writes land in order. Both carry the panel's token, so a
-    /// successor made in the same update keeps its entries whichever of the
-    /// two SwiftUI runs first.
-    ///
-    /// With `useGhosttyTerminalEngine` off, no label shows, so the record is
-    /// not written at all: every tab item reads it, and a write on every
-    /// panel mount would redraw them all for nothing. The forget then finds
-    /// no entry of this panel's and writes nothing either. A panel mounted
-    /// while the flag was off gets its label when it is next built.
-    @MainActor
-    static func registerEngineRecords(
-        of coordinator: Coordinator, requested: TerminalEngineKind, builtOn kind: TerminalEngineKind,
-        in appState: AppState, terminalID: UUID
-    ) {
-        coordinator.engineBuild = TerminalEngineBuild(
-            requested: requested, override: appState.terminalEngineOverrides[terminalID])
-        let owner = coordinator.engineSwitchToken
-        appState.registerTerminalEngineSwitcher(for: terminalID, owner: owner) { [weak coordinator] in
-            coordinator?.switchEngine()
-        }
-        guard appState.ghosttyTerminalEngineEnabled else { return }
-        DispatchQueue.main.async { [weak appState] in
-            appState?.noteTerminalEngineInUse(kind, terminalID: terminalID, owner: owner)
-        }
-    }
-
-    /// Takes a dismantled panel out of the records `registerEngineRecords`
-    /// entered it in, leaving a successor's entries alone.
-    @MainActor
-    static func unregisterEngineRecords(of coordinator: Coordinator, terminalID: UUID) {
-        let owner = coordinator.engineSwitchToken
-        guard let appState = coordinator.appState else { return }
-        appState.unregisterTerminalEngineSwitcher(for: terminalID, owner: owner)
-        DispatchQueue.main.async { [weak appState] in
-            appState?.forgetTerminalEngineInUse(terminalID: terminalID, owner: owner)
-        }
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
@@ -597,7 +535,6 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         coordinator.appState?.unregisterTerminalView(nsView, for: coordinator.panelID)
-        unregisterEngineRecords(of: coordinator, terminalID: coordinator.panelID)
         coordinator.cleanup()
     }
 
@@ -861,14 +798,6 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// from `dismantleNSView` and every reader is a `@MainActor` method,
         /// so plain-var access is race-free.
         private var isTornDown = false
-        /// Names this panel in AppState's per-terminal engine records
-        /// (`terminalEngineSwitchers`, `terminalEnginesInUse`), so a
-        /// predecessor's teardown leaves its successor's entries alone.
-        let engineSwitchToken = UUID()
-        /// What this panel asked the factory for, and the override its
-        /// identity carries, recorded by `registerEngineRecords`. Nil until
-        /// then, and a panel with none does not switch.
-        var engineBuild: TerminalEngineBuild?
 
         init(clock: any Clock<Duration> = ContinuousClock()) {
             self.clock = clock
@@ -889,9 +818,7 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         var isIngestingSnapshot: Bool { engine?.isIngestingSnapshot ?? false }
 
         /// Feeds a snapshot preamble into `engine` with every side effect its
-        /// bytes imply suppressed — `TerminalEngine.ingestSnapshot(_:)`, whose
-        /// doc carries why the mute is lowered a main-queue turn later rather
-        /// than on return.
+        /// bytes imply suppressed; see `TerminalEngine.ingestSnapshot(_:)`.
         ///
         /// **Precondition: feed the preamble BEFORE live output is wired to
         /// this engine.** The mute is a property of the window, not of the
@@ -1019,8 +946,8 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                 // The two early exits ahead of `engine(_:send:)` that swallow
                 // bytes, checked BEFORE the tap is armed. A token the panel
                 // eats is not a slow transport, and must never be reported as
-                // one: the handback's collector would fold it into
-                // `RecordedModeReplies`, and a snapshot preamble drops it.
+                // one: a handback collecting replies would keep it, and a
+                // snapshot preamble drops it.
                 if engine.isCollectingHandbackReplies { return "handbackinflight" }
                 guard !engine.isIngestingSnapshot else { return "ingestingsnapshot" }
                 var token = TerminalLatencyTap.token(seq: seq)
@@ -1378,17 +1305,14 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             if !attachment.snapshotPreamble.isEmpty {
                 // A view that drew something before this attach — a parked
                 // snapshot, a previous attempt — gets the engine's chance to
-                // start the preamble from a clean screen. A no-op on SwiftTerm,
-                // whose writer's reset prelude does that job; see
-                // `SwiftTermEngine.prepareForPreamble()`.
+                // start the preamble from a clean screen; see
+                // `GhosttyEngine.prepareForPreamble()`.
                 engine.prepareForPreamble()
                 feedSnapshot(attachment.snapshotPreamble, into: engine)
             }
-            // `feedSnapshot` lowers its flag one main-queue turn later, not on
-            // return. Hop through the same queue so this resumes strictly after
-            // that restore block: a serial FIFO queue runs what was enqueued
-            // first, first. Without this the reader could feed live bytes into
-            // a still-muted window and their replies would be swallowed.
+            // The ingest flag is down once `feedSnapshot` returns. One turn of
+            // the main queue lets anything the preamble's feed queued there run
+            // before the reader's first live bytes.
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 DispatchQueue.main.async { continuation.resume() }
             }
@@ -2032,73 +1956,13 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             ledger.register(terminalID: panelID, task: handback)
         }
 
-        /// Switch Terminal Engine: record the other engine for this terminal,
-        /// which rebuilds the panel on it.
-        ///
-        /// The switch touches the session not at all. The override is part of
-        /// the panel's identity (`TerminalPanePresentation.attachIdentity`), so
-        /// writing it makes SwiftUI tear this panel down and build its
-        /// successor, exactly as a layout change does. The teardown's
-        /// `cleanup()` makes the one handback, through `detachHolderSession()`:
-        /// the reader reads on within its bound until the output ends between
-        /// sequences (`TerminalEngine.isAtSequenceBoundary`, on either engine),
-        /// the screen is serialized after the close, and the detach carries
-        /// it. The successor's attach waits for that detach
-        /// (`HolderHandbackLedger.awaitSettled`) and receives the screen. A
-        /// panel with no live attach needs nothing else: its teardown settles
-        /// whatever is in flight, as for a closed tab. Nothing is awaited here,
-        /// so nothing can land after a teardown or a close that follows.
-        ///
-        /// The other engine is the other of the one this panel is actually
-        /// on, and what to write is `TerminalEngineSwitchPlan.plan`'s answer:
-        /// the override that changes this panel's identity and makes the
-        /// rebuilt panel ask for that engine. That holds for a panel built
-        /// while `useGhosttyTerminalEngine` was off, or before its row loaded,
-        /// which runs on SwiftTerm and already resolves to libghostty now. Two
-        /// presses do nothing more: one after a libghostty start fell back to
-        /// SwiftTerm, which would only fall back again, and a second press
-        /// before the rebuild. The log says which. With the flag off, where an
-        /// override counts for nothing, nothing happens at all.
-        @MainActor
-        func switchEngine() {
-            guard !isTornDown, let appState, let engine, let engineBuild,
-                  appState.ghosttyTerminalEngineEnabled,
-                  panelTransport() == .holder else { return }
-            let builtOn = engine.kind
-            let target = builtOn.other
-            let plan = TerminalEngineSwitchPlan.plan(
-                build: engineBuild, builtOn: builtOn,
-                currentOverride: appState.terminalEngineOverrides[panelID])
-            let skipped: String
-            switch plan {
-            case .setOverride(let override):
-                terminalEngineSwitchLog.info(
-                    "switching terminal engine terminal=\(self.panelID, privacy: .public) from=\(builtOn.rawValue, privacy: .public) to=\(target.rawValue, privacy: .public) override=\(override?.rawValue ?? "none", privacy: .public)"
-                )
-                // Nil removes the entry.
-                appState.terminalEngineOverrides[panelID] = override
-                return
-            case .skipFellBack:
-                skipped = "libghostty did not start here and would fall back again"
-            case .skipRebuildPending:
-                skipped = "a switch is already rebuilding the panel"
-            case .skipNothingMoves:
-                skipped = "no override would rebuild the panel on \(target.rawValue)"
-            }
-            terminalEngineSwitchLog.info(
-                "terminal engine switch skipped terminal=\(self.panelID, privacy: .public): \(skipped, privacy: .public), so the panel stays on \(builtOn.rawValue, privacy: .public)"
-            )
-        }
-
         /// Serialize this panel's terminal as the byte stream that reconstructs
         /// it — `HolderReader.snapshotPreamble` in the other direction, at the
         /// same scrollback depth the daemon sends out.
         ///
-        /// The engine does the work (`TerminalEngine.handbackPreamble`). On
-        /// SwiftTerm that is a `DECRQM` probe whose answers are read a
-        /// main-queue turn later, then a walk through `TerminalSnapshotWriter`
-        /// under the terminal's lock; `SwiftTermEngine.handbackPreamble` carries
-        /// why each phase has the shape it has.
+        /// The engine does the work (`TerminalEngine.handbackPreamble`):
+        /// libghostty's snapshot writer reads the screen and the modes
+        /// directly; see `GhosttyEngine.handbackPreamble`.
         @MainActor
         private func captureHandbackPreamble(from engine: any TerminalEngine) async -> Data {
             await engine.handbackPreamble(maxScrollbackLines: HolderHandback.handbackScrollbackLines)
@@ -2124,33 +1988,28 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             engine.writeLocalText("\r\n  \(message)\r\n")
         }
 
-        /// Intercept scroll wheel events before they reach TerminalView.
-        /// TerminalView.scrollWheel is not `open`, so we can't override it
-        /// in TBDTerminalView. Instead, a local event monitor intercepts
-        /// scroll events and forwards them to the session as mouse button
-        /// presses.
+        /// Intercept scroll wheel events with a local event monitor before
+        /// they reach the engine's view, and forward them to the session as
+        /// mouse button presses.
         ///
         /// The holder attach (`startHolderClient`) installs this once it is
-        /// live. The view keeps `allowMouseReporting` off so click-drag
-        /// selects text locally until the panel's row is known to be on the
-        /// holder (`reportsMouseToApps`); with reporting on, the wheel still
-        /// stays on this monitor, which claims every wheel event while a mouse
-        /// mode is on, before SwiftTerm's handler can see it. A wheel event that reaches
-        /// SwiftTerm's own `scrollWheel` with reporting off is turned into
-        /// Up/Down arrow keys whenever the session is on the alternate screen
-        /// — keystrokes the session never asked for, landing on whatever is
-        /// attached, including a composer draft. So every wheel event over an
-        /// attached terminal is claimed here when mouse reporting is on, or
-        /// when it's off and the buffer is alternate; a wheel event over a
-        /// mouse-reporting-off *normal* buffer (an ordinary shell prompt,
-        /// say) is deliberately left unclaimed so SwiftTerm's own local
-        /// scrollback still works. A claim
-        /// that sends nothing is likewise unconditional once reporting is on:
-        /// trackpads deliver such events (a few points of `scrollingDeltaY`,
-        /// no whole cell), and an unclaimed one would fall through to the
-        /// arrow-key fallback, interleaving stray keys with the real wheel
-        /// reports. `wheelAccumulator` decides claim and count — precise
-        /// deltas accumulate against the cell height with the remainder
+        /// live. It is a monitor because `GhosttyTerminalView` is final and has
+        /// no wheel hook, and the panel's wheel policy differs from the view's
+        /// own on the alternate screen. With no mouse mode on, the view turns
+        /// a wheel event there into Up/Down arrow keys (alternate scroll,
+        /// `?1007`) — keystrokes the session never asked for, landing on
+        /// whatever is attached, including a composer draft. So every wheel
+        /// event over an attached terminal is claimed here when mouse
+        /// reporting is on, or when it's off and the screen is alternate; a
+        /// wheel event over a mouse-reporting-off *normal* screen (an ordinary
+        /// shell prompt, say) is deliberately left unclaimed so the view
+        /// scrolls its own scrollback. A claim that sends nothing is likewise
+        /// unconditional once reporting is on: trackpads deliver such events
+        /// (a few points of `scrollingDeltaY`, no whole cell), and an
+        /// unclaimed one would reach the view, which would report it by its
+        /// own arithmetic, outside this monitor's rate bound, interleaved with
+        /// the monitor's reports. `wheelAccumulator` decides claim and count —
+        /// precise deltas accumulate against the cell height with the remainder
         /// banked, a classic notch is one report, and a token bucket bounds
         /// the rate (see `ScrollWheelAccumulator` for why, #719); a
         /// zero-report claim drops the event. An in-bounds point with no grid
@@ -2158,18 +2017,15 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// edges) is likewise claimed and dropped, since there is no cell to
         /// report at.
         ///
-        /// The cell height comes from the engine's `cellSize` —
-        /// `TBDTerminalView.cellDimensions()` on SwiftTerm, the font-metric
-        /// mirror the grid math below already uses: SwiftTerm's handler
-        /// accumulates against its `cellDimension`, which is internal to
-        /// SwiftTerm.
+        /// The cell height comes from the engine's `cellSize`, the one the
+        /// grid math below already uses.
         ///
-        /// The reports leave through the screen reader's `sendWheelReports`,
-        /// which on SwiftTerm is `term.sendEvent`, SwiftTerm's own
-        /// mouse-reporting path: `Terminal` hands the bytes to the view, the
-        /// view to the engine, the engine to `engine(_:send:)` on this
-        /// coordinator, and from there they take the same route as keystrokes
-        /// — `performOutgoingWrite`, to the holder pty.
+        /// The reports leave through the screen reader's `sendWheelReports`:
+        /// libghostty encodes them in the program's mouse format under the
+        /// terminal's lock, and once the lock drops the engine sends them as
+        /// user input to `engine(_:send:)` on this coordinator. From there
+        /// they take the same route as keystrokes — `performOutgoingWrite`, to
+        /// the holder pty.
         ///
         /// Idempotent: a monitor already installed is removed first, so a
         /// second install on the same coordinator never leaves two monitors
@@ -2217,12 +2073,13 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// view: true when the panel claims it, so the event never reaches the
         /// view, and false when it passes through to whatever is under it.
         ///
-        /// Engine-agnostic: the mode it routes by, the alternate-screen check
-        /// and the reports all come from `withScreen`, so a libghostty view is
-        /// routed exactly as a SwiftTerm one is, and the view's own wheel
-        /// handling runs only for an event this passes through. Split from the
-        /// monitor so a test can drive it, since a local monitor sees only
-        /// events the run loop dequeues.
+        /// The mode it routes by, the alternate-screen check and the reports
+        /// all come from `withScreen`, which reads the mouse encoder's answer,
+        /// the one the view routes the wheel by, so the two never disagree
+        /// about where the wheel goes. The view's own wheel handling runs only
+        /// for an event this passes through. Split from the monitor so a test
+        /// can drive it, since a local monitor sees only events the run loop
+        /// dequeues.
         @MainActor
         func consumeScrollWheel(
             _ wheelEvent: ScrollWheelAccumulator.Event,
@@ -2239,9 +2096,9 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
 
             // Use actual scroll position so the session routes to the
             // correct pane. Grid math runs OUTSIDE the lock (view API);
-            // the mouseMode guard and the sends ride one `withScreen`
-            // block — the same calls, under the same lock, as
-            // SwiftTerm's own native mouse-reporting path.
+            // the mouse-mode guard and the sends ride one `withScreen`
+            // block, so a program that leaves mouse mode between the two
+            // is sent no reports.
             let grid = engine.gridPosition(atWindowLocation: location)
             let cellHeight = engine.cellSize.height
 
@@ -2276,7 +2133,7 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                 engine.view.window?.makeFirstResponder(engine.view)
             }
 
-            // Clicks arrive through `TBDTerminalView`'s own mouse overrides, so
+            // Clicks arrive through the engine view's own mouse overrides, so
             // a view drawn over the terminal (a split divider's grab strip, an
             // overlay) takes its clicks by hit-testing. A detached keep-alive
             // terminal receives no events at all. With routing on, the engine
@@ -2307,8 +2164,8 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             resizeDebounceTask?.cancel()
             resizeDebounceTask = nil
             removeLatencyTap()
-            // Releases any injection still parked behind an open paste
-            // (Task 10). Safe to call even if `send(source:data:)` never ran —
+            // Releases any injection still parked behind an open paste.
+            // Safe to call even if `engine(_:send:)` never ran —
             // the lazy queue is simply constructed here for the first time and
             // immediately torn down.
             outgoingQueue.shutdown()
@@ -2349,11 +2206,10 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
 
         // MARK: - TerminalEngineDelegate
 
-        /// The handback's reply collector and the snapshot ingest guard have
-        /// already run, in the engine, by the time bytes reach here: replies to
-        /// the handback's own probe are kept for the handback, and anything
-        /// arriving while a preamble is in flight is dropped. See
-        /// `SwiftTermEngine.send(source:data:)`.
+        /// The snapshot ingest guard has already run, in the engine, by the
+        /// time bytes reach here: anything arriving while a preamble is in
+        /// flight is dropped. See `GhosttyEngine.sendUserInput(_:)` and
+        /// `deliverReply(_:)`.
         func engine(_ e: any TerminalEngine, send data: ArraySlice<UInt8>) {
             deliverOutgoing(data)
         }
@@ -2370,38 +2226,34 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// which is what `noteUserWriteOutcome` exists to say instead.
         @discardableResult
         func deliverOutgoing(_ data: ArraySlice<UInt8>) -> Bool {
-            // Everything this panel writes goes through one queue (Task 10),
-            // so a daemon injection — which arrives over the fd sidecar while
+            // Everything this panel writes goes through one queue, so a
+            // daemon injection — which arrives over the fd sidecar while
             // the session is attached, and which the app writes to the same
             // fd as the user's keystrokes — can never land inside a user
             // paste's ESC[200~/ESC[201~ brackets.
             //
             // Whole-payload equality, not a prefix or a search: a chunk IS a
-            // marker or it is not. SwiftTerm hands the marker to
-            // `send(source:data:)` as its own chunk (`MacTerminalView`'s paste
-            // path makes three separate calls and the main-actor delivery
-            // buffer preserves each boundary), so the exact match is the right
-            // test. Two consequences worth knowing: a payload whose bytes are
-            // exactly `ESC[201~` is misread as the end marker — absurdly
-            // narrow, and the only cost is that a concurrent injection stops
-            // being held one chunk early; and if a fork bump ever coalesced
-            // the marker with the payload, no paste would be detected at all,
-            // which is harmless because one `enqueueUserBytes` call is one
-            // atomic write that an injection lands wholly before or after.
-            // That second shape is deliberately not covered by a test: it
-            // cannot arise on this fork, and no assertion could tell a
-            // coalescing fork from a chunking one, since the classifier
-            // behaves identically either way. This comment is the record.
+            // marker or it is not. libghostty's paste (`pasteText`) hands over
+            // a whole paste as one chunk, markers and payload together, so for
+            // a real paste this never matches and the hold never opens. That
+            // is harmless: one `enqueueUserBytes` call is one write, finished
+            // from the outbox ahead of anything queued behind it if the pty
+            // takes only part of it, so an injection lands wholly before or
+            // after the paste. A marker sent as a chunk of its own still opens
+            // or closes the hold. One consequence worth knowing: a payload
+            // whose bytes are exactly `ESC[201~` is read as the end marker —
+            // absurdly narrow, and the only cost is that a concurrent
+            // injection stops being held one chunk early.
             //
             // The order of these three calls is what makes the span airtight:
             // the paste is opened BEFORE its own first byte goes out and
             // closed AFTER its last one.
             let payload = Data(data)
-            if payload.elementsEqual(EscapeSequences.bracketedPasteStart) {
+            if payload.elementsEqual(BracketedPaste.start) {
                 outgoingQueue.beginUserPaste()
             }
             let reachedTransport = outgoingQueue.enqueueUserBytes(payload)
-            if payload.elementsEqual(EscapeSequences.bracketedPasteEnd) {
+            if payload.elementsEqual(BracketedPaste.end) {
                 outgoingQueue.endUserPaste()
             }
             return reachedTransport
@@ -2623,11 +2475,12 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// the stash on completion (looping until quiescent).
         @MainActor
         private func scheduleDaemonResize(cols: Int, rows: Int) {
-            // The floor keeps SwiftTerm's transient 0/1-cell mid-layout sizes
-            // from reaching the daemon's emulator. It does not guard the child:
-            // `setHolderWindowSize` has already set the child's tty size on this
-            // panel's own descriptor, skipping only a zero size, and the daemon's
-            // `applyViewerResize` applies whatever arrives.
+            // The floor keeps the transient tiny sizes a view passes through
+            // mid-layout from reaching the daemon's emulator. It does not
+            // guard the child: `setHolderWindowSize` has already set the
+            // child's tty size on this panel's own descriptor, skipping only a
+            // zero size, and the daemon's `applyViewerResize` applies whatever
+            // arrives.
             guard let target = TerminalResizeTarget.resolve(
                     holderPTYIsOwned: holderWriteFD >= 0,
                     worktreeID: worktreeIDForDiagnostics(),

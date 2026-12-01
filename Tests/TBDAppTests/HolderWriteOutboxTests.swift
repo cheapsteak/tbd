@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import SwiftTerm
 import TBDShared
 import Testing
 
@@ -22,17 +21,18 @@ struct HolderWriteOutboxTests {
     // MARK: - The payload arrives whole
 
     @MainActor
-    @Test("a paste larger than the pty's queue is delivered whole, markers and all")
+    @Test("a paste larger than the pty's queue is delivered whole, markers and all",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func largePasteIsDeliveredWhole() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
-        let start = Data(EscapeSequences.bracketedPasteStart)
+        let start = Data(BracketedPaste.start)
         let body = Data(repeating: 0x61, count: 8 * 1024)
-        let end = Data(EscapeSequences.bracketedPasteEnd)
+        let end = Data(BracketedPaste.end)
 
         // The production path: four chunks through the coordinator's
-        // `engine(_:send:)`, in one main-actor turn, exactly as SwiftTerm's
-        // paste emits the first three.
+        // `engine(_:send:)`, in one main-actor turn, the markers as chunks of
+        // their own so the paste hold opens and closes around the payload.
         panel.coordinator.engine(panel.engine, send: [UInt8](start)[...])
         panel.coordinator.engine(panel.engine, send: [UInt8](body)[...])
         panel.coordinator.engine(panel.engine, send: [UInt8](end)[...])
@@ -52,7 +52,8 @@ struct HolderWriteOutboxTests {
     }
 
     @MainActor
-    @Test("a keystroke typed during a stall is held, not dropped, and lands in order")
+    @Test("a keystroke typed during a stall is held, not dropped, and lands in order",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func keystrokeDuringAStallIsHeld() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
@@ -79,7 +80,8 @@ struct HolderWriteOutboxTests {
     // MARK: - The interim ack, all four rows
 
     @MainActor
-    @Test("a partial injection is acked accepted, not failed")
+    @Test("a partial injection is acked accepted, not failed",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func partialInjectionIsAckedAccepted() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
@@ -101,7 +103,8 @@ struct HolderWriteOutboxTests {
     }
 
     @MainActor
-    @Test("an injection into a queue that takes nothing at all is still acked accepted")
+    @Test("an injection into a queue that takes nothing at all is still acked accepted",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func fullQueueInjectionIsAckedAccepted() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
@@ -119,7 +122,8 @@ struct HolderWriteOutboxTests {
     /// already the one thing reported unwritten. It is here so the three rows
     /// above cannot be satisfied by a seam that simply answers `true` always.
     @MainActor
-    @Test("an injection into a dead descriptor is acked unwritten")
+    @Test("an injection into a dead descriptor is acked unwritten",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func injectionIntoADeadDescriptorIsAckedUnwritten() async throws {
         // A live, read-only descriptor, never a number this test just closed:
         // suites run in parallel in one process and a closed number can be
@@ -141,7 +145,8 @@ struct HolderWriteOutboxTests {
     }
 
     @MainActor
-    @Test("a prefix followed by EIO is acked unwritten and drops what was held")
+    @Test("a prefix followed by EIO is acked unwritten and drops what was held",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func prefixThenEIOIsAckedUnwritten() async throws {
         let panel = try await makeHolderPanel()
         defer { panel.tearDown() }
@@ -182,7 +187,8 @@ struct HolderWriteOutboxTests {
     // after the teardown is the closest observable: it proves the queue is
     // inert, which is the half that is ours.
     @MainActor
-    @Test("a teardown with a remainder outstanding drops it, logs the count, and cannot fire after")
+    @Test("a teardown with a remainder outstanding drops it, logs the count, and cannot fire after",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func teardownWithARemainderDropsAndLogs() async throws {
         let panel = try await makeHolderPanel()
         // `tearDown()` is still deferred: `cleanup()` and `close()` are both
@@ -244,7 +250,7 @@ struct HolderWriteOutboxTests {
         let terminalID = UUID()
         let state = AppState()
         // A holder row carries empty tmux coordinates by construction.
-        state.terminals[worktreeID] = [Terminal(
+        state.terminals[worktreeID] = [TBDShared.Terminal(
             id: terminalID,
             worktreeID: worktreeID,
             tmuxWindowID: "",
@@ -258,10 +264,14 @@ struct HolderWriteOutboxTests {
         // developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.HolderWriteOutbox")
         let defaults = suite.defaults
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+        let engine: GhosttyEngine
+        do {
+            engine = try EngineTestSupport.makeGhosttyEngine(
+                appearance: AppearanceSettings(defaults: defaults), frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        } catch {
+            suite.tearDown()
+            throw error
+        }
 
         let coordinator = TerminalPanelRepresentable.Coordinator()
         coordinator.appState = state
@@ -270,11 +280,10 @@ struct HolderWriteOutboxTests {
             attachment: HolderAttachment(
                 ptyFD: vended, generation: 7, snapshotPreamble: Data()))
 
-        let engine = SwiftTermEngine(view: view)
         await coordinator.startHolderClient(engine: engine)
 
         return HolderPanel(
-            state: state, coordinator: coordinator, engine: engine, view: view,
+            state: state, coordinator: coordinator, engine: engine,
             terminalID: terminalID, pty: pty, defaults: defaults, suite: suite)
     }
 
@@ -304,8 +313,7 @@ struct HolderWriteOutboxTests {
     private struct HolderPanel {
         let state: AppState
         let coordinator: TerminalPanelRepresentable.Coordinator
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let terminalID: UUID
         /// The session's side. The reader closes the descriptor it was handed;
         /// this fixture owns the rest, and `close()` is idempotent over a

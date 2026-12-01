@@ -12,11 +12,29 @@ import TestSupport
 enum EngineTestSupport {
     /// Why a test that needs libghostty did not run.
     nonisolated static let noMetalDevice: Comment =
-        "no Metal device on this runner, so libghostty cannot draw and the factory builds SwiftTerm instead"
+        "no Metal device on this runner, so libghostty cannot draw"
 
     /// Whether this machine can build a libghostty engine at all.
     nonisolated static var canBuildGhostty: Bool {
         TerminalEngineFactory.availableKinds.contains(.ghostty)
+    }
+
+    /// A libghostty engine built through the factory, as a panel builds one.
+    /// With a `frame`, the view takes it before it joins any window, and its
+    /// grid follows at once, as a view outside a window resizes its terminal
+    /// on `setFrameSize`.
+    ///
+    /// - Throws: `TerminalEngineUnavailable` when libghostty cannot start.
+    static func makeGhosttyEngine(
+        appearance: AppearanceSettings,
+        configuration: TerminalEngineConfiguration = TerminalEngineConfiguration(),
+        frame: CGRect? = nil
+    ) throws -> GhosttyEngine {
+        let engine = try TerminalEngineFactory.make(
+            font: appearance.font, appearance: appearance, configuration: configuration).get()
+        let ghostty = try #require(engine as? GhosttyEngine, "the factory built \(type(of: engine))")
+        if let frame { ghostty.view.frame = frame }
+        return ghostty
     }
 
     /// One main-queue turn: resumes behind everything already queued on main.
@@ -27,8 +45,7 @@ enum EngineTestSupport {
     }
 
     /// Five main-queue turns with a short real pause between them, the
-    /// contract suite's settle rule: long enough for every hop a parse queued,
-    /// and for SwiftTerm's OSC observer queue.
+    /// contract suite's settle rule: long enough for every hop a parse queued.
     static func settle() async {
         for _ in 0..<5 {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -103,7 +120,7 @@ struct EngineWaitTimedOut: Error, CustomStringConvertible {
     }
 }
 
-/// One engine from the factory, the way the coordinators build theirs, with a
+/// One engine, from the factory as the coordinators build theirs, with a
 /// recorder as its delegate and isolated defaults behind its appearance.
 @MainActor
 final class EngineUnderTest {
@@ -112,17 +129,27 @@ final class EngineUnderTest {
     let engine: any TerminalEngine
     let recorder: EngineEventRecorder
 
-    init(kind: TerminalEngineKind, label: String) {
+    /// An engine of `kind`, built through the factory.
+    ///
+    /// - Throws: `TerminalEngineUnavailable` when the engine cannot start.
+    init(kind: TerminalEngineKind, label: String) throws {
         // `UserDefaults.standard` on this unbundled executable is the
         // developer's real TBDApp.plist.
         let suite = TestDefaultsSuite("TBDAppTests.\(label)")
         let appearance = AppearanceSettings(defaults: suite.defaults)
-        let engine = TerminalEngineFactory.make(
-            kind: kind,
-            font: appearance.font,
-            appearance: appearance,
-            configuration: TerminalEngineConfiguration(),
-            experimentEnabled: false)
+        let engine: any TerminalEngine
+        do {
+            switch kind {
+            case .ghostty:
+                engine = try TerminalEngineFactory.make(
+                    font: appearance.font,
+                    appearance: appearance,
+                    configuration: TerminalEngineConfiguration()).get()
+            }
+        } catch {
+            suite.tearDown()
+            throw error
+        }
         let recorder = EngineEventRecorder()
         engine.delegate = recorder
         self.suite = suite

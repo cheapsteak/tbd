@@ -1,5 +1,4 @@
 import Foundation
-import SwiftTerm
 import TBDShared
 import Testing
 
@@ -362,31 +361,41 @@ struct OutgoingInputQueueTests {
     }
 }
 
+/// The paste markers are TBD's own constants. Pinned against the escape
+/// sequences written out, so a typo in either byte list fails here.
+@Suite("BracketedPaste")
+struct BracketedPasteTests {
+    @Test("the markers are ESC [ 200 ~ and ESC [ 201 ~")
+    func markerBytes() {
+        #expect(BracketedPaste.start == Array("\u{1B}[200~".utf8))
+        #expect(BracketedPaste.end == Array("\u{1B}[201~".utf8))
+    }
+}
+
 /// The production trigger for the hold, driven end to end.
 ///
 /// Five of the seven tests above call `beginUserPaste()`/`endUserPaste()`
 /// directly and so never exercise what actually decides a paste is open: a
-/// whole-payload equality test against SwiftTerm's bracketed-paste markers,
-/// inside `Coordinator.deliverOutgoing(_:)`, which the engine's
-/// `send(source:data:)` hands every outgoing chunk. That decision depends on a
-/// vendored fork's chunking behaviour, so it gets its own coverage on the real
-/// path — `makeCoordinatorHarness()` builds a `Coordinator` on production
-/// wiring, attached to a real pty.
+/// whole-payload equality test against the bracketed-paste markers
+/// (`BracketedPaste`), inside `Coordinator.deliverOutgoing(_:)`, which gets
+/// every outgoing chunk through the coordinator's `engine(_:send:)`. So it
+/// gets its own coverage on the real path — `makeCoordinatorHarness()` builds
+/// a `Coordinator` on production wiring, attached to a real pty, over a
+/// libghostty engine, so the suite runs only where libghostty can start.
 ///
 /// Scope, stated plainly: the chunks are handed to the delegate directly, so
-/// this pins the CLASSIFICATION rather than SwiftTerm's chunking. Driving the
-/// fork's own chunking would mean going through `paste(_:)`, which reads
-/// `NSPasteboard.general` — the developer's real clipboard. What happens if
-/// that chunking ever coalesces a marker with its payload is therefore
-/// recorded where it can be acted on — the comment in
-/// `Coordinator.deliverOutgoing(_:)` — and not as a test: no assertion here
-/// could tell a coalescing fork from a chunking one, since the classifier
-/// behaves the same either way.
+/// this pins the CLASSIFICATION of a marker sent as a chunk of its own.
+/// libghostty hands a real paste over as one chunk, markers included, which
+/// the classifier leaves alone; why that is harmless is recorded in
+/// `Coordinator.deliverOutgoing(_:)`. Driving a real paste would mean going
+/// through `paste(_:)`, which reads `NSPasteboard.general` — the developer's
+/// real clipboard.
 @MainActor
-@Suite("OutgoingInputQueue paste-marker detection", .serialized)
+@Suite("OutgoingInputQueue paste-marker detection", .serialized,
+       .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 struct OutgoingInputQueuePasteMarkerTests {
-    private static let start = ArraySlice(EscapeSequences.bracketedPasteStart)
-    private static let end = ArraySlice(EscapeSequences.bracketedPasteEnd)
+    private static let start = ArraySlice(BracketedPaste.start)
+    private static let end = ArraySlice(BracketedPaste.end)
 
     @Test("The start marker opens a paste and the end marker closes it")
     func markersOpenAndCloseThePaste() async throws {
@@ -395,14 +404,14 @@ struct OutgoingInputQueuePasteMarkerTests {
         let queue = harness.coordinator.outgoingQueueForTesting
         #expect(queue.isPasteOpenForTesting == false)
 
-        harness.engine.send(source: harness.terminalView, data: Self.start)
+        harness.coordinator.engine(harness.engine, send: Self.start)
         #expect(queue.isPasteOpenForTesting == true)
 
         // The payload between the markers must not close the paste.
-        harness.engine.send(source: harness.terminalView, data: ArraySlice("hello".utf8))
+        harness.coordinator.engine(harness.engine, send: ArraySlice("hello".utf8))
         #expect(queue.isPasteOpenForTesting == true)
 
-        harness.engine.send(source: harness.terminalView, data: Self.end)
+        harness.coordinator.engine(harness.engine, send: Self.end)
         #expect(queue.isPasteOpenForTesting == false)
     }
 
@@ -418,13 +427,13 @@ struct OutgoingInputQueuePasteMarkerTests {
         // value, so without a send that provably drives the getter to `true`
         // and back this test would pass identically if `send` early-returned
         // and never reached the queue at all.
-        harness.engine.send(source: harness.terminalView, data: Self.start)
+        harness.coordinator.engine(harness.engine, send: Self.start)
         #expect(queue.isPasteOpenForTesting == true)
-        harness.engine.send(source: harness.terminalView, data: Self.end)
+        harness.coordinator.engine(harness.engine, send: Self.end)
         #expect(queue.isPasteOpenForTesting == false)
 
         for chunk in ["h", "i", "\r"] {
-            harness.engine.send(source: harness.terminalView, data: ArraySlice(chunk.utf8))
+            harness.coordinator.engine(harness.engine, send: ArraySlice(chunk.utf8))
             #expect(queue.isPasteOpenForTesting == false)
         }
     }

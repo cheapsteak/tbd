@@ -22,7 +22,8 @@ import TestSupport
 /// whose count restarts at 1, and is sent once.
 ///
 /// Tier 1 for the resends (an in-process stub and an injected clock); tier 2
-/// for the panel tests, which run the real reader over a `socketpair`.
+/// for the panel tests, which run the real reader over a `socketpair` into a
+/// libghostty engine, and so run only where libghostty can start.
 @MainActor
 @Suite("A holder handback lost in transit is resent in the background", .fastPassBounded)
 struct HolderHandbackResendTests {
@@ -265,22 +266,17 @@ struct HolderHandbackResendTests {
 
         func panel(
             clock: EventDrivenTestClock, client: any HolderAttaching
-        ) -> (
-            coordinator: TerminalPanelRepresentable.Coordinator, engine: SwiftTermEngine,
-            view: TBDTerminalView
-        ) {
-            let view = TBDTerminalView(
-                frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-                font: TBDTerminalView.defaultMonospaceFont,
-                appearance: AppearanceSettings(defaults: defaults))
+        ) throws -> (coordinator: TerminalPanelRepresentable.Coordinator, engine: GhosttyEngine) {
+            let engine = try EngineTestSupport.makeGhosttyEngine(
+                appearance: AppearanceSettings(defaults: defaults),
+                frame: CGRect(x: 0, y: 0, width: 600, height: 300))
             let coordinator = TerminalPanelRepresentable.Coordinator(clock: clock)
             coordinator.appState = state
             coordinator.panelID = terminalID
-            let engine = SwiftTermEngine(view: view)
             coordinator.engine = engine
             engine.delegate = coordinator
             coordinator.holderAttachClient = client
-            return (coordinator, engine, view)
+            return (coordinator, engine)
         }
 
         func tearDown() { suite.tearDown() }
@@ -304,7 +300,8 @@ struct HolderHandbackResendTests {
         })
     }
 
-    @Test("a panel's lost handback settles the ledger after one attempt and is resent behind it")
+    @Test("a panel's lost handback settles the ledger after one attempt and is resent behind it",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aPanelSettlesItsLedgerBeforeTheResend() async throws {
         let session = Session()
         defer { session.tearDown() }
@@ -316,7 +313,7 @@ struct HolderHandbackResendTests {
             attach: { _ in attachment },
             detach: { call in if call == 0 { throw Self.lost } },
             clock: clock)
-        let panel = session.panel(clock: clock, client: daemon)
+        let panel = try session.panel(clock: clock, client: daemon)
 
         await panel.coordinator.startHolderClient(engine: panel.engine)
         #expect(daemon.events == ["attach", "ready"], "the attach must be live first: \(daemon.events)")
@@ -353,7 +350,8 @@ struct HolderHandbackResendTests {
     /// resend on a tie, the order that would lose the race — so the
     /// successor's last attempt comes after the clearing resend or the test
     /// fails.
-    @Test("a successor whose claim clears on the predecessor's last resend still attaches")
+    @Test("a successor whose claim clears on the predecessor's last resend still attaches",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aSuccessorSeesTheLastResend() async throws {
         let resendSchedule: [Duration] = [.milliseconds(500), .seconds(1)]
         let attachSchedule: [Duration] = [.seconds(1), .seconds(2)]
@@ -376,8 +374,8 @@ struct HolderHandbackResendTests {
             resendDelays: resendSchedule, clock: predecessorClock)
         let successorDaemon = Self.successorDaemon(
             claimCleared: claimCleared, attachment: second.attachment(generation: Self.generation + 1))
-        let predecessor = session.panel(clock: predecessorClock, client: predecessorDaemon)
-        let successor = session.panel(clock: successorClock, client: successorDaemon)
+        let predecessor = try session.panel(clock: predecessorClock, client: predecessorDaemon)
+        let successor = try session.panel(clock: successorClock, client: successorDaemon)
         successor.coordinator.holderAttachRetryDelays = attachSchedule
         defer { successor.coordinator.cleanup() }
         let successorPlacards = Counter()
@@ -435,7 +433,8 @@ struct HolderHandbackResendTests {
     /// a successor is still retrying. Here it plainly does not: the one resend
     /// is still in flight when the successor's retries run out. The successor
     /// must wait for it, and ask once more when it has cleared the claim.
-    @Test("a successor out of retries waits out a resend still going, then attaches")
+    @Test("a successor out of retries waits out a resend still going, then attaches",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func aSuccessorWaitsOutASlowResend() async throws {
         let session = Session()
         defer { session.tearDown() }
@@ -458,8 +457,8 @@ struct HolderHandbackResendTests {
             resendDelays: [.milliseconds(500)], clock: predecessorClock)
         let successorDaemon = Self.successorDaemon(
             claimCleared: claimCleared, attachment: second.attachment(generation: Self.generation + 1))
-        let predecessor = session.panel(clock: predecessorClock, client: predecessorDaemon)
-        let successor = session.panel(clock: successorClock, client: successorDaemon)
+        let predecessor = try session.panel(clock: predecessorClock, client: predecessorDaemon)
+        let successor = try session.panel(clock: successorClock, client: successorDaemon)
         successor.coordinator.holderAttachRetryDelays = [.seconds(1)]
         defer { successor.coordinator.cleanup() }
         let successorPlacards = Counter()
@@ -507,7 +506,8 @@ struct HolderHandbackResendTests {
     /// claim sweep acts only on a handback that was truly lost and the orderly
     /// path keeps its screen. Two shapes: a detach that stalls in transit, and
     /// one that is lost and resent.
-    @Test("a panel's terminal stays held until its handback has ended, resends and all")
+    @Test("a panel's terminal stays held until its handback has ended, resends and all",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func thePanelHoldsUntilItsHandbackEnds() async throws {
         let session = Session()
         defer { session.tearDown() }
@@ -523,7 +523,7 @@ struct HolderHandbackResendTests {
             let daemon = ScriptedHolderDaemon(
                 attach: { _ in attachment },
                 detach: { _ in await gate.wait() })
-            let panel = session.panel(clock: EventDrivenTestClock(), client: daemon)
+            let panel = try session.panel(clock: EventDrivenTestClock(), client: daemon)
 
             await panel.coordinator.startHolderClient(engine: panel.engine)
             #expect(daemon.events == ["attach", "ready"], "the attach must be live first: \(daemon.events)")
@@ -551,7 +551,7 @@ struct HolderHandbackResendTests {
                 attach: { _ in attachment },
                 detach: { call in if call < 2 { throw Self.lost } },
                 clock: clock)
-            let panel = session.panel(clock: clock, client: daemon)
+            let panel = try session.panel(clock: clock, client: daemon)
 
             await panel.coordinator.startHolderClient(engine: panel.engine)
             #expect(daemon.events == ["attach", "ready"], "the attach must be live first: \(daemon.events)")
@@ -586,6 +586,7 @@ struct HolderHandbackResendTests {
     /// ends with the hand-back that ack leads to: the abandoned attach's
     /// release when it fails, the live handback when it succeeds.
     @Test("a teardown during the ack keeps the hold until the ack's outcome is handed back",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice),
           arguments: [false, true])
     func aTeardownDuringTheAckKeepsTheHold(ackSucceeds: Bool) async throws {
         let session = Session()
@@ -604,7 +605,7 @@ struct HolderHandbackResendTests {
                 if !ackSucceeds { throw Self.lost }
             },
             detach: { _ in await detachGate.wait() })
-        let panel = session.panel(clock: EventDrivenTestClock(), client: daemon)
+        let panel = try session.panel(clock: EventDrivenTestClock(), client: daemon)
         let ledger = session.ledger
         let terminalID = session.terminalID
 
@@ -638,7 +639,8 @@ struct HolderHandbackResendTests {
     /// The ledger's own contract: a successor waits for a predecessor's first
     /// pass, never its resends. The resend carries the hold instead, so the
     /// terminal stays held after the successor's wait has ended.
-    @Test("a successor's wait ends after the handback's first pass, with the terminal held until the resend ends")
+    @Test("a successor's wait ends after the handback's first pass, with the terminal held until the resend ends",
+          .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func successorsDoNotWaitForResends() async throws {
         let session = Session()
         defer { session.tearDown() }
@@ -650,7 +652,7 @@ struct HolderHandbackResendTests {
             attach: { _ in attachment },
             detach: { call in if call == 0 { throw Self.lost } },
             clock: clock)
-        let panel = session.panel(clock: clock, client: daemon)
+        let panel = try session.panel(clock: clock, client: daemon)
         let ledger = session.ledger
         let terminalID = session.terminalID
 

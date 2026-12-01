@@ -7,7 +7,7 @@ import TBDShared
 /// conditional.
 ///
 /// The floor (`TerminalGeometryLimits`) keeps a degenerate grid from reaching
-/// the daemon. SwiftTerm emits transient tiny sizes (0/1 cols/rows)
+/// the daemon. A view passes through transient tiny sizes (a column or a row)
 /// mid-layout, and none of them should become a `pane.resize`. A holder attach
 /// applies the same check to the grid it asks the daemon to write its snapshot
 /// at.

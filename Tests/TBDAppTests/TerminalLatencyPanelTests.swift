@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import SwiftTerm
 import TBDShared
 import TBDKernel
 import Testing
@@ -16,15 +15,17 @@ import TestSupport
 /// cannot assert: they are decided by the panel's own outbound path and by its
 /// attach state, so the only way to know they fire is to drive the closure the
 /// panel actually registered. The pattern — a headless `Coordinator()` and a
-/// `TBDTerminalView` over a socket pair standing in for the vended pty — is
-/// `HolderInjectionDeliveryTests`'.
+/// libghostty engine over a socket pair standing in for the vended pty — is
+/// `HolderInjectionDeliveryTests`'. Every case builds that engine, so the
+/// suite runs only where libghostty can start.
 ///
 /// The diagnostic is injected, never resolved from the process-wide gate:
 /// resolving it reads `UserDefaults.standard`, which on this unbundled
 /// executable is the developer's real `TBDApp.plist`, and arms a watch on the
 /// real runtime directory.
 @MainActor
-@Suite("Terminal latency panel")
+@Suite("Terminal latency panel",
+       .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 struct TerminalLatencyPanelTests {
 
     private final class Lines: @unchecked Sendable {
@@ -159,15 +160,6 @@ struct TerminalLatencyPanelTests {
         }
     }
 
-    /// One turn of the main queue. `feedSnapshot` and its handback twin lower
-    /// their ingest flag from a `DispatchQueue.main.async` block rather than on
-    /// return, so this is how a test gets to the other side of one.
-    private func mainQueueTurn() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async { continuation.resume() }
-        }
-    }
-
     @MainActor
     private struct Panel {
         /// Held for the panel's lifetime: `Coordinator.appState` is weak, and
@@ -180,8 +172,7 @@ struct TerminalLatencyPanelTests {
         let worktreeID: UUID
         let terminalID: UUID
         let sessionEnd: Int32
-        let engine: SwiftTermEngine
-        let view: TBDTerminalView
+        let engine: GhosttyEngine
         let defaults: UserDefaults
         let suite: TestDefaultsSuite
         /// Non-nil only for a panel whose attach was left in flight, so the
@@ -196,7 +187,7 @@ struct TerminalLatencyPanelTests {
         /// resolver reads `AppState` at REQUEST time, which is what makes the
         /// same panel answer differently before and after this.
         func setKind(_ kind: TerminalKind) {
-            state.terminals[worktreeID] = [Terminal(
+            state.terminals[worktreeID] = [TBDShared.Terminal(
                 id: terminalID,
                 worktreeID: worktreeID,
                 tmuxWindowID: "",
@@ -234,7 +225,7 @@ struct TerminalLatencyPanelTests {
         let worktreeID = UUID()
         let terminalID = UUID()
         let state = AppState()
-        state.terminals[worktreeID] = [Terminal(
+        state.terminals[worktreeID] = [TBDShared.Terminal(
             id: terminalID,
             worktreeID: worktreeID,
             tmuxWindowID: "",
@@ -246,10 +237,15 @@ struct TerminalLatencyPanelTests {
 
         let suite = TestDefaultsSuite("TBDAppTests.TerminalLatencyPanel")
         let defaults = suite.defaults
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults))
+        let engine: GhosttyEngine
+        do {
+            engine = try EngineTestSupport.makeGhosttyEngine(
+                appearance: AppearanceSettings(defaults: defaults),
+                frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        } catch {
+            suite.tearDown()
+            throw error
+        }
 
         let lines = Lines()
         let diagnostic = TerminalLatencyDiagnostic(now: { 0 }, emit: { lines.append($0) })
@@ -259,7 +255,6 @@ struct TerminalLatencyPanelTests {
         coordinator.panelID = terminalID
         // `makeNSView` does this in production, and the probe's first guard
         // reads it.
-        let engine = SwiftTermEngine(view: view)
         coordinator.engine = engine
         coordinator.latencyDiagnosticForTesting = diagnostic
         // One attempt: a refused ack is the end of this panel's attach here,
@@ -286,7 +281,7 @@ struct TerminalLatencyPanelTests {
         return Panel(
             state: state, coordinator: coordinator, diagnostic: diagnostic, lines: lines,
             worktreeID: worktreeID, terminalID: terminalID, sessionEnd: sessionEnd,
-            engine: engine, view: view, defaults: defaults, suite: suite, attaching: attaching)
+            engine: engine, defaults: defaults, suite: suite, attaching: attaching)
     }
 
     // MARK: - The write the panel could not place
@@ -358,7 +353,7 @@ struct TerminalLatencyPanelTests {
         defer { panel.tearDown() }
 
         #expect(panel.diagnostic.registrationCount == 0)
-        #expect(panel.view.latencyTap == nil)
+        #expect(panel.engine.latencyTap == nil)
 
         panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 3))
         #expect(panel.lines.all == [panel.refusal("unknownterminal")])
@@ -412,53 +407,6 @@ struct TerminalLatencyPanelTests {
         panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 8))
         #expect(panel.lines.all == [panel.refusal("notshell")])
         #expect(readAvailable(from: panel.sessionEnd) == Data("lp8z\r".utf8))
-    }
-
-    /// A snapshot preamble is replayed history being fed into a muted window:
-    /// `send(source:data:)` drops what it is handed for the whole ingest, so a
-    /// token written there is eaten and its silence would be logged as a token
-    /// the transport lost.
-    ///
-    /// Driven through the production path — `feedSnapshot` raises the flag and
-    /// lowers it one main-queue turn later, never on return — so the control is
-    /// the far side of that turn rather than a flag the test put back itself.
-    @Test("a probe during a snapshot ingest is refused, and lands once the ingest is over")
-    func probeDuringSnapshotIngestIsRefused() async throws {
-        let panel = try await makePanel()
-        defer { panel.tearDown() }
-
-        panel.coordinator.feedSnapshot(Data("preamble".utf8), into: panel.engine)
-        #expect(panel.coordinator.isIngestingSnapshot)
-
-        panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 9))
-        #expect(panel.lines.all == [panel.refusal("ingestingsnapshot")])
-        #expect(readAvailable(from: panel.sessionEnd).isEmpty)
-
-        await mainQueueTurn()
-        #expect(!panel.coordinator.isIngestingSnapshot)
-        panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 10))
-        #expect(panel.lines.all == [panel.refusal("ingestingsnapshot")])
-        #expect(readAvailable(from: panel.sessionEnd) == Data("lp10z\r".utf8))
-    }
-
-    /// While the handback's mode probe is in flight the panel COLLECTS replies
-    /// instead of routing them, and a token written into that window is folded
-    /// into `RecordedModeReplies` — handed to the daemon as though the terminal
-    /// had said it. Refused, not measured.
-    @Test("a probe during a handback's mode probe is refused, and lands once it is over")
-    func probeDuringHandbackIsRefused() async throws {
-        let panel = try await makePanel()
-        defer { panel.tearDown() }
-
-        panel.engine.isCollectingModeRepliesForTesting = true
-        panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 13))
-        #expect(panel.lines.all == [panel.refusal("handbackinflight")])
-        #expect(readAvailable(from: panel.sessionEnd).isEmpty)
-
-        panel.engine.isCollectingModeRepliesForTesting = false
-        panel.diagnostic.handleRequest(request(terminalID: panel.terminalID, seq: 14))
-        #expect(panel.lines.all == [panel.refusal("handbackinflight")])
-        #expect(readAvailable(from: panel.sessionEnd) == Data("lp14z\r".utf8))
     }
 
     /// The registration's own positive control: an attach that completes keeps

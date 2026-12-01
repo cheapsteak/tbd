@@ -498,12 +498,8 @@ struct AppStateFocusedTabTrackingTests {
         // process, so relying on another suite having done it first is luck.
         _ = NSApplication.shared
 
-        let view = TBDTerminalView(
-            frame: CGRect(x: 0, y: 0, width: 320, height: 240),
-            font: TBDTerminalView.defaultMonospaceFont,
-            appearance: AppearanceSettings(defaults: defaults)
-        )
-        view.resize(cols: 10, rows: 5)
+        // The registry holds any NSView; what matters is that one is there.
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
         let terminalID = UUID()
         state.registerTerminalView(view, for: terminalID)
         #expect(!state.terminalFocusTargets.isEmpty,

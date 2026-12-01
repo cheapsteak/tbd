@@ -13,8 +13,32 @@
 // the cell to the text baseline. Decoration offsets are relative to the baseline, positive downward —
 // so `underlineOffset` is positive (below the baseline) and `strikethroughOffset` is negative.
 
+import AppKit
 import CoreText
 import Foundation
+
+/// The terminal cell size the app needs before any terminal view exists, such as when it asks
+/// the daemon to spawn a session at the size of the area it will be shown in.
+@MainActor
+public enum TerminalCellGeometry {
+    /// The font a terminal draws with when the user has not chosen one.
+    public static let defaultFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+
+    /// The cell a `GhosttyTerminalView` lays out for `font` at backing scale `scale`, in points.
+    ///
+    /// Measured as the view measures it: the regular face built at `pointSize * scale`, as
+    /// `FontSet` builds it, and `CellMetrics` snapped to device pixels. So a grid computed from
+    /// this has the columns and rows the view will have.
+    public static func cellSize(for font: NSFont, scale: CGFloat) -> CGSize {
+        let scale = max(scale, 1)
+        let pixelSize = max(font.pointSize, 1) * scale
+        FontSet.coreTextLock.lock()
+        let face = CTFontCreateCopyWithAttributes(font as CTFont, pixelSize, nil, nil)
+        FontSet.coreTextLock.unlock()
+        let metrics = CellMetrics(font: face, scale: scale)
+        return CGSize(width: CGFloat(metrics.width) / scale, height: CGFloat(metrics.height) / scale)
+    }
+}
 
 struct CellMetrics: Sendable, Equatable, Hashable {
     /// Cell width: the advance of `W`, rounded to the nearest device pixel.

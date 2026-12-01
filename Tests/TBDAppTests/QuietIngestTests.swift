@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import SwiftTerm
 import Testing
 @testable import TBDApp
 import TBDShared
@@ -9,10 +8,10 @@ import TestSupport
 
 /// A snapshot preamble is *replayed history*, but its bytes look live to the
 /// emulator. This suite drives `Coordinator.feedSnapshot` on the production
-/// wiring — a real `TBDTerminalView` inside a real `SwiftTermEngine` whose
-/// delegate is a real `Coordinator`, exactly as `makeNSView` wires one — and
-/// asserts on **what did not happen**: no bytes reached the session, no ring,
-/// no pasteboard write, no `TIOCSWINSZ`, no notification.
+/// wiring — a real libghostty engine whose delegate is a real `Coordinator`,
+/// exactly as `makeNSView` wires one — and asserts on **what did not happen**:
+/// no bytes reached the session, no ring, no pasteboard write, no
+/// `TIOCSWINSZ`, no notification.
 ///
 /// Every one of those is an assertion about an absence, so every test carries a
 /// positive control on the same path: the same bytes fed **live** must produce
@@ -30,13 +29,13 @@ import TestSupport
 /// pty's window size is also the witness for the resize guard. No child
 /// process is started.
 ///
-/// **Timing is the subtle part.** SwiftTerm hops every `TerminalViewDelegate`
-/// callback through `TerminalView.onMain`, an unconditional
-/// `DispatchQueue.main.async` even when the parse already runs on main. So a
-/// reply provoked by `feed` is not delivered inside `feed` — it is queued
-/// behind it. That is why `feedSnapshot` lowers its flag from a main-queue
-/// block rather than on return, and why every assertion here runs after
+/// **Timing.** libghostty answers a query inside the parse but hands the
+/// reply to the delegate a main-queue turn later, so a reply provoked by
+/// `feed` is not delivered inside `feed`. Every assertion here runs after
 /// `settle()`.
+///
+/// Every case builds a libghostty engine, so the suite runs only where
+/// libghostty can start.
 ///
 /// Nothing here talks to a live daemon: any RPC the wiring under test makes
 /// goes to `TBD_SOCKET_PATH`, which `scripts/test.sh` fences onto a scratch
@@ -47,7 +46,8 @@ import TestSupport
 /// than a silent stall. It takes the shared dial rather than a number of its
 /// own: see `.fastPassBounded` in `Tests/TestSupport/ClockTestSupport.swift`.
 @MainActor
-@Suite("Quiet snapshot ingest", .fastPassBounded)
+@Suite("Quiet snapshot ingest", .fastPassBounded,
+       .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
 struct QuietIngestTests {
 
     @Test("A terminal query inside a snapshot produces no outgoing bytes")
@@ -62,7 +62,7 @@ struct QuietIngestTests {
 
         // Positive control: the same queries fed live are answered on the same
         // pty, so the write path is real and the fixture bytes provoke replies.
-        harness.terminalView.feed(byteArray: [UInt8](snapshot)[...])
+        harness.engine.feed([UInt8](snapshot)[...])
         let answered = await harness.waitUntil { !harness.sentBytes.isEmpty }
         #expect(answered, "live queries must reach the session's pty")
     }
@@ -76,45 +76,10 @@ struct QuietIngestTests {
         #expect(harness.beepCount == 0)
 
         // Positive control: the same BEL fed live rings, so both the seam and
-        // the fixture bytes are real. Re-fed on a loop because SwiftTerm
-        // coalesces bells 100 ms apart — and the suppressed one above still
-        // consumed that window, since `BellPolicy` runs before the delegate.
-        // Re-fed until the coalescing window has passed, and bounded as a
-        // whole by the shared saturated-pass budget rather than by an iteration
-        // count: 0.3 s is one re-feed interval, not a hang guard, and twenty of
-        // them is a 6 s ceiling on a positive assertion in a pass whose median
-        // per-test latency is an order of magnitude larger.
-        var rang = false
-        let end = ContinuousClock.now + TestDeadlines.saturatedPass
-        while !rang, ContinuousClock.now < end {
-            harness.terminalView.feed(text: "\u{07}")
-            rang = await harness.waitUntil({ harness.beepCount >= 1 }, deadline: 0.3)
-        }
+        // the fixture bytes are real.
+        harness.feedLive("\u{07}")
+        let rang = await harness.waitUntil { harness.beepCount >= 1 }
         #expect(rang, "a live BEL must still ring")
-    }
-
-    /// The bell guard's *premise*, pinned separately from the guard itself.
-    ///
-    /// `bellIsSilent` above shows the ring is suppressed; this shows why it can
-    /// be. A BEL inside a snapshot reaches the delegate a main-queue turn
-    /// *after* the feed returned, with the flag still raised. Lower the flag on
-    /// return — the obvious way to write `feedSnapshot`, and the way it was
-    /// first drafted — and this goes red while the guard in `bell` stays
-    /// untouched. The two tests fail to different mutations on purpose.
-    @Test("A BEL in a snapshot reaches the delegate while the ingest flag is still raised")
-    func bellArrivesDuringIngest() async throws {
-        let harness = try await makeCoordinatorHarness()
-        defer { harness.tearDown() }
-        let spy = RecordingTerminalViewDelegate()
-        let coordinator = harness.coordinator
-        spy.onBell = { spy.flagWhenBellArrived = coordinator.isIngestingSnapshot }
-        harness.terminalView.terminalDelegate = spy
-        harness.coordinator.feedSnapshot(Data("hello\u{07}".utf8), into: harness.engine)
-        let rang = await harness.waitUntil { spy.bells == 1 }
-        harness.terminalView.terminalDelegate = harness.engine
-        #expect(rang, "the BEL fixture must reach the delegate at all")
-        #expect(spy.flagWhenBellArrived == true,
-                "the flag was already down when the bell landed")
     }
 
     /// The payload is a per-run marker rather than a counter comparison:
@@ -139,11 +104,11 @@ struct QuietIngestTests {
         // coordinator, because the production callback would clobber the
         // developer's real pasteboard — the one side effect a test may not
         // reproduce in order to prove it can be suppressed.
-        let spy = RecordingTerminalViewDelegate()
-        harness.terminalView.terminalDelegate = spy
-        harness.terminalView.feed(byteArray: [UInt8](osc52)[...])
-        let copied = await harness.waitUntil { spy.clipboardCopies == 1 }
-        harness.terminalView.terminalDelegate = harness.engine
+        let spy = EngineEventRecorder()
+        harness.engine.delegate = spy
+        harness.engine.feed([UInt8](osc52)[...])
+        let copied = await harness.waitUntil { spy.calls.contains("clipboardCopy") }
+        harness.engine.delegate = harness.coordinator
         #expect(copied, "the OSC 52 fixture must reach clipboardCopy at all")
         #expect(NSPasteboard.general.string(forType: .string) != marker,
                 "the spy arm must not write either")
@@ -173,9 +138,8 @@ struct QuietIngestTests {
         #expect(harness.ptyColumns() == baseline,
                 "a replayed DECCOLM issued a real TIOCSWINSZ")
 
-        // Positive control: live, the same mechanism does resize the pty. (The
-        // DECCOLM above reset `allowC132`, so re-enable it.)
-        harness.terminalView.feed(text: "\u{1b}[?40h\u{1b}[?3l")
+        // Positive control: live, the same mechanism does resize the pty.
+        harness.feedLive("\u{1b}[?40h\u{1b}[?3l")
         let resized = await harness.waitUntil { harness.ptyColumns() == 80 }
         #expect(resized, "a live DECCOLM must still reach TIOCSWINSZ")
     }
@@ -189,11 +153,10 @@ struct QuietIngestTests {
         await harness.settle()
         #expect(harness.notificationCount == 0)
 
-        // Positive control: the observation is reinstalled afterwards, so the
-        // same bytes fed live do notify.
-        harness.terminalView.feed(byteArray: [UInt8](osc777)[...])
+        // Positive control: the same bytes fed live do notify.
+        harness.engine.feed([UInt8](osc777)[...])
         let notified = await harness.waitUntil { harness.notificationCount == 1 }
-        #expect(notified, "the OSC 777 observation must be restored after ingest")
+        #expect(notified, "a live OSC 777 must still notify")
     }
 
     @Test("The flag is lowered afterwards, so live output behaves normally")
@@ -203,7 +166,7 @@ struct QuietIngestTests {
         harness.coordinator.feedSnapshot(Data("x".utf8), into: harness.engine)
         await harness.settle()
         #expect(!harness.coordinator.isIngestingSnapshot)
-        harness.terminalView.feed(text: "\u{1b}[6n")
+        harness.feedLive("\u{1b}[6n")
         let answered = await harness.waitUntil { !harness.sentBytes.isEmpty }
         #expect(answered, "live queries must still be answered")
     }
@@ -223,8 +186,7 @@ final class QuietIngestHarness {
 
     let appState: AppState
     let coordinator: TerminalPanelRepresentable.Coordinator
-    let engine: SwiftTermEngine
-    let terminalView: TBDTerminalView
+    let engine: GhosttyEngine
     let terminalID: UUID
 
     /// The session's pty. The panel writes through its own duplicate of the
@@ -238,7 +200,7 @@ final class QuietIngestHarness {
     init(
         appState: AppState,
         coordinator: TerminalPanelRepresentable.Coordinator,
-        engine: SwiftTermEngine,
+        engine: GhosttyEngine,
         pty: RawPTYPair,
         terminalID: UUID,
         defaultsSuite: TestDefaultsSuite
@@ -246,12 +208,11 @@ final class QuietIngestHarness {
         self.appState = appState
         self.coordinator = coordinator
         self.engine = engine
-        self.terminalView = engine.terminalView
         self.pty = pty
         self.terminalID = terminalID
         self.defaultsSuite = defaultsSuite
         // Counted where production delivers a notification, the coordinator's
-        // own hook, so the count rides view -> engine -> coordinator.
+        // own hook, so the count rides engine -> coordinator.
         let counter = notifications
         coordinator.onTerminalNotification = { _, _ in counter.increment() }
         let bells = beeps
@@ -286,6 +247,11 @@ final class QuietIngestHarness {
 
     var notificationCount: Int { notifications.value }
 
+    /// Feeds `text` as live session output, not as a snapshot.
+    func feedLive(_ text: String) {
+        engine.feed(Array(text.utf8)[...])
+    }
+
     /// The pty's current column count: what `sizeChanged`'s `TIOCSWINSZ` would
     /// have changed.
     func ptyColumns() -> UInt16 {
@@ -303,9 +269,8 @@ final class QuietIngestHarness {
 
     /// Lets every deferred callback land: five main-queue turns with a short
     /// real pause between them. The main-queue turns are what the delegate hops
-    /// need (they are FIFO behind the feed); the pauses cover the two paths
-    /// that leave the main queue — the OSC observation's private serial queue,
-    /// and the write that lands on the session's end behind `sentBytes`.
+    /// need (they are FIFO behind the feed); the pauses cover the write that
+    /// lands on the session's end behind `sentBytes`.
     func settle() async {
         for _ in 0..<5 { await hop() }
     }
@@ -340,7 +305,7 @@ final class QuietIngestHarness {
 
     func tearDown() {
         coordinator.onTerminalNotification = nil
-        terminalView.terminalDelegate = nil
+        engine.delegate = nil
         // Stops the reader, closes the panel's write duplicate and hands the
         // attach back through the stub. The fixture's own ends close after.
         coordinator.cleanup()
@@ -367,7 +332,7 @@ func makeCoordinatorHarness() async throws -> QuietIngestHarness {
     // row carries empty tmux coordinates by construction.
     let worktreeID = UUID()
     let terminalID = UUID()
-    appState.terminals[worktreeID] = [Terminal(
+    appState.terminals[worktreeID] = [TBDShared.Terminal(
         id: terminalID,
         worktreeID: worktreeID,
         tmuxWindowID: "",
@@ -376,6 +341,10 @@ func makeCoordinatorHarness() async throws -> QuietIngestHarness {
         kind: .shell,
         transport: .holder
     )]
+
+    let engine = try EngineTestSupport.makeGhosttyEngine(
+        appearance: AppearanceSettings(defaults: defaults),
+        frame: CGRect(x: 0, y: 0, width: 600, height: 300))
 
     // The session's pty, and the descriptor the stub vends: a duplicate of its
     // master, `O_NONBLOCK` as the daemon's vend is (the flag rides the
@@ -387,18 +356,11 @@ func makeCoordinatorHarness() async throws -> QuietIngestHarness {
     let vended = fcntl(pty.ptyFD, F_DUPFD_CLOEXEC, 0)
     try #require(vended >= 0, "could not duplicate the fixture pty (errno \(errno))")
 
-    let view = TBDTerminalView(
-        frame: CGRect(x: 0, y: 0, width: 600, height: 300),
-        font: TBDTerminalView.defaultMonospaceFont,
-        appearance: AppearanceSettings(defaults: defaults)
-    )
-
     let coordinator = TerminalPanelRepresentable.Coordinator()
     coordinator.appState = appState
     coordinator.panelID = terminalID
     coordinator.holderAttachClient = QuietIngestStubAttach(
         attachment: HolderAttachment(ptyFD: vended, generation: 7, snapshotPreamble: Data()))
-    let engine = SwiftTermEngine(view: view)
     // As `makeNSView` wires them, before the attach.
     engine.delegate = coordinator
     coordinator.engine = engine
@@ -445,34 +407,7 @@ private struct QuietIngestStubAttach: HolderAttaching {
     ) async throws {}
 }
 
-/// A `TerminalViewDelegate` that only counts, for the control arm that may not
-/// run the production callback.
-final class RecordingTerminalViewDelegate: TerminalViewDelegate {
-    private(set) var clipboardCopies = 0
-    private(set) var bells = 0
-    /// Set by `onBell` at the moment the bell callback runs.
-    var flagWhenBellArrived: Bool?
-    var onBell: (() -> Void)?
-
-    func clipboardCopy(source: TerminalView, content: Data) { clipboardCopies += 1 }
-
-    func bell(source: TerminalView) {
-        bells += 1
-        onBell?()
-    }
-
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
-    func setTerminalTitle(source: TerminalView, title: String) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-    func send(source: TerminalView, data: ArraySlice<UInt8>) {}
-    func scrolled(source: TerminalView, position: Double) {}
-    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
-    func clipboardRead(source: TerminalView) -> Data? { nil }
-    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
-    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-}
-
-/// Main-thread counter for the OSC 777 observer, which delivers on main.
+/// Main-thread counter for the coordinator's bell and notification hooks.
 @MainActor
 final class MainCounter {
     private(set) var value = 0

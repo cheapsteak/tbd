@@ -30,9 +30,8 @@ struct TerminalEngineInputTests {
     /// machine's layout is not the test's business.
     @Test("Option-b sends ESC b", arguments: TerminalEngineFactory.availableKinds)
     func optionBSendsEscapeB(kind: TerminalEngineKind) async throws {
-        let fixture = EngineUnderTest(kind: kind, label: "EngineInput.OptionMeta")
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInput.OptionMeta")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }
@@ -65,17 +64,16 @@ struct TerminalEngineInputTests {
 
     // MARK: - Text-editing shortcuts
 
-    /// The macOS text-editing shortcuts `TBDTerminalView` turns into shell
-    /// line editing, iTerm2's Natural Text Editing, in `performKeyEquivalent`,
+    /// The macOS text-editing shortcuts the terminal turns into shell line
+    /// editing, iTerm2's Natural Text Editing, in `performKeyEquivalent`,
     /// which AppKit offers a key before any menu. On the primary screen, where
     /// a shell prompt is, ⌘← and ⌘→ are Ctrl-A and Ctrl-E, ⌥← and ⌥→ are
     /// `ESC b` and `ESC f`, ⌘⌫ is Ctrl-U, and ⌥⌫ and ⌥⌦ delete a word back and
-    /// forward. Both engines send the same bytes.
+    /// forward.
     @Test("The text-editing shortcuts send the same bytes", arguments: TerminalEngineFactory.availableKinds)
     func textEditingShortcutsSendTheSameBytes(kind: TerminalEngineKind) async throws {
-        let fixture = EngineUnderTest(kind: kind, label: "EngineInput.TextEditing")
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInput.TextEditing")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }
@@ -110,9 +108,8 @@ struct TerminalEngineInputTests {
     @Test("On the alternate screen ⌘← and ⌘→ send Home and End in the program's cursor-key form",
           arguments: TerminalEngineFactory.availableKinds)
     func commandArrowsSendHomeAndEndOnTheAlternateScreen(kind: TerminalEngineKind) async throws {
-        let fixture = EngineUnderTest(kind: kind, label: "EngineInput.AlternateHomeEnd")
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInput.AlternateHomeEnd")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }
@@ -156,9 +153,8 @@ struct TerminalEngineInputTests {
     @Test("On the alternate screen with mouse reporting off, the scroll monitor claims the wheel and nothing reaches the pty; with reporting on, it sends reports",
           arguments: TerminalEngineFactory.availableKinds)
     func alternateScreenWheelWithReportingOffSendsNothing(kind: TerminalEngineKind) async throws {
-        let fixture = EngineUnderTest(kind: kind, label: "EngineInput.Wheel")
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInput.Wheel")
         defer { fixture.tearDown() }
-        #expect(fixture.engine.kind == kind, "asked for \(kind), the factory built \(fixture.engine.kind)")
         let view = fixture.engine.view
         let window = EngineTestSupport.mount(view)
         defer { EngineTestSupport.unmount(window) }

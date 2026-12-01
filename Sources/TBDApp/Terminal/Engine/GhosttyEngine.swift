@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import Foundation
 import os
-import SwiftTerm
 import TBDGhosttyCore
 import TBDGhosttyTerminal
 import TBDShared
@@ -28,13 +27,14 @@ private let ghosttyEngineLog = Logger(subsystem: "com.tbd.app", category: "termi
 ///   Code's handshake were never written against. `ProgramStatusProbeAnswer`
 ///   swaps that answer, inside the reply bytes and so in parse order, for
 ///   `ProgramStatusProtocol.probeReply` while reporting is on, and removes it
-///   while reporting is off, when SwiftTerm gives no answer at all.
+///   while reporting is off, so the probe goes unanswered.
 /// - **Reports arrive parsed.** The engine writes each one back into the wire
 ///   form TBD forwards (`ProgramStatusPayloadBuilder`), so the daemon parses
-///   both engines' reports with the one `ProgramStatusParser`.
+///   them with the one `ProgramStatusParser`.
 /// - **Device attributes are TBD's.** DA1, DA2 and XTVERSION are answered
-///   with the frozen bytes in `TerminalDeviceIdentity`, the ones SwiftTerm
-///   answers with, so a program sees one terminal whichever engine draws it.
+///   with the frozen bytes in `TerminalDeviceIdentity`, the ones the daemon's
+///   emulator answers with, so a program sees one terminal whichever side
+///   answers.
 ///
 /// Only `feed(_:)` runs off main; see `TerminalEngine` for the threading rule.
 /// Design: `docs/specs/2026-11-07-libghostty-terminal-engine-design.md`.
@@ -63,13 +63,14 @@ final class GhosttyEngine: TerminalEngine {
 
     private var appearanceSubscription: AnyCancellable?
 
-    /// The scrollback a new terminal keeps: SwiftTerm's own default, so the two
-    /// engines hand back the same history.
-    nonisolated static let scrollbackLines = SwiftTerm.TerminalOptions.default.scrollback
+    /// The app engine's history depth: the lines a new terminal keeps above
+    /// its screen, which is as far back as a panel scrolls.
+    nonisolated static let scrollbackLines = 500
 
     /// - Throws: `.metalUnavailable` with no Metal device, `.renderInit` when
     ///   the renderer cannot be built, `.terminalInit` when libghostty cannot
-    ///   make a terminal. The factory falls back to SwiftTerm on any of them.
+    ///   make a terminal. On any of them the factory reports the terminal
+    ///   unavailable, and the terminal shows a placard instead.
     init(
         font: NSFont,
         appearance: AppearanceSettings,
@@ -119,8 +120,8 @@ final class GhosttyEngine: TerminalEngine {
         let probeReply = Array(ProgramStatusProtocol.probeReply.utf8)
         return GhosttyTerminalCallbacks(
             writePty: { bytes in
-                // Decided here, in parse order, as SwiftTerm decides inside its
-                // OSC handler; the reply rides with the replies around it.
+                // Decided here, in parse order, so the reply rides with the
+                // replies around it.
                 let replacement = relay.gate.isEnabled ? probeReply : nil
                 let reply = ProgramStatusProbeAnswer.replacingLibghosttyAnswers(in: bytes, with: replacement)
                 guard !reply.isEmpty else { return }
@@ -173,9 +174,8 @@ final class GhosttyEngine: TerminalEngine {
         delegate?.engine(self, clipboardCopy: content)
     }
 
-    /// Delivered only while the terminal's window is not key, as
-    /// `TBDTerminalView` delivers OSC 777: a notification about a terminal the
-    /// user is looking at says nothing they cannot see.
+    /// Delivered only while the terminal's window is not key: a notification
+    /// about a terminal the user is looking at says nothing they cannot see.
     private func deliverNotification(title: String, body: String) {
         guard !isIngestingSnapshot, terminalView.window?.isKeyWindow != true else { return }
         delegate?.engine(self, notification: title, body: body)
@@ -188,8 +188,9 @@ final class GhosttyEngine: TerminalEngine {
 
     // MARK: - The view's hooks
 
-    /// SwiftTerm's link detection for the ⌘-hover underline, which keeps the screen it last read.
-    private let hoverLinks = SwiftTermLinkDetector.HoverLinks()
+    /// The link detection for the ⌘-hover underline, which keeps the lines it built from the
+    /// screen it last read.
+    private let hoverLinks = TerminalLinkDetector.HoverLinks()
 
     private func installForwarders() {
         terminalView.onSend = { [weak self] bytes in
@@ -208,9 +209,8 @@ final class GhosttyEngine: TerminalEngine {
         terminalView.onCommandClickText = { [weak self] clicked in
             self?.commandClickOutcome(on: clicked) ?? .nothing
         }
-        // A ⌘-hover underlines what SwiftTerm's link detection finds, as the SwiftTerm view
-        // underlines its own matches. TBD's matcher, which a ⌘-click runs first, underlines
-        // nothing on either engine.
+        // A ⌘-hover underlines what TBD's link detection (`TerminalLinkDetector`) finds. TBD's
+        // matcher, which a ⌘-click runs first, underlines nothing.
         terminalView.onCommandHoverText = { [weak self] hovered in
             self?.hoverLinks.textLink(in: hovered)
         }
@@ -226,9 +226,9 @@ final class GhosttyEngine: TerminalEngine {
             guard let self else { return }
             self.delegate?.engineMovedToWindow(self)
         }
-        // The instruments stamp the same points of a draw as SwiftTerm's
-        // `viewWillDraw` and draw end, in the same order: the engine's hook,
-        // then the latency tap, then the commit probe.
+        // The instruments stamp each draw's start and the end of its encoding.
+        // At the start the order is fixed: the engine's hook, then the latency
+        // tap, then the commit probe.
         terminalView.onDrawStart = { [weak self] in
             guard let self else { return }
             self.onDrawStart?()
@@ -263,8 +263,8 @@ final class GhosttyEngine: TerminalEngine {
     }
 
     /// The program changed the grid itself, with DECCOLM (`CSI ? 3 h` once
-    /// `CSI ? 40 h` allows it). SwiftTerm reports that as a size change, and so
-    /// does this engine, so the pty follows in both.
+    /// `CSI ? 40 h` allows it). The engine reports that as a size change, so
+    /// the pty follows.
     ///
     /// The feed posts this a main-queue turn after it read the grid, and the
     /// grid can change again in between: a resize of the view applies its own
@@ -282,17 +282,15 @@ final class GhosttyEngine: TerminalEngine {
     /// panel's terminal, one whose ⌘-clicks TBD's own matcher reads.
     private var routesClicks = false
 
-    /// What a ⌘-click on plain text opens, as the SwiftTerm engine finds it, in the same order and
-    /// at the same time: TBD's own matcher on the pressed row first, while click routing is on,
-    /// which opens at the press (`.opened`); then SwiftTerm's link detection, which opens at the
-    /// release (`.opensOnRelease`), as the SwiftTerm view's mouse-up opens it, so a ⌘-drag that
-    /// starts on it selects instead. A file goes to `filePathClicked` and the rest to `openLink`,
-    /// the calls the SwiftTerm engine makes; its view opens a pull request link itself, where this
-    /// engine hands it to the delegate, which opens it the same way.
+    /// What a ⌘-click on plain text opens, in this order: TBD's own matcher on the pressed row
+    /// first, while click routing is on, which opens at the press (`.opened`); then TBD's link
+    /// detection (`TerminalLinkDetector`), which opens at the release (`.opensOnRelease`), so a
+    /// ⌘-drag that starts on a link selects instead. A file goes to `filePathClicked` and the
+    /// rest, a pull request link included, to `openLink`.
     ///
-    /// The SwiftTerm view consumes the click that activates its window unless TBD's matcher opened
-    /// something or an OSC 8 link is under it, so SwiftTerm's detection never sees that click, and
-    /// it is not run here either.
+    /// A ⌘-click that activates the window (`activatesWindow`) opens only what TBD's matcher
+    /// finds, or an OSC 8 link the view opens itself. The link detection is not run for it, so a
+    /// click that brings a window forward opens nothing found in plain text.
     private func commandClickOutcome(on clicked: GhosttyClickedText) -> GhosttyCommandClickOutcome {
         guard let delegate, clicked.rows.indices.contains(clicked.row) else { return .nothing }
         if routesClicks, let target = TerminalCommandClick.target(
@@ -307,7 +305,7 @@ final class GhosttyEngine: TerminalEngine {
             }
             return .opened
         }
-        guard !clicked.activatesWindow, let link = SwiftTermLinkDetector.link(in: clicked) else { return .nothing }
+        guard !clicked.activatesWindow, let link = TerminalLinkDetector.link(in: clicked) else { return .nothing }
         return .opensOnRelease(open: { [weak self] in
             guard let self else { return }
             ghosttyEngineLog.debug("file-click[mouseUp/detected]: \(link, privacy: .public)")
@@ -361,8 +359,8 @@ final class GhosttyEngine: TerminalEngine {
     }
 
     /// A CAN, then a full reset (RIS), both muted, so the preamble lands as it
-    /// would in a new terminal. Unlike SwiftTerm's, libghostty's reset gives a
-    /// used terminal a fresh screen, alternate screen included.
+    /// would in a new terminal. libghostty's reset gives a used terminal a
+    /// fresh screen, alternate screen included.
     ///
     /// The reset clears the screen model but leaves libghostty's stream parser
     /// where it was, so a terminal whose output stopped inside a sequence
@@ -396,7 +394,8 @@ final class GhosttyEngine: TerminalEngine {
     /// CAN, which ends any escape sequence or UTF-8 character in progress.
     private static let cancel: [UInt8] = [0x18]
 
-    /// Depth of the snapshot feeds in flight; see `SwiftTermEngine`.
+    /// Depth of the snapshot feeds in flight: above zero, `isIngestingSnapshot`
+    /// holds, and every delivery to the delegate is dropped.
     private var snapshotIngestDepth = 0
 
     var isIngestingSnapshot: Bool { snapshotIngestDepth > 0 }
@@ -415,7 +414,8 @@ final class GhosttyEngine: TerminalEngine {
         terminal.feed([UInt8](data)[...])
         terminal.isMuted = false
         // A replayed DECCOLM moved the grid: take the new one as known without
-        // reporting it, as SwiftTerm's mute drops its size change.
+        // reporting it. Like everything else the preamble provokes, its size
+        // change is replayed history.
         rebaselineGrid()
         snapshotIngestDepth -= 1
     }
@@ -478,10 +478,6 @@ final class GhosttyEngine: TerminalEngine {
         terminalView.apply(GhosttyAppearance(settings: appearance))
     }
 
-    /// libghostty always draws with Metal.
-    @discardableResult
-    func applyRendererPreference(metalEnabled: Bool) -> Bool { true }
-
     func setProgramStatusReporting(enabled: Bool) {
         relay.gate.set(enabled)
     }
@@ -490,15 +486,14 @@ final class GhosttyEngine: TerminalEngine {
 
     /// Called as each frame begins encoding, from the view's `onDrawStart`;
     /// see `installForwarders`. The chunks it reports are the ones
-    /// `TerminalViewHolder` stamped, as on SwiftTerm.
+    /// `TerminalViewHolder` stamped.
     var latencyTap: TerminalLatencyTap?
 
     var onDrawStart: (@MainActor () -> Void)?
 
     /// Metal's present, from the drawable's presented handler hopped to main;
-    /// see `TerminalEngine.onFramePresented` for how that differs from
-    /// SwiftTerm's. Installed on the view only while set: the view hops each
-    /// present to main only while its own hook is set.
+    /// see `TerminalEngine.onFramePresented`. Installed on the view only while
+    /// set: the view hops each present to main only while its own hook is set.
     var onFramePresented: (@MainActor () -> Void)? {
         didSet {
             if onFramePresented == nil {
@@ -585,35 +580,5 @@ private struct GhosttyScreenReader: TerminalScreenReader {
 
     func sendWheelReports(lines: Int, column: Int, row: Int) {
         outbox.bytes.append(contentsOf: access.wheelReports(lines: lines, column: column, row: row))
-    }
-}
-
-// MARK: - Device attributes
-
-/// SwiftTerm's own DA1, DA2 and XTVERSION answers, read from a headless
-/// SwiftTerm terminal. The libghostty engine does not answer from these: it
-/// answers with `TerminalDeviceIdentity`'s frozen bytes, and the identity
-/// tests hold those to these while SwiftTerm is still linked.
-enum SwiftTermDeviceIdentity {
-    /// SwiftTerm's raw answers, for the identity tests.
-    static func rawAnswers() -> (da1: [UInt8], da2: [UInt8], xtversion: [UInt8]) {
-        let collector = ReplyCollector()
-        let terminal = SwiftTerm.Terminal(delegate: collector)
-        func ask(_ query: String) -> [UInt8] {
-            collector.bytes = []
-            terminal.feed(text: query)
-            return collector.bytes
-        }
-        return (ask("\u{1b}[c"), ask("\u{1b}[>c"), ask("\u{1b}[>0q"))
-    }
-
-    /// Holds a headless terminal's replies. `Terminal` keeps its delegate
-    /// weakly, so `rawAnswers` holds this for the length of the reads.
-    private final class ReplyCollector: TerminalDelegate {
-        var bytes: [UInt8] = []
-
-        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {
-            bytes.append(contentsOf: data)
-        }
     }
 }

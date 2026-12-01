@@ -770,10 +770,9 @@ final class HolderStreamReader: @unchecked Sendable {
     /// Reads on, after a stop, while the output so far ends part-way through
     /// a sequence: `HolderReader.awaitSequenceBoundary`, for the handback.
     ///
-    /// The handback snapshot feeds this terminal a `DECRQM` probe, whose first
-    /// `ESC` would end the child's sequence early here, and the rest, left on
-    /// the pty, would print as text in the daemon's emulator, whose parser
-    /// starts in the ground state. Bounded on `clock`, because a child can
+    /// Stopped part-way, the rest of the child's sequence would stay on the
+    /// pty and print as text in the daemon's emulator, whose parser starts in
+    /// the ground state. Bounded on `clock`, because a child can
     /// leave a sequence open for good; output that has ended ends the wait at
     /// once, with no notice. The budget is time measured on `clock`, polls and
     /// reads alike, checked before every poll and every bufferful read, so the

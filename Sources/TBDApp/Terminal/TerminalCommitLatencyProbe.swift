@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import QuartzCore
-import SwiftTerm
 import os
 
 /// Measures a leg of the terminal render path nothing else instruments:
@@ -9,8 +8,8 @@ import os
 ///
 /// ## What it actually measures — read this before quoting a number
 ///
-/// `commitms` is: first terminal `viewWillDraw` of a transaction → the
-/// `CATransaction` completion block for that transaction runs.
+/// `commitms` is: first terminal draw of a transaction → the `CATransaction`
+/// completion block for that transaction runs.
 ///
 /// **That is app-side only. It does NOT cross into the render server, and it
 /// is nowhere near time-to-glass.** Measured on this machine with a real
@@ -25,9 +24,9 @@ import os
 /// So this instrument covers the app's own cost of assembling and committing
 /// the frame — `CA::Transaction::commit` on the main thread, the last thing
 /// `sample` could see before the trail left the process. **The render-server
-/// leg remains uninstrumented.** No public API exposes it for a
-/// CoreGraphics-drawn `NSView`; `CAMetalDrawable.addPresentedHandler` would,
-/// but TBD does not use the Metal renderer.
+/// leg is not this instrument's.** libghostty presents its frames through
+/// Metal, outside the transaction, and reports a presented drawable through
+/// `TerminalEngine.onFramePresented`, which this probe does not read.
 ///
 /// A small `commitms` therefore licenses NO conclusion about the compositor.
 /// It says the app hands the frame over quickly, which was already the
@@ -47,11 +46,10 @@ import os
 /// - An infinite animation → the block **never fired**. The cycle is lost and
 ///   surfaces as a `commitdrop`.
 ///
-/// TBD's terminal has both shapes in it: SwiftTerm's caret blink is
-/// `repeatCount = .infinity` (`MacCaretView`), and the overlay scroller fades
-/// over 0.25s — during scrolling, which is the lag repro. These are added on
-/// state changes rather than per frame, so the effect is episodic, not
-/// constant.
+/// Any view in the window can add such an animation: an overlay scroller, for
+/// one, fades over 0.25s — during scrolling, which is the lag repro. These
+/// are added on state changes rather than per frame, so the effect is
+/// episodic, not constant.
 ///
 /// **`sync` is the discriminator.** The probe schedules a marker for the end
 /// of the current runloop turn. `sync=1` means the completion block beat it —
@@ -64,7 +62,7 @@ import os
 ///
 /// The lag investigation closed off everything upstream with numbers: TBD's
 /// client parity with other emulators (#750), a main thread measured 83% idle
-/// during a confirmed lag episode, idle SwiftTerm IO threads, and tmux at
+/// during a confirmed lag episode, idle terminal IO threads, and tmux at
 /// 0.1–0.4% CPU. `sample` could follow the trail as far as
 /// `CA::Transaction::commit` and then lost it at the process boundary, with
 /// `WindowServer` at 57–66% CPU. The remaining hypothesis is that TBD's deep
@@ -74,35 +72,27 @@ import os
 ///
 /// ## The two seams
 ///
-/// SwiftTerm's `TerminalView.draw(_:)` is `public`, not `open`, so a subclass
-/// outside that module cannot override it and bracket the draw directly. The
-/// two ends are therefore stamped from the two hooks that ARE reachable:
+/// `GhosttyEngine` stamps both ends from its view's draw hooks, on the main
+/// thread:
 ///
-/// - **`viewWillDraw()`** (`open` on `NSView`, `open override` on
-///   `TerminalView`) — the start. AppKit sends it to each view it is about to
-///   draw, on the main thread, inside the display cycle's transaction, which
-///   is what makes the completion-block registration land on the right
-///   transaction.
-///   `Package.swift` carries a standing warning from the #750 bump that a frame
-///   loop not running on the main thread may never call `viewWillDraw()`, so
-///   TBD's terminal diagnostics can go quiet. It does not bite here: SwiftTerm
-///   takes the render-loop path only when the Metal layer surface is enabled,
-///   TBD never enables it, and `frameTick` therefore falls through to
-///   `setNeedsDisplay` and an ordinary AppKit display pass. **If this
-///   instrument ever logs nothing at all, suspect that assumption before
-///   concluding there is no lag** — silence here is indistinguishable from a
-///   fast frame.
-/// - **`TerminalView.onFramePresented`** — the end of the app's drawing.
-///   SwiftTerm's fork provides it as a diagnostics hook and calls it at the
-///   end of `draw` on the main thread (the Core Graphics path; TBD does not
-///   use the Metal renderer). TBD uses it nowhere else, so the probe takes
-///   sole ownership of it while the diagnostic is on.
+/// - **`GhosttyTerminalView.onDrawStart`** — the start, as the view begins to
+///   encode a frame. The engine calls `recordEngineDrawWillBegin(view:)`
+///   there, inside that turn's transaction, which is what makes the
+///   completion-block registration land on the right transaction.
+/// - **`GhosttyTerminalView.onFrameEncoded`** — the end of the app's drawing:
+///   the frame is encoded and committed to the GPU. The engine calls
+///   `recordEngineFrameDrawn()` there. A frame that drew nothing calls no
+///   `onFrameEncoded`, so `paints` can fall short of `draws`.
 ///
-/// AppKit sends `viewWillDraw` to a whole subtree before drawing any of it, so
-/// the two hooks cannot be paired per view. `drawms` is therefore the *span* —
-/// first terminal view about to draw → last terminal draw returned — not a sum
-/// of per-view draw bodies. The span is the more useful of the two anyway: it
-/// includes whatever AppKit does between the terminal draws.
+/// When several terminals draw in one transaction, the two hooks are not
+/// paired per view. `drawms` is therefore the *span* — first terminal view
+/// about to draw → last terminal frame encoded — not a sum of per-view draw
+/// bodies. The span is the more useful of the two anyway: it includes
+/// whatever the app does between the terminal draws.
+///
+/// **If this instrument ever logs nothing at all while terminals are
+/// drawing, suspect the hooks before concluding there is no lag** — silence
+/// here is indistinguishable from a fast frame.
 ///
 /// ## Per-transaction, not per-view — and the boundary is exact
 ///
@@ -142,12 +132,12 @@ import os
 ///     commit draws=<n> paints=<n> drawms=<f> commitms=<f> vis=<0|1> sync=<0|1>
 ///
 /// - `draws` — terminal views that drew in this transaction
-/// - `paints` — terminal draws that actually reached the end of `draw`. Less
-///   than `draws` means a view bailed before painting, and `drawms` is
+/// - `paints` — terminal frames that were actually encoded. Less than `draws`
+///   means a view began a frame that drew nothing, and `drawms` is
 ///   meaningless for that cycle; `paints=0` makes a `drawms=0.000` that means
 ///   "nothing painted" distinguishable from one that means "painted instantly".
-/// - `drawms` — first terminal view about to draw → last terminal draw
-///   returned (the app-side paint span)
+/// - `drawms` — first terminal view about to draw → last terminal frame
+///   encoded (the app-side paint span)
 /// - `commitms` — first draw's start → the transaction's completion block ran
 /// - `vis` — 1 if at least one of those views was genuinely on screen
 /// - `sync` — 1 if the completion block ran in the same runloop turn as the
@@ -238,12 +228,10 @@ final class TerminalCommitLatencyProbe {
         let id: UInt64
         let startedAt: Double
         var draws: Int
-        /// Terminal draws in this cycle that reached the end of `draw`.
+        /// Terminal frames in this cycle that were encoded.
         var paints: Int
-        /// When the last terminal draw in this cycle returned. Nil while
-        /// `paints` is 0 — SwiftTerm's `draw` has early returns before its
-        /// frame-presented hook, so a view can be asked to draw and paint
-        /// nothing.
+        /// When the last terminal frame in this cycle was encoded. Nil while
+        /// `paints` is 0 — a view can begin a frame that draws nothing.
         var lastPresentedAt: Double?
         var anyOnScreen: Bool
         /// False once the current runloop turn has drained with this cycle
@@ -278,10 +266,10 @@ final class TerminalCommitLatencyProbe {
 
     // MARK: - Recording
 
-    /// Called from `TBDTerminalView.viewWillDraw()`, which AppKit sends on the
-    /// main thread inside the transaction it is building for this display
-    /// cycle — that is what makes the mark and the completion block land on
-    /// the right transaction.
+    /// Called through `recordEngineDrawWillBegin(view:)` as a terminal begins
+    /// a frame, on the main thread inside that turn's transaction — that is
+    /// what makes the mark and the completion block land on the right
+    /// transaction.
     func recordDrawWillBegin(at startedAt: Double, isOnScreen: Bool) {
         let mark = transaction.mark()
 
@@ -323,10 +311,9 @@ final class TerminalCommitLatencyProbe {
             // CoreAnimation runs the completion block on the thread that
             // committed the transaction, which for an AppKit display cycle is
             // the main thread. Hopping via `DispatchQueue.main.async` instead
-            // would fold an unrelated dispatch latency into `commitms`. The
-            // guard matches `installFramePresentedHook`: if that assumption
-            // ever stops holding, this diagnostic goes quiet rather than
-            // crashing the app.
+            // would fold an unrelated dispatch latency into `commitms`. If
+            // that assumption ever stops holding, this diagnostic goes quiet
+            // rather than crashing the app.
             guard Thread.isMainThread else { return }
             MainActor.assumeIsolated {
                 self?.completeCycle(id: id)
@@ -334,9 +321,9 @@ final class TerminalCommitLatencyProbe {
         }
     }
 
-    /// Called from `TerminalView.onFramePresented` at the end of a terminal
-    /// draw. Only moves the end of the app-side paint span; a frame presented
-    /// with no cycle open (nothing of ours drew) is ignored.
+    /// Called through `recordEngineFrameDrawn()` once a terminal frame is
+    /// encoded. Only moves the end of the app-side paint span; a frame with no
+    /// cycle open (nothing of ours began drawing) is ignored.
     func recordFramePresented(at presentedAt: Double) {
         guard var open = cycle else { return }
         open.paints += 1
@@ -374,27 +361,10 @@ final class TerminalCommitLatencyProbe {
         String(format: "%.3f", seconds * 1000)
     }
 
-    /// Points SwiftTerm's frame-presented diagnostics hook at this probe.
-    ///
-    /// The hook is a process-wide static with a single slot, shared with the
-    /// SwiftTerm engines' own `onFramePresented` through
-    /// `SwiftTermFramePresentedFanOut`, which owns the slot. Only `shared`
-    /// installs, so a probe built by `make(defaults:)` in a test never touches
-    /// process-global state.
-    func installFramePresentedHook() {
-        SwiftTermFramePresentedFanOut.attach(probe: self)
-    }
-
-    /// SwiftTerm called its frame-presented hook: a terminal draw returned.
-    fileprivate func frameDrawReturned() {
-        recordFramePresented(at: now())
-    }
-
     // MARK: - libghostty frames
 
-    /// A libghostty frame is about to be encoded: the same point in its draw
-    /// as `TBDTerminalView.viewWillDraw()` is in SwiftTerm's, so both engines'
-    /// draws open and join cycles alike. libghostty draws from its display
+    /// A libghostty frame is about to be encoded: the start of a draw, which
+    /// opens a cycle or joins the one open. libghostty draws from its display
     /// link on the main thread, so the cycle's mark and completion block land
     /// on that turn's transaction; Metal presents the frame outside it, so
     /// `commitms` for a libghostty cycle is the app's Core Animation work in
@@ -405,8 +375,7 @@ final class TerminalCommitLatencyProbe {
     }
 
     /// A libghostty frame has been encoded and committed to the GPU, the app's
-    /// last work on it: the end of the paint span, as SwiftTerm's draw
-    /// returning is.
+    /// last work on it: the end of the paint span.
     static func recordEngineFrameDrawn() {
         guard let probe = shared else { return }
         probe.recordFramePresented(at: probe.timestamp())
@@ -434,10 +403,10 @@ final class TerminalCommitLatencyProbe {
     private static var sharedStorage: TerminalCommitLatencyProbe?
 
     /// The process-wide probe, or `nil` when the diagnostic is off — which is
-    /// the default. `nil` is the whole gate: `TBDTerminalView.viewWillDraw()`
-    /// returns right after its `super.viewWillDraw()` call, so nothing is
-    /// timed, nothing is logged, no transaction is marked, and no completion
-    /// block is registered.
+    /// the default. `nil` is the whole gate: `recordEngineDrawWillBegin(view:)`
+    /// and `recordEngineFrameDrawn()` return at once, so nothing is timed,
+    /// nothing is logged, no transaction is marked, and no completion block is
+    /// registered.
     ///
     /// Resolved once, on the first terminal draw. Flipping the flag takes
     /// effect on the next launch; a measurement session starts with a relaunch
@@ -446,7 +415,6 @@ final class TerminalCommitLatencyProbe {
         if !didResolveShared {
             didResolveShared = true
             sharedStorage = make(defaults: .standard)
-            sharedStorage?.installFramePresentedHook()
         }
         return sharedStorage
     }
@@ -458,78 +426,5 @@ final class TerminalCommitLatencyProbe {
     static func make(defaults: UserDefaults) -> TerminalCommitLatencyProbe? {
         guard AppState.commitLatencyDiagnosticEnabled(defaults: defaults) else { return nil }
         return TerminalCommitLatencyProbe()
-    }
-}
-
-/// The one owner of SwiftTerm's process-wide frame-presented hook,
-/// `TerminalView.onFramePresented`, which it fans out to the commit probe and
-/// to each SwiftTerm engine's `onFramePresented`.
-///
-/// SwiftTerm calls the hook on the main thread at the end of a Core Graphics
-/// `draw`, and says nothing of which view drew. So a `TBDTerminalView` that
-/// begins drawing while its engine has an `onFramePresented` waits here, and
-/// the next present fires every waiting view's hook once.
-///
-/// **The attribution is approximate.** AppKit sends `viewWillDraw` to a whole
-/// subtree before drawing any of it, so when several terminals draw in one
-/// display cycle every one of them hears the first terminal's draw return,
-/// early by the draws after it; and a view whose draw bails before the hook
-/// waits for the next terminal's present. Each view still hears one present
-/// per frame it began. The commit probe's own span is unaffected: it is the
-/// span of all terminal draws in the cycle, not a per-view number.
-///
-/// Installed on first use and never removed. With no probe and no view
-/// waiting, a present costs one empty check.
-@MainActor
-enum SwiftTermFramePresentedFanOut {
-    private static var installed = false
-    private static weak var probe: TerminalCommitLatencyProbe?
-    /// Views whose draw began since the last present, in the order they began.
-    private static var waiting: [WaitingView] = []
-
-    private struct WaitingView {
-        weak var view: TBDTerminalView?
-    }
-
-    static func attach(probe: TerminalCommitLatencyProbe) {
-        self.probe = probe
-        installIfNeeded()
-    }
-
-    /// Called from `TBDTerminalView.viewWillDraw()` while the view's engine
-    /// has an `onFramePresented`.
-    static func noteDrawWillBegin(_ view: TBDTerminalView) {
-        installIfNeeded()
-        guard !waiting.contains(where: { $0.view === view }) else { return }
-        waiting.append(WaitingView(view: view))
-    }
-
-    /// What SwiftTerm's hook runs: the probe first, so its stamp is the
-    /// draw's own, then every waiting view.
-    static func framePresented() {
-        probe?.frameDrawReturned()
-        guard !waiting.isEmpty else { return }
-        let views = waiting
-        waiting.removeAll(keepingCapacity: true)
-        for entry in views {
-            entry.view?.onFramePresented?()
-        }
-    }
-
-    private static func installIfNeeded() {
-        guard !installed else { return }
-        installed = true
-        TerminalView.onFramePresented = {
-            // SwiftTerm calls this on the main thread from the Core Graphics
-            // `draw` path, and off-main only from the Metal renderer, which
-            // TBD's SwiftTerm terminals use only behind their own flag.
-            // Ignoring a non-main call keeps that assumption from turning
-            // into a crash if it ever stops holding, and hopping to main
-            // instead would fold dispatch latency into the span.
-            guard Thread.isMainThread else { return }
-            MainActor.assumeIsolated {
-                SwiftTermFramePresentedFanOut.framePresented()
-            }
-        }
     }
 }

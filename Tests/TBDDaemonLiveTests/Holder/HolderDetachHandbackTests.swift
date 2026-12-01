@@ -429,9 +429,7 @@ final class Viewer {
 /// way out through the same `TerminalSnapshotWriter` the app uses.
 ///
 /// Its delegate answers `DECRQM` **synchronously**, which a headless `Terminal`
-/// allows and a `TerminalView` does not: a view hops every reply through
-/// `onMain`. That difference is why the app carries `RecordedModeReplies` and a
-/// main-queue turn, and it is the one thing this stand-in does not model.
+/// allows.
 final class ViewerTerminal {
     private let terminal: SwiftTerm.Terminal
     private let delegate = CollectingDelegate()

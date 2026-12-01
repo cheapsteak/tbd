@@ -8,12 +8,12 @@ import TBDShared
 /// SwiftUI ZStack, is required for correct hit-testing/hidden-state).
 ///
 /// Each mounted tab item owns exactly one live PTY connection to a remote
-/// machine (`RemoteAttachTerminalView` → `LocalProcess`) — unlike a local
+/// machine (`RemoteAttachTerminalView` → `PTYProcess`) — unlike a local
 /// worktree's holder attach, this is a real, potentially concurrency/cost-
 /// bounded resource (SSM/ssh). `mounts` (driven by
 /// `AppState.attachedRemoteMountKeys`) is the ONLY mount set this pager
 /// ever renders; anything that falls out of it gets torn down
-/// (`dismantleNSView` → `Coordinator.cleanup()` → `LocalProcess.terminate()`)
+/// (`dismantleNSView` → `Coordinator.cleanup()` → `PTYProcess.terminate()`)
 /// on the very next `updateNSViewController`, which is how cap-eviction and
 /// explicit-detach both actually free their connection.
 ///
@@ -178,14 +178,11 @@ struct RemoteAttachPager: NSViewControllerRepresentable {
         return RemoteAttachTerminalView(
             provider: config,
             sessionID: selection.sessionID,
-            // Read from the store this AppState was built with, where the
-            // Settings toggle writes, as every holder panel reads it.
-            ghosttyTerminalEngineEnabled: appState.ghosttyTerminalEngineEnabled,
             onDetached: { [weak appState] exitCode in
                 appState?.markRemoteSessionDetached(selection, exitCode: exitCode, generation: generation)
             },
-            // Runs from `TBDTerminalView.onReady`, which the terminal
-            // view defers through `DispatchQueue.main.async` (see its
+            // Runs from the terminal view's `onReady`, which the view
+            // defers through `DispatchQueue.main.async` (see its
             // `layout()` override) — so this lands on a later
             // main-queue turn, outside the SwiftUI update pass, and
             // mutating AppState here is fine. Same generation tagging

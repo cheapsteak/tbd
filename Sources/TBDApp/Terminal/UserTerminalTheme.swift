@@ -1,5 +1,4 @@
 import Foundation
-import SwiftTerm
 
 /// Codable representation of a user-authored terminal color scheme as stored
 /// on disk in `~/tbd/terminal-themes/<id>.json`. Converts to a runtime
@@ -80,12 +79,12 @@ struct UserTerminalTheme: Codable, Equatable, Hashable {
         return (UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff))
     }
 
-    static func color(fromHex hex: String) -> SwiftTerm.Color? {
+    static func color(fromHex hex: String) -> TerminalRGB? {
         guard let (r, g, b) = parseHex(hex) else { return nil }
-        return SwiftTerm.Color(red: UInt16(r) * 257, green: UInt16(g) * 257, blue: UInt16(b) * 257)
+        return TerminalRGB(red: UInt16(r) * 257, green: UInt16(g) * 257, blue: UInt16(b) * 257)
     }
 
-    static func hex(from color: SwiftTerm.Color) -> String {
+    static func hex(from color: TerminalRGB) -> String {
         let r = Int(color.red / 257)
         let g = Int(color.green / 257)
         let b = Int(color.blue / 257)

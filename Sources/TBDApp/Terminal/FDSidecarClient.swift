@@ -141,12 +141,13 @@ final class FDSidecarClient: @unchecked Sendable {
         // shape. This is the connection whose EOF is the **only** thing that
         // tells the daemon this app died — there is no periodic liveness sweep
         // — so every copy of it has to be gone before a crashed app's sessions
-        // can be seized. The app forks constantly and closes nothing on the
-        // way: SwiftTerm's `forkpty` path is `chdir` then `execve` with no
-        // close sweep, and one is started for every tmux-backed panel, so
-        // without the flag each viewer holds a copy of this socket and the
-        // daemon's death notice waits on the last of them. The daemon already
-        // sets it on its end of this same connection
+        // can be seized. The app forks throughout: the git and PR-status tools
+        // it shells out to, and a `PTYProcess` `forkpty` for every
+        // remote-attach and sign-in terminal, whose child holds the app's
+        // descriptors until it closes them just before its `execve`. Without
+        // the flag a child that execs with a copy of this socket holds it, and
+        // the daemon's death notice waits on the last of them. The daemon
+        // already sets it on its end of this same connection
         // (`FDVendingServer`); this is the app's end.
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         socketFD = fd

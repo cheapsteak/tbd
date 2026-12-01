@@ -15,14 +15,15 @@ import os
 /// process-wide `signal(SIGPIPE, SIG_IGN)` one-liner that
 /// `Sources/TBDDaemon/main.swift`, `TBDHolder` and `TBDPeerHelper` use.** A
 /// disposition set to `SIG_IGN` is inherited across `fork` **and** `exec`, and
-/// unlike those executables the app forks children constantly: every local-PTY
-/// terminal panel spawns a shell or an agent through SwiftTerm's
-/// `LocalProcess`/`forkpty`. Those jobs would then start life with SIGPIPE
-/// ignored — `yes | head` spins instead of dying, and nothing hangs up on a
-/// lost terminal. `Sources/TBDHolder/Holder.swift` resets `SIGPIPE` to
-/// `SIG_DFL` in its child for exactly that reason; SwiftTerm's fork path is
-/// third-party and does no such reset, so the app cannot rely on one. A socket
-/// option is not inherited by anything, which is why the fix lives here.
+/// unlike those executables the app forks interactive children: the
+/// remote-attach and sign-in terminals start theirs through `PTYProcess`'s
+/// `forkpty`. Those jobs would then start life with SIGPIPE ignored —
+/// `yes | head` spins instead of dying, and nothing hangs up on a lost
+/// terminal. `Sources/TBDHolder/Holder.swift` resets `SIGPIPE` to `SIG_DFL` in
+/// its child for exactly that reason; `PTYProcess`'s child resets its signal
+/// mask between fork and exec but not its dispositions, so the app cannot
+/// rely on one. A socket option is not inherited by anything, which is why
+/// the fix lives here.
 ///
 /// Precedent and identical call shape: `HolderClient.connect`
 /// (`Sources/TBDDaemon/Holder/HolderClient.swift`), which protects the daemon's

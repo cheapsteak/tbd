@@ -8,12 +8,12 @@ import Testing
 ///
 /// This is the app-side twin of `HolderDescriptorInheritanceTests` in the
 /// daemon target, and it exists because the app is the process that forks
-/// hardest. SwiftTerm's `Pty.fork(andExec:)` is a `forkpty` whose child path is
-/// an optional `chdir` and then `execve` — no close sweep, no `FD_CLOEXEC`
-/// applied to anything — and one is started for every tmux-backed panel, on top
-/// of the git and PR-status tools the app shells out to through
-/// `Foundation.Process`. So every descriptor the app leaves inheritable is a
-/// descriptor some panel's shell is holding a copy of.
+/// hardest: the git and PR-status tools it shells out to through
+/// `Foundation.Process`, and a `PTYProcess.startProcess` `forkpty` for every
+/// remote-attach and sign-in terminal, whose child holds the app's whole
+/// descriptor table until it closes everything above stdio just before its
+/// `execve`. So every descriptor the app leaves inheritable is a descriptor
+/// some child may be holding a copy of.
 ///
 /// What that costs is specific to these two sockets. The daemon's only trigger
 /// for "the app died" is EOF on the sidecar connection it accepted; there is no
@@ -109,8 +109,8 @@ struct AppSocketInheritanceTests {
         defer { Darwin.close(fd) }
 
         #expect(Self.isCloseOnExec(fd), """
-            a panel's forkpty child would inherit this RPC socket; SwiftTerm's fork path \
-            execs without closing anything
+            a child the app spawns would inherit this RPC socket and hold the daemon's end \
+            open for as long as it lives
             """)
     }
 
@@ -154,8 +154,8 @@ struct AppSocketInheritanceTests {
         client.adopt(fd: appSide)   // ownership transfers; the receive loop closes it on EOF
 
         #expect(Self.isCloseOnExec(appSide), """
-            every tmux-backed panel starts a forkpty child, and a child holding a copy of \
-            this socket keeps the daemon from ever seeing the app's death
+            a child the app spawns would inherit this socket, and a child holding a copy \
+            of it keeps the daemon from ever seeing the app's death
             """)
     }
 }

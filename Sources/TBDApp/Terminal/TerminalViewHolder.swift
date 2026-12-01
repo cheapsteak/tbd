@@ -5,9 +5,8 @@ import os
 ///
 /// Bytes arrive off the main actor and are fed right there: a holder panel's
 /// `HolderStreamReader` callback (`TerminalPanelView`) calls `feed` on its
-/// read thread, and `LocalPTYTerminalView`'s
-/// `LocalProcess(delegate:dispatchQueue:directDelivery: true)` fires
-/// `dataReceived` on the IO thread and calls `feed` there too.
+/// read thread, and `LocalPTYTerminalView`'s `PTYProcess` fires
+/// `dataReceived` on its reader thread, which calls `feed` there too.
 /// `TerminalEngine.feed` itself is thread-safe (the parse runs under the
 /// engine's own lock), but the *reference* to the engine must be owned
 /// separately.

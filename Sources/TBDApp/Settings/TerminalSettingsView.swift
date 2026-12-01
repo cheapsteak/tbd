@@ -1,5 +1,4 @@
 import AppKit
-import SwiftTerm
 import SwiftUI
 import TBDShared
 import UniformTypeIdentifiers
@@ -10,8 +9,6 @@ struct TerminalSettingsView: View {
     @EnvironmentObject var appearance: AppearanceSettings
     @Environment(AppState.self) var appState
     @AppStorage(AppState.terminalAutoResizeKey) private var enableTerminalAutoResize: Bool = false
-    @AppStorage(AppState.useMetalTerminalRendererKey) private var useMetalTerminalRenderer: Bool =
-        AppState.useMetalTerminalRendererDefault
 
     @StateObject private var editorVM = TerminalThemeEditorViewModel()
     @State private var showingSaveAsDialog = false
@@ -125,12 +122,12 @@ struct TerminalSettingsView: View {
 
             Section("Cursor") {
                 Picker("Style", selection: $appearance.cursorStyle) {
-                    Text("Block").tag(CursorStyle.steadyBlock)
-                    Text("Block (blinking)").tag(CursorStyle.blinkBlock)
-                    Text("Underline").tag(CursorStyle.steadyUnderline)
-                    Text("Underline (blinking)").tag(CursorStyle.blinkUnderline)
-                    Text("Bar").tag(CursorStyle.steadyBar)
-                    Text("Bar (blinking)").tag(CursorStyle.blinkBar)
+                    Text("Block").tag(TerminalCursorStyle.steadyBlock)
+                    Text("Block (blinking)").tag(TerminalCursorStyle.blinkBlock)
+                    Text("Underline").tag(TerminalCursorStyle.steadyUnderline)
+                    Text("Underline (blinking)").tag(TerminalCursorStyle.blinkUnderline)
+                    Text("Bar").tag(TerminalCursorStyle.steadyBar)
+                    Text("Bar (blinking)").tag(TerminalCursorStyle.blinkBar)
                 }
                 .pickerStyle(.menu)
             }
@@ -138,17 +135,10 @@ struct TerminalSettingsView: View {
             Section {
                 Toggle("Size terminals to the app's main area (WIP)", isOn: $enableTerminalAutoResize)
                     .help("When on, new terminals open at the size of the app's main area, and when that area changes the daemon resizes every terminal no pane is showing. When off, new terminals open at 220×50 and a terminal takes the size of the pane that shows it.")
-                Toggle("GPU terminal rendering (Metal)", isOn: $useMetalTerminalRenderer)
-                    .help("Draws terminals through SwiftTerm's Metal renderer instead of its CoreGraphics path. If the GPU path is unavailable, terminals stay on CoreGraphics. While on, terminals already open keep the glyphs they have already drawn, so a Thin Strokes change reaches them only as new characters appear.")
-                Toggle("Use the libghostty terminal engine", isOn: Self.ghosttyEngineBinding(appState))
-                    .help("Applies to terminals opened after you change it. Ligatures and right-to-left text are not supported yet. The Metal setting above affects SwiftTerm terminals only; libghostty always draws with Metal.")
-                Text("Takes effect for terminals opened after the change — restart the app to switch every open terminal at once.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("Experimental")
             } footer: {
-                Text("Sizing terminals to the main area and GPU rendering are off by default. The libghostty engine is on by default; turn it off to go back to SwiftTerm. All three are under active development.")
+                Text("Sizing terminals to the main area is off by default and under active development.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -215,16 +205,6 @@ struct TerminalSettingsView: View {
     }
 
     // MARK: - Computed helpers
-
-    /// The binding the "Use the libghostty terminal engine" toggle is handed,
-    /// kept here so the view and its tests use the same one. It goes through
-    /// `AppState.ghosttyTerminalEngineSetting`, not `@AppStorage`: the tabs'
-    /// engine labels, the Terminal menu, every holder panel and every local
-    /// PTY read the flag from `AppState.userDefaults`, so the toggle has to
-    /// write that store.
-    static func ghosttyEngineBinding(_ appState: AppState) -> Binding<Bool> {
-        Bindable(appState).ghosttyTerminalEngineSetting
-    }
 
     private var currentScheme: TerminalColorScheme {
         ColorSchemes.scheme(forID: appearance.schemeID, store: appState.themeStore)

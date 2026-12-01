@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import SwiftUI
+import enum TBDGhosttyTerminal.TerminalCellGeometry
 import TBDShared
 import os
 
@@ -68,7 +69,7 @@ final class AppState {
     /// Reference to the global appearance settings, wired by `TBDAppMain`
     /// after both root-owned objects are constructed. Used by
     /// `mainAreaTerminalSize()` to compute initial terminal dimensions
-    /// from the user's current font, before any `TBDTerminalView` exists.
+    /// from the user's current font, before any terminal view exists.
     /// Plain (non-weak) optional — `AppState` and `AppearanceSettings` share
     /// the app's lifetime, so this reference cannot outlive its target.
     ///
@@ -1290,43 +1291,6 @@ final class AppState {
     /// question for it. Absent reads as zero; a terminal's entry goes with
     /// the terminal (`recordTerminalRemoval`).
     var terminalAttachRetries: [UUID: Int] = [:]
-    /// The engine a person switched each terminal to with Switch Terminal
-    /// Engine, keyed by terminal id. Part of a terminal view's SwiftUI
-    /// identity, so a switch rebuilds the panel on the other engine.
-    ///
-    /// Memory only, on purpose: a relaunch drops every override, so a terminal
-    /// opens on the engine `useGhosttyTerminalEngine` gives it. It counts only
-    /// while that flag is on and only for a holder panel
-    /// (`TerminalEngineFactory.requestedKind`). A terminal's entry goes with
-    /// the terminal (`recordTerminalRemoval`).
-    var terminalEngineOverrides: [UUID: TerminalEngineKind] = [:]
-    /// The engine each mounted terminal panel was actually built on, which a
-    /// failed libghostty start makes SwiftTerm whatever was asked for. What the
-    /// tab's engine label names. Written a main-queue turn after the panel is
-    /// made and after it is dismantled, by `noteTerminalEngineInUse` and
-    /// `forgetTerminalEngineInUse`, each scoped to the panel that wrote it.
-    var terminalEnginesInUse: [UUID: TerminalEngineInUse] = [:]
-    /// Each mounted terminal panel's Switch Terminal Engine handler, keyed by
-    /// terminal id and scoped to the panel that registered it, so a successor
-    /// panel's registration survives its predecessor's teardown.
-    @ObservationIgnored var terminalEngineSwitchers: [UUID: TerminalEngineSwitcher] = [:]
-    /// `ghosttyTerminalEngineEnabled`, held where a view can observe it: the
-    /// tab's engine label, the Terminal menu and the Settings toggle read
-    /// this, never `@AppStorage`, so they follow the store this AppState was
-    /// built with, as every holder panel and local PTY deciding its engine
-    /// does. Refreshed by `ghosttyTerminalEngineFlagObservation` and written
-    /// only when it changes. A panel deciding its engine reads the store
-    /// itself.
-    private(set) var ghosttyTerminalEngineFlag = false
-    /// Key-value observation of `useGhosttyTerminalEngineKey` in
-    /// `userDefaults`. Unlike `UserDefaults.didChangeNotification`, which only
-    /// this process's writes post, it also catches writes from outside the
-    /// app, such as `defaults write`, so those reach the tabs, the menu and
-    /// the Settings toggle too.
-    @ObservationIgnored private var ghosttyTerminalEngineFlagObservation: NSKeyValueObservation?
-    /// Where each change of `ghosttyTerminalEngineFlag` is reported:
-    /// `TerminalEngineNotice.log` in the app, a recorder in a test.
-    private let onEngineNotice: @MainActor (TerminalEngineNotice) -> Void
 
     /// The attach-failed placard's Retry: rebuild this terminal's panel so it
     /// attaches again from scratch.
@@ -1787,7 +1751,7 @@ final class AppState {
 
     /// Records that the attach child for `selection` mounted under
     /// `generation` was spawned at `date` — reported by the pager's terminal
-    /// the moment `LocalProcess.startProcess` returns.
+    /// the moment `PTYProcess.startProcess` returns.
     ///
     /// A report for a generation that is no longer current is dropped, for
     /// the same reason a superseded exit is in `markRemoteSessionDetached`:
@@ -3040,13 +3004,11 @@ final class AppState {
 
     init(
         userDefaults: UserDefaults = .standard,
-        onEngineNotice: @escaping @MainActor (TerminalEngineNotice) -> Void = TerminalEngineNotice.log,
         phoneRetryClock: any Clock<Duration> = ContinuousClock(),
         daemonClient: DaemonClient = DaemonClient()
     ) {
         self.daemonClient = daemonClient
         self.userDefaults = userDefaults
-        self.onEngineNotice = onEngineNotice
         self.phoneRetryClock = phoneRetryClock
         self.windowChrome = WindowChromeState()
         RetiredFilePanelDefaults.remove(from: userDefaults)
@@ -3061,7 +3023,6 @@ final class AppState {
         expandedSidebarGroups = Self.restoredSidebarGroups(defaults: userDefaults)
         startMemoryPressureMonitor()
         registerFocusObservers()
-        watchGhosttyTerminalEngineFlag()
         installInjectionHandler()
         installScreenRequestHandler()
         // Give the notification manager a back-reference so banner clicks
@@ -5150,158 +5111,6 @@ final class AppState {
     /// settings tab.
     static let terminalAutoResizeKey = "enableTerminalAutoResize"
 
-    /// UserDefaults key for the experimental Metal terminal renderer. When on,
-    /// every terminal surface calls `applyMetalRendererPreference(enabled:)` on
-    /// the view it has just built, swapping SwiftTerm's CoreGraphics draw path
-    /// for its GPU one. Off by default: replacing a load-bearing rendering path is
-    /// exactly the category that ships default-off and soaks first.
-    ///
-    /// App-side `UserDefaults` rather than a daemon `config` column because the
-    /// behavior is entirely app-side rendering with no daemon participation —
-    /// the same placement as `enableTranscriptKey`, and on the same store as it:
-    /// the Settings toggle binds `@AppStorage`, which always targets
-    /// `UserDefaults.standard`, so every reader must land on `.standard` too or
-    /// the writer and the readers drift apart and the toggle stops doing
-    /// anything. Reads go through `metalTerminalRendererEnabled(defaults:)` —
-    /// never `bool(forKey:)` — so "nobody has chosen" stays distinguishable
-    /// from an explicit `false`.
-    static let useMetalTerminalRendererKey = "useMetalTerminalRenderer"
-
-    /// The one default for `useMetalTerminalRendererKey`, for the reason
-    /// spelled out on `enableTranscriptDefault`. Off until the A/B against a
-    /// standalone emulator says otherwise; graduation is a one-line change
-    /// here, which reaches everyone who never touched the toggle while
-    /// preserving every deliberate opt-out.
-    static let useMetalTerminalRendererDefault = false
-
-    /// Whether newly created terminal views should request SwiftTerm's Metal
-    /// renderer. Three-state read: an unset key takes the shipped default, and
-    /// an explicit `false` survives a change to that constant.
-    ///
-    /// Only `makeNSView` consults this, so flipping the toggle applies to
-    /// terminals opened afterwards — the Settings copy says so, and an app
-    /// restart is the way to move every already-open terminal at once.
-    static func metalTerminalRendererEnabled(defaults: UserDefaults = .standard) -> Bool {
-        metalTerminalRendererEnabled(stored: defaults.object(forKey: useMetalTerminalRendererKey) as? Bool)
-    }
-
-    /// The three-state decision on its own, with the shipped default injected.
-    ///
-    /// Split out so a test can prove the property that makes graduation safe:
-    /// `nil` — nobody chose — follows `shippedDefault`, while an explicit
-    /// `false` holds against a `shippedDefault` of `true`. Reading through
-    /// `bool(forKey:)` instead would collapse those two into one.
-    static func metalTerminalRendererEnabled(
-        stored: Bool?,
-        shippedDefault: Bool = useMetalTerminalRendererDefault
-    ) -> Bool {
-        stored ?? shippedDefault
-    }
-
-    /// UserDefaults key for the libghostty terminal engine. When on, holder
-    /// panels and local PTY terminals (remote attach and remote sign-in)
-    /// opened afterwards are built on `GhosttyEngine` instead of
-    /// `SwiftTermEngine`; tmux panels stay on SwiftTerm whatever it says. On
-    /// by default (`ghosttyTerminalEngineDefault`). The
-    /// Settings → Terminal → Experimental toggle turns it off by storing an
-    /// explicit `false`, which holds. Design:
-    /// `docs/specs/2026-11-07-libghostty-terminal-engine-design.md` and
-    /// `docs/specs/2026-11-13-swiftterm-retirement-design.md`.
-    ///
-    /// App-side `UserDefaults`, on `.standard` in the app, for the reasons on
-    /// `useMetalTerminalRendererKey`. Nothing writes it except a person
-    /// choosing, so an unset key means nobody has chosen. Reads go through
-    /// `ghosttyTerminalEngineEnabled(defaults:)`, never `bool(forKey:)`.
-    static let useGhosttyTerminalEngineKey = "useGhosttyTerminalEngine"
-
-    /// The one default for `useGhosttyTerminalEngineKey`: on. It reaches
-    /// everyone who never chose, and every explicit `false` holds against it.
-    static let ghosttyTerminalEngineDefault = true
-
-    /// Whether terminals opened now should be built on libghostty, where their
-    /// host allows it (`TerminalEngineFactory.requestedKind`). Three-state: an
-    /// unset key takes `shippedDefault`, and an explicit `false` or `true`
-    /// holds against any change to it. `defaults` has no default value on
-    /// purpose: the store is an `AppState`'s, never an implicit `.standard`.
-    static func ghosttyTerminalEngineEnabled(
-        defaults: UserDefaults,
-        shippedDefault: Bool = ghosttyTerminalEngineDefault
-    ) -> Bool {
-        ghosttyTerminalEngineEnabled(
-            stored: defaults.object(forKey: useGhosttyTerminalEngineKey) as? Bool,
-            shippedDefault: shippedDefault)
-    }
-
-    /// The three-state decision on its own: nil, nobody chose, follows
-    /// `shippedDefault`.
-    static func ghosttyTerminalEngineEnabled(
-        stored: Bool?,
-        shippedDefault: Bool = ghosttyTerminalEngineDefault
-    ) -> Bool {
-        stored ?? shippedDefault
-    }
-
-    /// This app's reading of `useGhosttyTerminalEngineKey`, from the store it
-    /// was built with: `.standard` in the app, an isolated suite in a test.
-    var ghosttyTerminalEngineEnabled: Bool {
-        Self.ghosttyTerminalEngineEnabled(defaults: userDefaults)
-    }
-
-    /// The Settings → Terminal → Experimental toggle for the flag, bound
-    /// through `TerminalSettingsView.ghosttyEngineBinding(_:)`. It reads the
-    /// observed `ghosttyTerminalEngineFlag`, so the toggle, the tabs' engine
-    /// labels and the Terminal menu show one value, and it writes the key to
-    /// this AppState's own store, the one every holder panel and local PTY
-    /// decides its engine from: `.standard` in the app, an isolated suite in a
-    /// test. Never `@AppStorage`, which would write `.standard` whatever store
-    /// this AppState was built with.
-    ///
-    /// Off is stored as an explicit `false`, never by removing the key, so the
-    /// choice holds when `ghosttyTerminalEngineDefault` changes. The mirror is
-    /// refreshed at once rather than left to the key-value observation, so the
-    /// toggle reads back what was just set.
-    var ghosttyTerminalEngineSetting: Bool {
-        get { ghosttyTerminalEngineFlag }
-        set {
-            userDefaults.set(newValue, forKey: Self.useGhosttyTerminalEngineKey)
-            refreshGhosttyTerminalEngineFlag()
-        }
-    }
-
-    /// Reads the flag into `ghosttyTerminalEngineFlag`, then keeps it current
-    /// for as long as this AppState lives. The handler runs on whichever
-    /// thread wrote the key; the weak reference is read on the main thread.
-    private func watchGhosttyTerminalEngineFlag() {
-        refreshGhosttyTerminalEngineFlag()
-        ghosttyTerminalEngineFlagObservation = userDefaults.observe(
-            \.useGhosttyTerminalEngine
-        ) { [weak self] _, _ in
-            AppState.performOnMain { self?.refreshGhosttyTerminalEngineFlag() }
-        }
-    }
-
-    /// Sends each change of the mirror to `onEngineNotice`, including the
-    /// first read at launch when the flag is on. A terminal built while the
-    /// flag is off logs no engine notice, so the latency probe reads this line
-    /// to know that an arm's latest engine notice may be stale.
-    private func refreshGhosttyTerminalEngineFlag() {
-        let enabled = ghosttyTerminalEngineEnabled
-        if ghosttyTerminalEngineFlag != enabled {
-            ghosttyTerminalEngineFlag = enabled
-            onEngineNotice(.experiment(enabled: enabled))
-        }
-    }
-
-    /// Runs `body` on the main actor: at once when already on the main
-    /// thread, otherwise on the next main-loop turn.
-    nonisolated private static func performOnMain(_ body: @escaping @MainActor @Sendable () -> Void) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { body() }
-        } else {
-            DispatchQueue.main.async { MainActor.assumeIsolated { body() } }
-        }
-    }
-
     /// UserDefaults key for showing the sidebar's Scratch section (repo-less
     /// scratch spaces). Default on.
     static let showScratchSectionKey = "showScratchSection"
@@ -5520,9 +5329,10 @@ final class AppState {
         }
     }
 
-    /// Convert the current `mainAreaSize` (pixels) into cell dimensions
-    /// using SwiftTerm's font metrics. Floors at 80x24 so degenerate window
-    /// sizes during launch never produce a too-small session.
+    /// Convert the current `mainAreaSize` (points) into cell dimensions
+    /// using the cell libghostty lays out for the user's font. Floors at 80x24
+    /// so degenerate window sizes during launch never produce a too-small
+    /// session.
     /// Returns `(nil, nil)` when the auto-resize feature flag is off so the
     /// daemon's `cols ?? TerminalSpawnSize.defaultCols` / `rows ?? defaultRows`
     /// fallback fires (220×50). Returning `(0, 0)` would NOT trigger the
@@ -5532,11 +5342,12 @@ final class AppState {
     func mainAreaTerminalSize() -> (cols: Int?, rows: Int?) {
         guard terminalAutoResizeEnabled else { return (nil, nil) }
         // Use the user's current font so initial pane dimensions match what
-        // the freshly-spawned `TBDTerminalView` will render with. Falls back
-        // to the SwiftTerm default if `appearance` hasn't been wired yet
-        // (only possible during pre-`onAppear` startup ordering).
-        let font = appearance?.font ?? TBDTerminalView.defaultMonospaceFont
-        let cell = TBDTerminalView.cellDimensions(for: font)
+        // the freshly-spawned terminal will lay out. Falls back to the default
+        // terminal font if `appearance` hasn't been wired yet (only possible
+        // during pre-`onAppear` startup ordering).
+        let font = appearance?.font ?? TerminalCellGeometry.defaultFont
+        let cell = TerminalCellGeometry.cellSize(
+            for: font, scale: NSScreen.main?.backingScaleFactor ?? 1)
         guard cell.width > 0, cell.height > 0 else { return (80, 24) }
         let cols = max(80, Int(mainAreaSize.width / cell.width))
         let rows = max(24, Int(mainAreaSize.height / cell.height))

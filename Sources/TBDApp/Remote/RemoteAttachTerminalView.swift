@@ -24,10 +24,6 @@ import TBDShared
 struct RemoteAttachTerminalView: View {
     let provider: RemoteProviderConfig
     let sessionID: String
-    /// `AppState.ghosttyTerminalEngineEnabled` when the pager built this view,
-    /// forwarded to `LocalPTYTerminalRepresentable`, so the terminal follows
-    /// the store the pager's `AppState` was built with.
-    let ghosttyTerminalEngineEnabled: Bool
     /// Called once when the local attach process ends, for any reason
     /// (clean exit, crash, unreachable host). Never implies the remote
     /// session died — only that this local viewer process stopped.
@@ -77,7 +73,6 @@ struct RemoteAttachTerminalView: View {
             argv: provider.argv + ["attach", sessionID],
             environment: Self.attachEnvironment(),
             appearance: appearance,
-            ghosttyTerminalEngineEnabled: ghosttyTerminalEngineEnabled,
             onExit: onDetached,
             onStarted: onStarted,
             onViewMounted: onViewMounted,

@@ -3,13 +3,9 @@ import Foundation
 /// Which emulator draws a terminal.
 ///
 /// `ghostty` is the libghostty-vt engine
-/// (`docs/specs/2026-11-07-libghostty-terminal-engine-design.md`), which
-/// `useGhosttyTerminalEngine`, on by default, gives holder panels and local
-/// PTYs. `swiftTerm` draws tmux panels, a terminal whose libghostty start
-/// failed, and every terminal while that flag is off
-/// (`TerminalEngineFactory.requestedKind`).
+/// (`docs/specs/2026-11-07-libghostty-terminal-engine-design.md`), which every
+/// terminal asks for (`TerminalEngineFactory.make`).
 enum TerminalEngineKind: String, Sendable, CaseIterable {
-    case swiftTerm
     case ghostty
 }
 
@@ -23,9 +19,9 @@ enum TerminalEngineKind: String, Sendable, CaseIterable {
 /// read once, at creation, to name the view in the Program Status Protocol
 /// handshake records.
 ///
-/// The defaults are a bare `TBDTerminalView`'s, so an engine built from
-/// `TerminalEngineConfiguration()` behaves exactly like a view nobody
-/// configured.
+/// The defaults describe a terminal nobody configured: no terminal row, no
+/// worktree or remote, not Codex, mouse reporting on, and Option-drag not
+/// bypassing it.
 struct TerminalEngineConfiguration: Equatable, Sendable {
     /// The TBD terminal this engine shows. Nil for a view with no terminal row,
     /// such as a remote attach, whose handshake records say `terminal=unknown`.
@@ -37,6 +33,8 @@ struct TerminalEngineConfiguration: Equatable, Sendable {
     /// Whether the terminal runs Codex, whose image paste is a Ctrl-V.
     var isCodexTerminal: Bool
     /// Whether mouse events go to a program that has asked for them.
+    /// `GhosttyEngine` stores this but does not act on it: it always reports
+    /// by the program's own mouse modes.
     var allowMouseReporting: Bool
     /// Whether an Option-drag selects locally even while a program holds the
     /// mouse.

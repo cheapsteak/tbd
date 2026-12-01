@@ -1,22 +1,19 @@
 import AppKit
 import Foundation
-@testable import SwiftTerm
 import Testing
 @testable import TBDApp
 import TBDGhosttyShaderTypes
 @testable import TBDGhosttyTerminal
 import TestSupport
 
-/// What a ⌘-hover underlines, the same whichever engine draws the terminal: the URL or path
-/// SwiftTerm's link detection finds under the pointer, on every row it covers, while Command is
-/// held, and nothing that only TBD's own ⌘-click matcher finds. Each test runs on every engine this
-/// machine can build and expects the same cells from each, so the SwiftTerm engine is the reference
-/// the libghostty one is held to.
+/// What a ⌘-hover underlines: the URL or path the engine's link detection finds under the
+/// pointer, on every row it covers, while Command is held, and nothing that only TBD's own ⌘-click
+/// matcher finds. Each test runs on every engine this machine can build, and each expects the
+/// cells it writes out.
 ///
-/// The SwiftTerm engine's underline is read from its view's `linkHighlightRange`; the libghostty
-/// engine's from the layers its mouse controller draws it with. The engine is built through the
-/// factory with click routing on, as a panel's is, in an offscreen window, and events are handed
-/// straight to its view's overrides, the way AppKit would call them.
+/// The underline is read from the layers the view's mouse controller draws it with. The engine is
+/// built through the factory with click routing on, as a panel's is, in an offscreen window, and
+/// events are handed straight to its view's overrides, the way AppKit would call them.
 @MainActor
 @Suite("Terminal engine ⌘-hover", .fastPassBounded)
 struct TerminalEngineCommandHoverTests {
@@ -422,20 +419,17 @@ private final class HoverFixture {
         // TBDApp.plist.
         suite = TestDefaultsSuite("TBDAppTests.EngineCommandHover")
         appearance = AppearanceSettings(defaults: suite.defaults)
-        engine = TerminalEngineFactory.make(
-            kind: kind, font: appearance.font, appearance: appearance,
+        engine = try TerminalEngineFactory.make(
+            font: appearance.font, appearance: appearance,
             configuration: TerminalEngineConfiguration(
-                worktreePath: worktree.path, remoteURL: "https://github.com/acme/widgets"),
-            experimentEnabled: false)
+                worktreePath: worktree.path, remoteURL: "https://github.com/acme/widgets")).get()
         engine.delegate = recorder
         engine.setClickRouting(enabled: true)
         window = EngineTestSupport.mount(engine.view, size: NSSize(width: width, height: 400))
-        #expect(engine.kind == kind, "asked for \(kind), the factory built \(engine.kind)")
     }
 
     func tearDown() {
-        // Command is let go first: the SwiftTerm view keeps watching its window's mouse moves
-        // while Command is down.
+        // Command is let go first, so the view stops treating the pointer as a ⌘-hover.
         try? command(down: false)
         engine.delegate = nil
         EngineTestSupport.unmount(window)
@@ -457,16 +451,10 @@ private final class HoverFixture {
 
     /// The window point at the centre of the cell at `column`, `row`, by the view's own cell size.
     func point(column: Int, row: Int) throws -> NSPoint {
-        if let view = engine.view as? GhosttyTerminalView {
-            let cell = view.cellSize
-            return view.convert(
-                NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: (CGFloat(row) + 0.5) * cell.height), to: nil)
-        }
-        let view = try #require(engine.view as? TBDTerminalView, "the engine's view is a \(type(of: engine.view))")
-        let cell = view.cellDimensions()
+        let view = try #require(engine.view as? GhosttyTerminalView, "the engine's view is a \(type(of: engine.view))")
+        let cell = view.cellSize
         return view.convert(
-            NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: view.bounds.height - (CGFloat(row) + 0.5) * cell.height),
-            to: nil)
+            NSPoint(x: (CGFloat(column) + 0.5) * cell.width, y: (CGFloat(row) + 0.5) * cell.height), to: nil)
     }
 
     /// The left Command key pressed (`down`) or let go, as its own `flagsChanged` event.
@@ -496,13 +484,8 @@ private final class HoverFixture {
 
     /// The cells the engine underlines, one span per row of the screen, top row first.
     func underlined() throws -> [Underline] {
-        if let view = engine.view as? GhosttyTerminalView {
-            return view.mouseController.underlinedSpans.map { Underline(row: $0.row, columns: $0.columns) }
-        }
-        let view = try #require(engine.view as? TBDTerminalView, "the engine's view is a \(type(of: engine.view))")
-        // SwiftTerm keeps the rows in its buffer's numbering, which counts the scrollback.
-        let top = view.withTerminal { $0.buffer.yDisp }
-        return (view.linkHighlightRange ?? []).map { Underline(row: $0.row - top, columns: $0.range) }
+        let view = try #require(engine.view as? GhosttyTerminalView, "the engine's view is a \(type(of: engine.view))")
+        return view.mouseController.underlinedSpans.map { Underline(row: $0.row, columns: $0.columns) }
     }
 
     private func mouseEvent(
