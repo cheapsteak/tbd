@@ -99,7 +99,7 @@ final class SubprocessWatchdog: @unchecked Sendable {
 ///
 /// The deadline fires on the `SubprocessWatchdog` thread (the production
 /// guarantee — see that type; immune to GCD-pool starvation) *and* on the
-/// injected `clock` (the test seam, so a `TestClock` can drive the deadline in
+/// injected `clock` (the test seam, so a test clock can drive the deadline in
 /// virtual time). Under `ContinuousClock` both target the same instant and the
 /// action is idempotent behind `ContinuationGuard.claim()`, so which one wins is
 /// unobservable. Whichever fires first retires the other, because the file's
@@ -660,15 +660,15 @@ func runBoundedProcess(
         })
 
         // Armer 2 — the injected clock. Under `ContinuousClock` this races armer
-        // 1 to the same instant and the loser is a no-op; under a `TestClock` it
+        // 1 to the same instant and the loser is a no-op; under a test clock it
         // is the only armer that can fire, which is what makes the timeout tests
         // deterministic.
         //
         // Armed HERE, before `Process.run()`, and the ordering is load-bearing in
         // both directions:
         //
-        //  - It must not be LATER. A `TestClock` sleeper has to be registered
-        //    before the test's bounded `advanceWhenSuspended` wait gives up.
+        //  - It must not be LATER. A test clock's sleeper has to be registered
+        //    before the test's bounded arming wait gives up.
         //    Arming after `run()` puts a real fork/exec in front of that
         //    registration, and on a loaded box the spawn outruns the wait — the
         //    test then advances a clock with nobody sleeping on it, the sleep

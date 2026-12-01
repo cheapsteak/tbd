@@ -1161,13 +1161,14 @@ generic**, and not named `scheduler`: these subsystems are actors carrying
 Tests pass `EventDrivenTestClock` and drive time with its strict waits —
 `requireAdvanceWhenArmed(by:)` and `requireSleeperArmed()` — which buys exact
 virtual timings instead of tolerance windows. `ImmediateClock` stays available
-for code whose sleeps should simply return. swift-clocks' `TestClock` is not
-used outside the two files that hold and test its helpers (`ClockTestSupport.swift` and
-`ClockTestSupportTests.swift`): the SwiftLint rule `no_polling_test_clock`
-fails `swiftlint --strict` on any construction of it and on any call to its
-polling probes `advanceWhenSuspended`, `waitForSuspension` and
-`checkSuspension`. No test carries a suppression of that rule, and adding one
-draws the same review scrutiny as a new `no_raw_task_sleep` suppression.
+for code whose sleeps should simply return. swift-clocks' `TestClock` is used
+nowhere, and no test helper wraps it: the SwiftLint rule `no_polling_test_clock`
+covers every file under `Tests/`, with no exclusions, and fails
+`swiftlint --strict` on any construction of it and on any call to a polling
+suspension probe — swift-clocks' `checkSuspension`, or an arming wait named
+`advanceWhenSuspended` or `waitForSuspension`. No file carries a suppression of
+that rule, and adding one draws the same review scrutiny as a new
+`no_raw_task_sleep` suppression.
 See "The event-driven clock" below and
 `docs/specs/2026-10-14-retire-polling-test-clock-design.md`.
 
@@ -1192,7 +1193,15 @@ carried that guard's message, and 21 of the 32 test files then using
 `TestClock` had at least one test that hit it. `@Suite(.serialized)` narrows a
 suite starving *itself* (measured on the appearance suite, it was reliable and
 faster), but the contention is process-global, and an already-`.serialized`
-suite still flaked (see "Population is the scheduler" above). `EventDrivenTestClock`
+suite still flaked (see "Population is the scheduler" above). Nor does the
+probe need a crowd of other probes to starve. Background-QoS work runs only
+when nothing of higher QoS is runnable, so a probe waits for the whole pass's
+default-QoS work to drain: `advanceWhenSuspended`'s own two self-tests, with
+no other polling caller in the pass, finished in the last 0.1–0.4 s of fast pass 1a on
+three of four green runs of `main` checked, and both went red together when a
+CPU-bound suite kept the cores busy past their 120 s arming guard. A wait as
+long as the rest of the pass admits no safe bound, so the tree keeps no
+`TestClock` helper at all. `EventDrivenTestClock`
 signals arming from inside the critical section that registers the sleeper, so
 its wait is a continuation, not a poll, and adds no work to the pool.
 
@@ -1204,10 +1213,10 @@ than 100.
 Measured: 100 tight `advanceWhenSuspended` iterations, accumulating a 5 s
 threshold out of 50 ms production intervals, passed in **0.626 s unloaded and
 hung past 10 minutes under 12 spinners**. The helper was behaving exactly as
-specified — it is non-throwing by design, so under load, if the code under test
-does not re-park within its yield budget, it records an `Issue` and *continues*;
-`advance` then moves `now` with no sleeper registered, and the sleep that
-arrives afterwards is scheduled against the new `now` and never fires.
+specified — it was non-throwing by design, so under load, if the code under test
+did not re-park within its yield budget, it recorded an `Issue` and *continued*;
+`advance` then moved `now` with no sleeper registered, and the sleep that
+arrived afterwards was scheduled against the new `now` and never fired.
 Permanent desync. The defect is emergent, not a helper bug: one advance has a
 small miss probability, one hundred makes it near-certain. That is a property
 of the *usage*, which is why it is a written rule rather than a helper fix.
@@ -1275,7 +1284,10 @@ Two shapes, also not interchangeable:
 ### Shared test helpers — `Tests/TestSupport/ClockTestSupport.swift`
 
 Don't roll your own test clock wrapper, advance helper, `.timeLimit` default,
-or date box. This file is the whole shared surface:
+or date box. This file and the test clock with its advance helpers,
+`EventDrivenTestClock` (`Tests/TestSupport/EventDrivenTestClock.swift`, below),
+are the whole shared surface. Nothing in either wraps swift-clocks'
+`TestClock`, and `no_polling_test_clock` keeps it that way. This file holds:
 
 - `@Suite(.fastPassBounded)` — the one suite/test hang guard for the fast
   parallel pass: a five-minute time limit (Swift Testing expresses limits in
@@ -1288,11 +1300,6 @@ or date box. This file is the whole shared surface:
   sleep nobody advances. See "Population is the scheduler" above for the
   triple, its invariant, and the three tier-3 live suites that pin their own
   `.timeLimit` instead because their limit is a regression detector.
-- The polling `TestClock` helpers — `advanceWhenSuspended(by:)`,
-  `waitForSuspension()` and `advanceUntil` — are not used by tests: they live here
-  only alongside `ClockTestSupportTests`, which tests them, and
-  `no_polling_test_clock` rejects them everywhere else. Tests drive time with
-  `EventDrivenTestClock` (`Tests/TestSupport/EventDrivenTestClock.swift`, below).
 - `TestDateSource` — a lock-guarded box behind the `now: @Sendable () -> Date`
   seam. Deliberately a class with a lock rather than an actor, because that
   seam is a *synchronous* `() -> Date`.

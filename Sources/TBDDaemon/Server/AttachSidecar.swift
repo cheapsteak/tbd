@@ -21,7 +21,7 @@ struct AttachSidecar: Sendable {
     /// daemon cancels it. An app that died mid-attach would otherwise leave
     /// the session suspended behind a descriptor nobody reads.
     let readyTimeout: Duration
-    /// Clock behind `readyTimeout`. Tests pass a `TestClock` and drive virtual
+    /// Clock behind `readyTimeout`. Tests pass an `EventDrivenTestClock` and drive virtual
     /// time instead of sleeping.
     let clock: any Clock<Duration>
 

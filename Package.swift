@@ -117,7 +117,9 @@ let package = Package(
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.0"),
         .package(url: "https://github.com/LebJe/TOMLKit", from: "0.6.0"),
         .package(url: "https://github.com/apple/swift-markdown", from: "0.4.0"),
-        // Test-only: `TestClock` for tier-1 virtual-time tests. No `Sources/` target links it.
+        // Test-only: `ImmediateClock`, for tier-1 tests whose sleeps should simply return. No
+        // `Sources/` target links it. Its `TestClock` is used nowhere: clock-driven tests use
+        // `EventDrivenTestClock` (Tests/TestSupport), and `no_polling_test_clock` keeps it so.
         .package(url: "https://github.com/pointfreeco/swift-clocks", from: "1.0.0"),
     ],
     targets: [
@@ -374,9 +376,6 @@ let package = Package(
         ),
         .target(
             name: "TestSupport",
-            dependencies: [
-                .product(name: "Clocks", package: "swift-clocks"),
-            ],
             path: "Tests/TestSupport"
         ),
         // The test helpers only the daemon and live tests use: the ones that

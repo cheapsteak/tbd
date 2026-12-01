@@ -92,7 +92,7 @@ public struct GitManager: Sendable {
     let subprocessTimeout: Duration
 
     /// Behavior seam for the subprocess deadline (`Tests/CLAUDE.md`, "Clock and
-    /// date seams"). Tests pass a `TestClock` to fire — or never fire — the
+    /// date seams"). Tests pass an `EventDrivenTestClock` to fire — or never fire — the
     /// timeout in virtual time instead of racing a real one on a loaded runner.
     let clock: any Clock<Duration>
 

@@ -88,22 +88,22 @@ custom_rules:
     severity: error
 
   no_polling_test_clock:
-    name: "No polling TestClock in Tests/"
+    name: "No TestClock in Tests/"
     # included/excluded HERE take REGEX (not glob), matched against file path.
     # Only test dirs inside the global lint scope above are reachable, so a new
     # test target must be added there too (with its nested only_rules config)
     # before this rule can see it.
+    # No exclusions: swift-clocks' TestClock is used nowhere in this tree, and
+    # no test helper wraps it, so the rule covers every test file.
     included:
       - "Tests/.*\\.swift"
-    excluded:
-      # The two files that test swift-clocks' TestClock itself.
-      - "Tests/TBDDaemonTests/ClockTestSupportTests\\.swift"
-      - "Tests/TestSupport/ClockTestSupport\\.swift"
     # Two shapes. Construction: `TestClock()`, `TestClock<Duration>()`,
     # `TestClock<Swift.Duration>.init()` — a type annotation alone constructs
     # nothing and is left to fall with its construction. The `\b` keeps
-    # `EventDrivenTestClock()` out. Calls: the three swift-clocks suspension
-    # probes, which poll with megaYield and starve under a saturated pass.
+    # `EventDrivenTestClock()` out. Calls: swift-clocks' suspension probe,
+    # `checkSuspension`, and `advanceWhenSuspended` / `waitForSuspension`, the
+    # usual names for an arming wait that polls it. Each probe is a megaYield
+    # of background-QoS tasks, which starve under a saturated pass.
     # `match_kinds` drops doc comments, comments and string literals that only
     # name them.
     regex: '\bTestClock\s*(?:<[^>()]*>)?\s*(?:\.init)?\s*\(|\b(?:advanceWhenSuspended|waitForSuspension|checkSuspension)\s*\('
@@ -111,7 +111,7 @@ custom_rules:
       - identifier
       - typeidentifier
       - keyword
-    message: "Clock-driven tests use EventDrivenTestClock with its strict waits (requireAdvanceWhenArmed(by:), requireSleeperArmed()), not swift-clocks' TestClock and its polling advanceWhenSuspended/waitForSuspension/checkSuspension. See Tests/CLAUDE.md \"Clock and date seams\" and docs/specs/2026-10-14-retire-polling-test-clock-design.md."
+    message: "TestClock is used nowhere in Tests/. Clock-driven tests use EventDrivenTestClock with its strict waits (requireAdvanceWhenArmed(by:), requireSleeperArmed()), never swift-clocks' TestClock or a polling suspension probe (checkSuspension, advanceWhenSuspended, waitForSuspension). See Tests/CLAUDE.md \"Clock and date seams\" and docs/specs/2026-10-14-retire-polling-test-clock-design.md."
     severity: error
 
   no_passwd_home_lookup:
