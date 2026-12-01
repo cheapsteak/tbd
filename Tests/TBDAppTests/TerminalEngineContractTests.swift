@@ -4,7 +4,6 @@ import os
 import Testing
 @testable import TBDApp
 import TBDShared
-import TBDTerminalSerialization
 import TestSupport
 
 /// What every `TerminalEngine` must do, written once and run against each engine
@@ -17,10 +16,10 @@ import TestSupport
 /// device for it to draw with. Design:
 /// `docs/specs/2026-11-07-libghostty-terminal-engine-design.md`.
 ///
-/// **Report payloads are compared parsed.** SwiftTerm forwards a report's raw
-/// bytes and libghostty hands over parsed fields that the engine writes back,
-/// so the two can differ in field order while meaning the same thing; the
-/// daemon reads both with `ProgramStatusParser`, and so do these checks.
+/// **Report payloads are compared parsed.** libghostty hands over a report's
+/// parsed fields, which the engine writes back in its own field order, so a
+/// payload can differ from the bytes fed in while meaning the same thing; the
+/// daemon reads payloads with `ProgramStatusParser`, and so do these checks.
 ///
 /// **Timing.** Every delegate method arrives on main, and a callback a parse
 /// provokes is queued there during the parse and delivered a later main-queue
@@ -196,11 +195,11 @@ struct TerminalEngineContractTests {
     // MARK: - Parser replies
 
     /// The answer is written inside the parse, so it is queued ahead of the DA1
-    /// reply that follows the probe in the same chunk. Its delivery is pinned as
-    /// it is today: SwiftTerm hops every reply through `TerminalView.onMain`, an
-    /// unconditional `DispatchQueue.main.async`, so nothing has reached `send`
-    /// when `feed` returns, and both replies, probe first, have reached it one
-    /// main-queue turn later.
+    /// reply that follows the probe in the same chunk. Its delivery is pinned
+    /// too: the engine hops every reply to main with an unconditional
+    /// `DispatchQueue.main.async`, so nothing has reached `send` when `feed`
+    /// returns, and both replies, probe first, have reached it one main-queue
+    /// turn later.
     @Test("The OSC 7501 probe is answered inside the parse, ahead of DA1, and reaches send one main-queue turn after feed returns",
           arguments: TerminalEngineFactory.availableKinds)
     func programStatusProbeIsAnsweredInsideTheParseAndDeliveredOneMainTurnLater(kind: TerminalEngineKind) async throws {
@@ -312,9 +311,10 @@ struct TerminalEngineContractTests {
     /// A viewer can be reused: the engine a preamble lands in may hold a
     /// full-screen program that never left, still on the alternate screen with
     /// a coloured attribute open and its modes set. After `prepareForPreamble`,
-    /// the preamble must leave it exactly as it leaves a fresh engine. On
-    /// SwiftTerm `prepareForPreamble` does nothing, and the snapshot writer's
-    /// reset prelude is what makes this hold.
+    /// the preamble must leave it exactly as it leaves a fresh engine.
+    /// `prepareForPreamble` ends any open sequence and resets the terminal,
+    /// both muted, and the handback opens with the snapshot writer's reset
+    /// prelude.
     @Test("prepareForPreamble on a reused engine gives the preamble a fresh screen",
           arguments: TerminalEngineFactory.availableKinds)
     func prepareForPreambleOnAReusedEngineGivesAFreshScreen(kind: TerminalEngineKind) async throws {
@@ -455,9 +455,8 @@ struct TerminalEngineContractTests {
         #expect(muted.recorder.sizeChanges.isEmpty, "a replayed DECCOLM reported a size change")
 
         // Positive control: the same bytes fed live, into a second engine. Not
-        // the first one: SwiftTerm coalesces bells 100 ms apart and counts the
-        // muted BEL, and a settle lasts about that long, so a live BEL there
-        // could be coalesced away and read as a muted one.
+        // the first one: the muted DECCOLM has already moved its grid, so a
+        // live DECCOLM there would leave the grid as it is and report no size.
         feed(bytes, into: live.engine)
         let delivered = await waitUntil(
             "the fixture bytes to ring, copy and resize when fed live",
@@ -478,11 +477,12 @@ struct TerminalEngineContractTests {
         defer { fixture.tearDown() }
 
         fixture.engine.setProgramStatusReporting(enabled: false)
-        // The gate is read where OSC events are delivered, on SwiftTerm's
-        // observer queue, so a report still queued there when the gate turns
-        // on would be delivered late. The OSC 777 behind it is the barrier:
-        // that queue is serial, so once the notification has arrived, the
-        // report ahead of it has been decided with the gate off.
+        // The gate is read where a report is delivered, on main, a main-queue
+        // turn after its parse, so a report still queued there when the gate
+        // turns on would be delivered late. The OSC 777 behind it is the
+        // barrier: the engine queues its callbacks on main in parse order, so
+        // once the notification has arrived, the report ahead of it has been
+        // decided with the gate off.
         feed(Self.report + Self.notify, into: fixture.engine)
         let drained = await waitUntil("the OSC 777 barrier to arrive", observing: fixture.recorder) {
             !fixture.recorder.notifications.isEmpty
