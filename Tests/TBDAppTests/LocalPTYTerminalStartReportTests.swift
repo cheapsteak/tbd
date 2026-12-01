@@ -26,7 +26,9 @@ private final class ExitReports: @unchecked Sendable {
     private var stored: [Int32?] = []
 
     var codes: [Int32?] { lock.withLock { stored } }
-    func record(_ code: Int32?) { lock.withLock { stored.append(code) } }
+    /// Returns how many reports have arrived, this one included.
+    @discardableResult
+    func record(_ code: Int32?) -> Int { lock.withLock { stored.append(code); return stored.count } }
 }
 
 /// Everything one attempt observed, all of it read before that attempt's
@@ -118,8 +120,8 @@ private struct StartWentUnreported: Error, CustomStringConvertible {
 /// resumptions; this one contains no poll, no wait and no suspension point at
 /// all — every statement is synchronous main-isolated work — so the suite-wide
 /// annotation costs exactly the one main acquisition a `MainActor.run` would.
-/// The one exception is the unavailable-engine test, which polls for a report
-/// that arrives on the next main-queue turn, under a bounded budget.
+/// The one exception is the unavailable-engine test, which awaits a report
+/// that arrives on the next main-queue turn, under a time limit.
 @MainActor
 @Suite("Local PTY start report")
 struct LocalPTYTerminalStartReportTests {
@@ -248,19 +250,25 @@ struct LocalPTYTerminalStartReportTests {
     /// `start`. The host still has to say so, or a sign-in sheet or an attach
     /// pane waiting on the exit never moves on. Needs no Metal device, because
     /// the factory's failure is handed in.
-    @Test("an engine that cannot start reports one exit with no status and shows the placard")
+    @Test("an engine that cannot start reports one exit with no status and shows the placard",
+          .timeLimit(.minutes(1)))
     func unavailableEngineReportsAnExit() async throws {
         let reports = ExitReports()
-        let view = LocalPTYTerminalRepresentable.unavailableView(
-            TerminalEngineUnavailable(reason: "metalUnavailable"),
-            onExit: { reports.record($0) })
+        var view: NSView?
+        let first: Int32?? = await withCheckedContinuation { continuation in
+            view = LocalPTYTerminalRepresentable.unavailableView(
+                TerminalEngineUnavailable(reason: "metalUnavailable"),
+                onExit: { code in
+                    if reports.record(code) == 1 { continuation.resume(returning: .some(code)) }
+                })
+        }
+        #expect(first == .some(nil), "the first report was \(String(describing: first))")
+        let host = try #require(view)
 
-        let label = try #require(view as? NSTextField, "the host shows a \(type(of: view))")
+        let label = try #require(host as? NSTextField, "the host shows a \(type(of: host))")
         #expect(label.stringValue.contains("metalUnavailable"), "the placard reads \(label.stringValue)")
 
-        let outcome = await pollUntilTrue(timeout: TestDeadlines.saturatedPass) { !reports.codes.isEmpty }
-        #expect(outcome == .satisfied, "no exit was reported for a host that could not start")
-        // A second turn of the main queue would deliver a duplicate report.
+        // A second report would arrive on a later turn of the main queue.
         await Task.yield()
         #expect(reports.codes == [nil], "reported \(reports.codes)")
     }
