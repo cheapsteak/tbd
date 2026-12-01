@@ -1111,10 +1111,13 @@ public final class Daemon: Sendable {
                     // rather than stopped, so this fallback has a target in
                     // every attached state. No reader means the session is gone
                     // or was never adopted, which is the one case with nothing
-                    // to write to.
+                    // to write to. When the registry remembers the job's exit
+                    // the error says the session ended, not that a descriptor
+                    // is missing: that is the fact, and it names the remedy.
                     guard let reader = await registry.reader(for: terminalID) else {
-                        throw HolderInjectionCourier.Error.noDaemonDescriptor(
-                            terminalID: terminalID)
+                        throw HolderInjectionCourier.missingReaderError(
+                            terminalID: terminalID,
+                            lastKnownStatus: await registry.lastKnownStatus(for: terminalID))
                     }
                     try await reader.write(bytes)
                 })
@@ -1170,21 +1173,9 @@ public final class Daemon: Sendable {
         // tab's Closed Terminals entry carries the screen the person was
         // looking at rather than the one frozen at their attach.
         lifecycle.holderScreenResolver = holderScreenResolver
-        // Dev servers' last output on the holder transport
-        // (docs/specs/2026-10-11-dev-servers-design.md, "Exited servers keep
-        // their last output"): the registry hands an ended session to the
-        // recorder before releasing its reader. Installed before startup
-        // adoption (step 8e) so a server that ended during an outage, whose
-        // status rides the hand-over, is seen too. The recorder ignores every
-        // tab that is not a dev server's.
-        if let holderRegistry {
-            let recorder = DevServerFinalOutputRecorder(db: database, resolver: holderScreenResolver)
-            await holderRegistry.setSessionEndedObserver { terminalID, status, reader in
-                await recorder.sessionEnded(terminalID: terminalID, status: status) {
-                    await reader.closedTerminalCapture()
-                }
-            }
-        }
+        // The registry's session-ended observer is installed at step 8, once
+        // the router's hibernation coordinator exists, and still before
+        // startup adoption (step 8e).
         // Dev servers (docs/specs/2026-10-11-dev-servers-design.md). The
         // lifecycle gets its operations before it is copied into the router
         // below, so archive stops servers through the same collaborators
@@ -1356,6 +1347,52 @@ public final class Daemon: Sendable {
         // the park path reads a holder session's screen through the reader the
         // spawn path registered, so all three must hold ONE registry.
         await rpcRouter.hibernationCoordinator.setHolderRegistry(holderRegistry)
+        // What the daemon does when a holder session's job ends, in the
+        // order it does it. The registry calls this observer after it has
+        // established the exit and before it releases the session's reader —
+        // the last moment the daemon's emulator holds the final screen, which
+        // both steps read.
+        //
+        //   1. Dev servers keep their last output
+        //      (docs/specs/2026-10-11-dev-servers-design.md, "Exited servers
+        //      keep their last output"). The recorder ignores every tab that
+        //      is not a dev server's.
+        //   2. A Claude or Codex row with a session to resume is parked, with
+        //      reason `.exited` and that screen as its snapshot
+        //      (docs/specs/2026-11-30-holder-exit-park-design.md). Without it
+        //      the row stays live-looking, and every send to it fails, until
+        //      a reaper sweep (step 11a-reaper) finds its holder gone too and
+        //      hands it back to reconcile, which parks it with `.recovery`. The
+        //      park clears the pids that sweep works from, so a later sweep
+        //      passes the row by, and both parks are one compare-and-set
+        //      (`parkEndedHolderRow`), so only the first to write parks it.
+        //      The parker skips every other row, and any row a park, wake,
+        //      swap or teardown owns; a row with nothing to resume is left
+        //      for the reaper's hand-back to delete.
+        //
+        // Installed here because the park needs the router's hibernation
+        // coordinator, which exists only now, and before startup adoption
+        // (step 8e), so a session that ended during an outage — its status
+        // riding the hand-over — or one that ends just after the daemon
+        // adopts it is seen too. The registry sits below `Lifecycle` and
+        // cannot name the parker, so it gets this closure.
+        if let holderRegistry {
+            let recorder = DevServerFinalOutputRecorder(db: database, resolver: holderScreenResolver)
+            let parker = HolderExitParker(
+                db: database,
+                hibernation: rpcRouter.hibernationCoordinator,
+                registry: holderRegistry,
+                actuationLog: actuationLog,
+                pendingQuestions: pendingQuestions,
+                subscriptions: subs,
+                now: { Date() })
+            await holderRegistry.setSessionEndedObserver { terminalID, status, reader in
+                await recorder.sessionEnded(terminalID: terminalID, status: status) {
+                    await reader.closedTerminalCapture()
+                }
+                _ = await parker.sessionEnded(terminalID: terminalID)
+            }
+        }
         // Queued prompt, second half: route the parking RPC and the readiness
         // and confirmation hooks to the coordinator, and give it the paste
         // path's send seam.

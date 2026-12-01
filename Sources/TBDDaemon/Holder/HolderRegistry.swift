@@ -755,16 +755,22 @@ actor HolderRegistry {
     /// established and before its reader is released — the last moment the
     /// daemon's emulator holds the session's final screen. Dev servers save
     /// that screen through it (docs/specs/2026-10-11-dev-servers-design.md,
-    /// "Exited servers keep their last output").
+    /// "Exited servers keep their last output"), and an agent row is parked
+    /// with that screen as its snapshot
+    /// (docs/specs/2026-11-30-holder-exit-park-design.md). The daemon
+    /// composes both into this one closure, because the park lives in a layer
+    /// above this one.
     ///
-    /// It observes and nothing more: an observer can delay a reclaim but never
-    /// prevent one. The release that follows skips only when the slot no
-    /// longer holds the observed reader — somebody else already released it,
-    /// or a re-adoption replaced it. An actor re-entrancy note: while it runs,
-    /// a second `reclaimIfSessionEnded` for the same session can pass the same
-    /// guards and call it again; the dev-server recorder's writes are
-    /// idempotent per terminal id, so that costs one redundant save. Nil until
-    /// the daemon wires it, and in every test that does not.
+    /// An observer can delay a reclaim but never prevent one. The release
+    /// that follows skips only when the slot no longer holds the observed
+    /// reader — somebody else already released it, or a re-adoption replaced
+    /// it. An actor re-entrancy note: while it runs, a second
+    /// `reclaimIfSessionEnded` for the same session can pass the same guards
+    /// and call it again. The dev-server recorder's writes are idempotent per
+    /// terminal id, so that costs one redundant save; the park turns a second
+    /// concurrent call away, and a later one finds the row parked, so a
+    /// session is parked, recorded and announced once. Nil until the daemon
+    /// wires it, and in every test that does not.
     private var sessionEndedObserver: (@Sendable (UUID, HolderChildStatus, HolderReader) async -> Void)?
 
     init(

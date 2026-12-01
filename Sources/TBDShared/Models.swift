@@ -650,17 +650,28 @@ public enum HibernateReason: String, Codable, Sendable {
     /// Parked because the worktree's PR merged — system-initiated, so it
     /// auto-wakes on focus like `.auto`.
     case merged
-    /// Claude's own process left — reported by its `SessionEnd` hook, for the
-    /// reasons that mean the process is going away rather than starting a new
-    /// session inside the same process.
+    /// The agent's own process left. Two writers record it, one per transport:
     ///
-    /// Deliberately the SAME state as a deliberate park: process gone, terminal
-    /// alive, session id known. One state means one wake path and one UI; see
+    ///   - **tmux** — `TerminalStore.stampSessionExited`, from Claude's
+    ///     `SessionEnd` hook, for the reasons that mean the process is going
+    ///     away rather than starting a new session inside the same process.
+    ///   - **pty holder** — the holder-exit park (`HolderExitParker`), when the
+    ///     registry sees a Claude or Codex job end while the daemon runs
+    ///     (`docs/specs/2026-11-30-holder-exit-park-design.md`).
+    ///
+    /// Both mean the same thing: the process left, the tab stays, and the
+    /// session id is known. Deliberately the SAME state as a deliberate park:
+    /// process gone, terminal alive, session id known. One state means one
+    /// wake path and one UI; see
     /// `docs/specs/2026-09-05-transcript-composer-design.md`, landing in
     /// PR #821, where "A separate exited state beside hibernation" is a
     /// rejected alternative.
-    /// It behaves like `.auto` for wake-on-focus, which is what the
-    /// lenient decoder above already gives an older app binary reading this value.
+    ///
+    /// A parked `.exited` row wakes only on a gesture — the Wake button,
+    /// `tbd terminal wake`, or a send — never on focus or tab activation:
+    /// TBD cannot tell a deliberate `/exit` from a kill, and a deliberate
+    /// exit must stay exited. An app binary that predates this case decodes
+    /// it as `.auto` through the lenient decoder below, and wakes it on focus.
     case exited
 
     // Custom lenient decoder: the SYNTHESIZED `Decodable` throws
