@@ -97,8 +97,11 @@ the snapshot. It does nothing when any of these is true:
   the job on purpose and owns the row.
 - The row is gone, already parked, or not on the holder transport.
 - The row has no session to resume.
-- The row's `holder_pid` is not the pid of the holder whose reader just ended.
-  A respawn that raced the exit has written a new pid.
+- The row names a `child_pid` that is not the pid of the job whose reader just
+  ended. A respawn that raced the exit has written a new pid. The child pid is
+  the check because the registry always knows it (`HolderAdoptedProcess`),
+  while the kernel may decline to name the holder. A row whose pids were lost
+  names no child, and is parked.
 
 The last three conditions are checked again inside the write as a
 compare-and-set, so the check and the write cannot be split by another writer.
@@ -175,7 +178,7 @@ Daemon:
 - A Codex row with a session ID parks the same way.
 - Each skip condition leaves the row unchanged: a transition in flight, each
   let-go reason, an already parked row, a deleted row, a tmux row, a row with
-  no session, and a `holder_pid` that does not match.
+  no session, and a `child_pid` that does not match.
 - A row whose holder is respawned between the exit and the write is not parked.
 - After the park, a phone `message.send` to the row takes the wake path, not the
   courier.
