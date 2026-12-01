@@ -1,6 +1,5 @@
 import Foundation
 import Testing
-import SwiftTerm
 @testable import TBDApp
 import TestSupport
 
@@ -188,11 +187,11 @@ struct AppearanceSettingsTests {
         let store = ThemeStore()
         let lightUser = TerminalColorScheme(
             id: "light-user", displayName: "Light U",
-            ansi: Array(repeating: SwiftTerm.Color(red: 0, green: 0, blue: 0), count: 16),
-            foreground: SwiftTerm.Color(red: 0, green: 0, blue: 0),
-            background: SwiftTerm.Color(red: 65535, green: 65535, blue: 65535),
-            cursor: SwiftTerm.Color(red: 0, green: 0, blue: 0),
-            selection: SwiftTerm.Color(red: 32000, green: 32000, blue: 32000)
+            ansi: Array(repeating: TerminalRGB(red: 0, green: 0, blue: 0), count: 16),
+            foreground: TerminalRGB(red: 0, green: 0, blue: 0),
+            background: TerminalRGB(red: 65535, green: 65535, blue: 65535),
+            cursor: TerminalRGB(red: 0, green: 0, blue: 0),
+            selection: TerminalRGB(red: 32000, green: 32000, blue: 32000)
         )
         store.injectForTest(userThemes: [lightUser])
 

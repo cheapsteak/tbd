@@ -1,5 +1,4 @@
 import AppKit
-import SwiftTerm
 import SwiftUI
 import TBDShared
 import UniformTypeIdentifiers
@@ -123,12 +122,12 @@ struct TerminalSettingsView: View {
 
             Section("Cursor") {
                 Picker("Style", selection: $appearance.cursorStyle) {
-                    Text("Block").tag(CursorStyle.steadyBlock)
-                    Text("Block (blinking)").tag(CursorStyle.blinkBlock)
-                    Text("Underline").tag(CursorStyle.steadyUnderline)
-                    Text("Underline (blinking)").tag(CursorStyle.blinkUnderline)
-                    Text("Bar").tag(CursorStyle.steadyBar)
-                    Text("Bar (blinking)").tag(CursorStyle.blinkBar)
+                    Text("Block").tag(TerminalCursorStyle.steadyBlock)
+                    Text("Block (blinking)").tag(TerminalCursorStyle.blinkBlock)
+                    Text("Underline").tag(TerminalCursorStyle.steadyUnderline)
+                    Text("Underline (blinking)").tag(TerminalCursorStyle.blinkUnderline)
+                    Text("Bar").tag(TerminalCursorStyle.steadyBar)
+                    Text("Bar (blinking)").tag(TerminalCursorStyle.blinkBar)
                 }
                 .pickerStyle(.menu)
             }

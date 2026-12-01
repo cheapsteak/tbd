@@ -1,5 +1,4 @@
 import AppKit
-import SwiftTerm
 // `GhosttyAppearance.RGB`, extended below, is the core's `GhosttyRGB`.
 import TBDGhosttyCore
 import TBDGhosttyTerminal
@@ -7,7 +6,7 @@ import TBDGhosttyTerminal
 /// The libghostty appearance that matches what `TBDTerminalView` draws from the same settings:
 /// the font, the thin-strokes choice, the scheme's foreground, background, cursor, selection and
 /// sixteen ANSI colours, and the cursor style. Entries 16 to 255 of the palette stay libghostty's
-/// xterm colours, as SwiftTerm keeps its own.
+/// xterm colours.
 ///
 /// `thinStrokes` is the same switch on both engines. SwiftTerm turns CoreGraphics font smoothing
 /// off for it; libghostty, which rasterizes its own glyphs, leaves out the stem darkening that
@@ -33,8 +32,8 @@ extension GhosttyAppearance {
             thinStrokes: settings.thinStrokes)
     }
 
-    /// SwiftTerm's six cursor styles as a shape and whether it blinks.
-    static func cursor(for style: SwiftTerm.CursorStyle) -> (style: CursorStyle, blinks: Bool) {
+    /// The six cursor styles as a shape and whether it blinks.
+    static func cursor(for style: TerminalCursorStyle) -> (style: CursorStyle, blinks: Bool) {
         switch style {
         case .blinkBlock: return (.block, true)
         case .steadyBlock: return (.block, false)
@@ -42,14 +41,13 @@ extension GhosttyAppearance {
         case .steadyUnderline: return (.underline, false)
         case .blinkBar: return (.bar, true)
         case .steadyBar: return (.bar, false)
-        @unknown default: return (.block, true)
         }
     }
 }
 
 extension GhosttyAppearance.RGB {
-    /// A SwiftTerm colour, whose channels run to 65535, as 8-bit sRGB.
-    init(_ color: SwiftTerm.Color) {
+    /// A terminal colour, whose channels run to 65535, as 8-bit sRGB.
+    init(_ color: TerminalRGB) {
         self.init(
             r: UInt8(clamping: Int(color.red) / 257),
             g: UInt8(clamping: Int(color.green) / 257),
