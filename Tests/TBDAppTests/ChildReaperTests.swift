@@ -10,10 +10,10 @@ import TestSupport
 /// It lives in `TBDAppTests` rather than the tier-3 target because
 /// `Tests/TBDDaemonLiveTests` does not link `TBDApp`.
 ///
-/// What these pin: the reaper actually reaps. SwiftTerm's `LocalProcess`
-/// cancels its own exit monitor before the child exits, so `waitpid` never
-/// runs and every torn-down terminal leaves a permanent `<defunct>` child under
-/// TBDApp. `ChildReaper` is the guaranteed `waitpid`; a non-blocking (`WNOHANG`)
+/// What these pin: the reaper actually reaps. `PTYProcess` cancels its own
+/// exit monitor at teardown, before the child exits, so its `waitpid` never
+/// runs and every torn-down terminal would leave a permanent `<defunct>` child
+/// under TBDApp. `ChildReaper` is the guaranteed `waitpid`; a non-blocking (`WNOHANG`)
 /// or event-source implementation fails `reapsAChildThatIsStillRunning` below.
 ///
 /// HOW THESE TESTS WAIT. The background-reap tests await an **event**, not a
@@ -147,7 +147,7 @@ struct ChildReaperTests {
     /// **Both ends are close-on-exec from the moment they exist**, which is
     /// load-bearing rather than tidy. A pipe is inheritable by default, this
     /// target's sibling suites spawn children that close nothing
-    /// (`posix_spawn` with no attributes, SwiftTerm's `forkpty`), and a child
+    /// (`posix_spawn` with no attributes, `PTYProcess`'s `forkpty`), and a child
     /// that inherited a copy of the write end would hold the pipe open after
     /// this test closed its own — so the `read` would never see EOF, the child
     /// would never exit, and the reap would never finish. The residual is the
@@ -292,12 +292,12 @@ struct ChildReaperTests {
 
     // MARK: - The teardown decision
 
-    @Test("reaps when SwiftTerm's monitor has not claimed the child")
+    @Test("reaps when PTYProcess's monitor has not claimed the child")
     func shouldReapUnobservedChild() {
         #expect(ChildReaper.shouldReap(pid: 4242, alreadyObserved: false))
     }
 
-    @Test("skips when SwiftTerm's monitor already reaped the child")
+    @Test("skips when PTYProcess's monitor already reaped the child")
     func shouldNotReapObservedChild() {
         // The monitor's own `waitpid` already ran, so the pid is free and may
         // have been recycled — waiting on it could steal another child's status.
@@ -308,7 +308,7 @@ struct ChildReaperTests {
     func shouldNotReapNonPositivePids() {
         // waitpid(0, …) waits on the whole process group and waitpid(-1, …) on
         // any child — either would park on, and reap, unrelated processes. A
-        // coordinator whose LocalProcess never started lands here with 0.
+        // coordinator whose PTYProcess never started lands here with 0.
         for observed in [false, true] {
             #expect(!ChildReaper.shouldReap(pid: 0, alreadyObserved: observed))
             #expect(!ChildReaper.shouldReap(pid: -1, alreadyObserved: observed))

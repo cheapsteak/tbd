@@ -14,7 +14,7 @@ import TBDKernel
 /// process-wide disposition.** Asserting `signal(SIGPIPE, ...)` would mean
 /// mutating it, which is process-wide state shared with every suite running
 /// concurrently in this same test process — and it is the wrong fix anyway
-/// (`SocketSIGPIPE` explains why: SwiftTerm's `forkpty` children inherit
+/// (`SocketSIGPIPE` explains why: `PTYProcess`'s `forkpty` children inherit
 /// `SIG_IGN` across exec).
 @Suite("SocketSIGPIPE")
 struct SocketSIGPIPETests {

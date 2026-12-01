@@ -1751,7 +1751,7 @@ final class AppState {
 
     /// Records that the attach child for `selection` mounted under
     /// `generation` was spawned at `date` — reported by the pager's terminal
-    /// the moment `LocalProcess.startProcess` returns.
+    /// the moment `PTYProcess.startProcess` returns.
     ///
     /// A report for a generation that is no longer current is dropped, for
     /// the same reason a superseded exit is in `markRemoteSessionDetached`:

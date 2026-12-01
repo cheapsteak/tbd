@@ -1,34 +1,30 @@
 import Darwin
 import Foundation
-import SwiftTerm
 import Testing
 @testable import TBDApp
 import TestSupport
 
 /// Tier 2: drives `LocalPTYTerminalRepresentable.Coordinator`'s real
-/// `cleanup()` against a real SwiftTerm `LocalProcess` and a real forked
-/// child. No daemon, no `~/tbd` — a bare `Coordinator()` with only
-/// `localProcess` set takes every other branch of `cleanup()` as a nil no-op.
+/// `cleanup()` against a real `PTYProcess` and a real forked child. No daemon,
+/// no `~/tbd` — a bare `Coordinator()` with only `ptyProcess` set takes every
+/// other branch of `cleanup()` as a nil no-op.
 ///
 /// **This is the suite that pins the bug.** `ChildReaperTests` proves the
 /// helper reaps, but it would stay green if someone deleted the
 /// `ChildReaper.reap` call from `cleanup()`. These tests reproduce the
 /// production sequence end to end — spawn a child that will not exit on its
 /// own, tear the coordinator down, and require the child to be gone — so they
-/// go red if either half of the fix is removed: the reap call itself, or the
-/// `localProcess = nil` that makes `LocalProcess.deinit` (and thus the
-/// monitor cancellation and fd close) happen at a known moment.
+/// go red if the reap call is removed: `terminate()` has cancelled the exit
+/// monitor by then, and nothing else waits on the child.
 ///
 /// **Why `dispatchQueue: .main` and not an injected background queue.**
-/// Production passes `dispatchQueue: .main, directDelivery: true` explicitly
-/// (since the SwiftTerm 2.0 pin, whose default queue is a private background
-/// serial queue, not main), putting `childMonitor` and the `DispatchIO`
-/// cleanup handler on main; `startChild` passes the same, because any other
-/// queue would test a configuration TBD never uses. That is only sound
-/// because this process genuinely drains the main queue (`Tests/CLAUDE.md`),
-/// so the monitor is live rather than merely idle — the child outlives the
-/// coordinator precisely because `cleanup()` cancels that live monitor,
-/// which is the behavior under test.
+/// Production leaves `PTYProcess`'s `dispatchQueue` at its default, `.main`,
+/// putting the exit monitor on main; `startChild` passes the same, because
+/// any other queue would test a configuration TBD never uses. That is only
+/// sound because this process genuinely drains the main queue
+/// (`Tests/CLAUDE.md`), so the monitor is live rather than merely idle — the
+/// child outlives the coordinator precisely because `cleanup()` cancels that
+/// live monitor, which is the behavior under test.
 ///
 /// **These tests are deliberately NOT `@MainActor`, and each takes exactly one
 /// main-actor hop.** They need main only for the steps that are main-isolated
@@ -132,8 +128,8 @@ struct TerminalTeardownReapTests {
     /// sized against the suite limit and re-derived when the test population
     /// moves. This bound brackets one synchronous call inside the main hop, so
     /// it excludes the wait for main that dominates this suite's durations;
-    /// the IO threads that call joins still need CPU, which three orders of
-    /// magnitude of margin absorb. What it has to stay is well under the
+    /// the reader thread that call joins still needs CPU, which three orders
+    /// of magnitude of margin absorb. What it has to stay is well under the
     /// lifetime: tied to the drain guard, a raise of that guard past 120 s
     /// would leave this check unable to fail.
     private static let cleanupHangGuard: Duration = .seconds(killedChildLifetimeSeconds / 4)
@@ -149,15 +145,14 @@ struct TerminalTeardownReapTests {
         var description: String {
             "LocalPTYTerminalRepresentable cleanup() took \(cleanupTook) to return for PTY "
                 + "child \(pid) (bound \(bound); a healthy one takes milliseconds). cleanup() "
-                + "SIGTERMs the child before LocalProcess.terminate() joins SwiftTerm's IO "
-                + "threads, and in the serial run this test's doc comment cites, that join "
-                + "waiting for the child to exit is the likeliest thing that held the test for "
-                + "the child's whole lifetime. A figure near the child's "
+                + "SIGTERMs the child, then PTYProcess.terminate() wakes and joins its reader "
+                + "before it signals again. A figure near the child's "
                 + "\(TerminalTeardownReapTests.killedChildLifetimeSeconds) s lifetime means "
-                + "the child exited on its own and teardown killed nothing — check that "
-                + "the early SIGTERM is still sent. A figure well short of it points to a stall "
-                + "the signal did not end. Either way the drain and reap assertions passed only "
-                + "because the child is gone."
+                + "teardown killed nothing and the join waited for the child to exit on its "
+                + "own — check that the early SIGTERM is still sent and that the reader's wake "
+                + "pipe still ends its poll (PTYProcessTests pins the second directly). A figure "
+                + "well short of it points to a reader stuck in a dataReceived call. Either way "
+                + "the drain and reap assertions passed only because the child is gone."
         }
     }
 
@@ -171,17 +166,14 @@ struct TerminalTeardownReapTests {
         }
     }
 
-    /// A child SwiftTerm was asked to start, plus the `errno` that was current
-    /// the instant `startProcess` returned.
-    ///
-    /// `LocalProcess.startProcess` swallows a failed `PseudoTerminalHelpers.fork`
-    /// — it leaves `shellPid` at 0 and surfaces neither an error nor an errno —
-    /// so the only place the cause is still readable is the statement right
-    /// after the call. `failureErrno` is meaningful only when `pid <= 0`; it is
-    /// 0 otherwise, because a successful start says nothing about errno.
+    /// A child `PTYProcess` was asked to start, plus the error of a start that
+    /// threw. `failure` is nil exactly when `pid > 0`.
     private struct StartedChild {
         let pid: pid_t
-        let failureErrno: Int32
+        let failure: (any Error)?
+
+        /// The failed call's `errno`, or 0 for a start that did not throw.
+        var failureErrno: Int32 { (failure as? PTYProcess.SpawnError)?.errnoValue ?? 0 }
     }
 
     /// Named diagnostic for "forkpty produced no pid", carrying the machine
@@ -197,6 +189,7 @@ struct TerminalTeardownReapTests {
     private struct ForkptyProducedNoPid: Error, CustomStringConvertible {
         let what: String
         let observedPIDs: [String]
+        let failure: String
         let errnoValue: Int32
         let ttyDeviceCount: Int
         let openFileDescriptors: Int?
@@ -205,10 +198,9 @@ struct TerminalTeardownReapTests {
         var description: String {
             let fds = openFileDescriptors.map(String.init) ?? "unavailable"
             let ptmx = ptmxMax.map(String.init) ?? "unavailable"
-            return "SwiftTerm's LocalProcess.startProcess produced no pid for \(what) — "
-                + "PseudoTerminalHelpers.fork returned nil and reports no error of its own. "
+            return "PTYProcess.startProcess produced no pid for \(what): \(failure). "
                 + "Observed pids: \(observedPIDs.joined(separator: ", ")). "
-                + "errno at the instant startProcess returned: "
+                + "errno of the failed call: "
                 + "\(Self.errnoName(errnoValue)) (\(errnoValue), "
                 + "\(String(cString: strerror(errnoValue)))). "
                 + "/dev/ttys* entries: \(ttyDeviceCount); kern.tty.ptmx_max: \(ptmx); "
@@ -283,15 +275,15 @@ struct TerminalTeardownReapTests {
         ChildReaper.reapBlocking(pid: pid)
     }
 
-    /// Starts a child on a real `LocalProcess` owned solely by `assign`, and
+    /// Starts a child on a real `PTYProcess` owned solely by `assign`, and
     /// returns its pid.
     ///
-    /// The `LocalProcess` reference lives and dies inside this call: after it
+    /// The `PTYProcess` reference lives and dies inside this call: after it
     /// returns, the coordinator's own property is the only strong reference, so
     /// `deinit` fires exactly when `cleanup()` releases it — as in production,
     /// where the coordinator is likewise the only owner.
     /// `@MainActor` because `startProcess` asks the delegate for the window
-    /// size, and both coordinators answer inside `MainActor.assumeIsolated` —
+    /// size, and the coordinator answers inside `MainActor.assumeIsolated` —
     /// which traps off main. Production starts every PTY from a main-isolated
     /// context, so this matches it; only the waiting below happens off main.
     ///
@@ -316,39 +308,34 @@ struct TerminalTeardownReapTests {
     /// on the failure path only, so a healthy run never reaches it.
     @MainActor
     private func startChild(
-        delegate: LocalProcessDelegate, lifetime: String, assign: @MainActor (LocalProcess) -> Void
+        delegate: any PTYProcessDelegate, lifetime: String, assign: @MainActor (PTYProcess) -> Void
     ) -> StartedChild {
-        var pid: pid_t = 0
-        var failureErrno: Int32 = 0
+        var started = StartedChild(pid: 0, failure: nil)
         for attempt in 1...Self.forkptyAttempts {
-            // A fresh `LocalProcess` per attempt: the one that failed has a
-            // half-built pty of its own, and reusing it would ask a second
-            // `startProcess` to fix up state the first left behind.
+            // A fresh `PTYProcess` per attempt: each instance starts once.
             //
             // Production configuration (see the suite comment): exit monitor on
-            // main, data delivered inline on the IO thread.
-            let process = LocalProcess(delegate: delegate, dispatchQueue: .main, directDelivery: true)
-            process.startProcess(
-                executable: "/bin/sleep", args: [lifetime], environment: nil, execName: nil)
-            // Read `shellPid` and `errno` before anything else can clobber the
-            // thread's errno: a nil `PseudoTerminalHelpers.fork` is the only way
-            // `shellPid` stays 0 here, and this is the last statement at which its
-            // cause is still legible. See `StartedChild`.
-            pid = process.shellPid
-            failureErrno = pid <= 0 ? errno : 0
-            guard pid <= 0, failureErrno == ENXIO, attempt < Self.forkptyAttempts else {
+            // main.
+            let process = PTYProcess(delegate: delegate, dispatchQueue: .main)
+            do {
+                try process.startProcess(executable: "/bin/sleep", args: [lifetime], environment: [])
+                started = StartedChild(pid: process.shellPid, failure: nil)
+            } catch {
+                started = StartedChild(pid: 0, failure: error)
+            }
+            guard started.pid <= 0, started.failureErrno == ENXIO, attempt < Self.forkptyAttempts else {
                 // Assigned only for the attempt whose result is returned, so
-                // the coordinator never ends up owning a `LocalProcess` this
+                // the coordinator never ends up owning a `PTYProcess` this
                 // helper has already given up on.
                 assign(process)
-                return StartedChild(pid: pid, failureErrno: failureErrno)
+                return started
             }
             usleep(10_000)
         }
         // Unreachable: the last attempt always leaves through the `guard` above,
         // whatever it produced. Present because the loop's bound is a constant
         // the compiler will not reason about.
-        return StartedChild(pid: pid, failureErrno: failureErrno)
+        return started
     }
 
     /// How many times a `forkpty` that answered `ENXIO` is asked again. Three,
@@ -371,6 +358,7 @@ struct TerminalTeardownReapTests {
         throw ForkptyProducedNoPid(
             what: missing.map(\.0).joined(separator: " and "),
             observedPIDs: named.map { "\($0.0)=\($0.1.pid)" },
+            failure: first.1.failure.map(String.init(describing:)) ?? "no error",
             errnoValue: first.1.failureErrno,
             ttyDeviceCount: Self.ttyDeviceCount(),
             openFileDescriptors: Self.openFileDescriptorCount(),
@@ -432,13 +420,13 @@ struct TerminalTeardownReapTests {
         throw ChildSurvivedTeardown(pid: pid, state: state)
     }
 
-    /// Kills and reaps a probe child whose `LocalProcess` the test already
+    /// Kills and reaps a probe child whose `PTYProcess` the test already
     /// released inside its main hop (that deinit cancels the exit monitor,
-    /// making us the sole waiter — `localProcess` is MainActor state since
-    /// the SwiftTerm 2.0 migration, so the release cannot happen here off
-    /// main). Probe children are `sleep 120` and nothing in the production
-    /// path under test ends them, so every test that starts one must call
-    /// this — before any assertion that could throw first.
+    /// making us the sole waiter — `ptyProcess` is main-actor state, so the
+    /// release cannot happen here off main). Probe children are `sleep 120`
+    /// and nothing in the production path under test ends them, so every test
+    /// that starts one must call this — before any assertion that could throw
+    /// first.
     ///
     /// The `pid > 0` guard is load-bearing, not defensive: `kill(0, SIGKILL)`
     /// signals the caller's entire process group, i.e. the whole test process.
@@ -449,48 +437,43 @@ struct TerminalTeardownReapTests {
     }
 
     /// The remote path *does* end its child: `cleanup()` sends SIGTERM itself,
-    /// then calls `LocalProcess.terminate()`, which sends another. So a
+    /// then calls `PTYProcess.terminate()`, which sends another. So a
     /// long-lived child is production-faithful here. `terminate()` cancels the
-    /// exit monitor directly (`takeResourcesForShutdown()` → `cancelMonitor()`)
-    /// and zeroes the pid it would wait on, so the reap is the only thing
-    /// standing between this teardown and a permanent zombie.
+    /// exit monitor and zeroes the pid it would wait on, so the reap is the
+    /// only thing standing between this teardown and a permanent zombie.
     ///
     /// **"Gone" does not prove "killed", so `cleanup()` is also timed.** A
     /// `sleep 120` that is gone is also what a teardown that never ended it
     /// leaves after two minutes, and the drain's 30 s guard covers only the
-    /// time *after* `cleanup()` returns. `terminate()` signals last, after an
-    /// unbounded join of SwiftTerm's IO threads (`stopPipeline` →
-    /// `TerminalIOPipeline.shutdown()`). With only that signal, a join that
-    /// stalls holds the main thread inside `cleanup()` until the child exits
-    /// on its own. Measured: in a serial CI pass (`swift test --no-parallel`,
-    /// run 40151483724) this test passed after 120.022 s, the child's entire
-    /// lifetime, while the suite's other reap tests took 0.009–0.032 s. That is why
-    /// `cleanup()` signals before calling `terminate()`, and why this bound
-    /// exists: the drain and reap assertions cannot tell a natural exit from a
-    /// kill. The measurement brackets the synchronous call alone, inside the
-    /// single main hop, so it excludes the wait for main that dominates this
-    /// test's duration in the parallel pass.
+    /// time *after* `cleanup()` returns. `terminate()` joins its reader before
+    /// it signals, and a join that waited for the child to exit would hold the
+    /// main thread inside `cleanup()` for the child's whole lifetime. The
+    /// hazard is measured: with a pty spawner whose join had no bound, this
+    /// test passed after 120.022 s, the child's entire lifetime, in a serial CI
+    /// pass (`swift test --no-parallel`, run 40151483724), while the suite's
+    /// other reap tests took 0.009–0.032 s. `PTYProcess`'s wake pipe bounds
+    /// the join, and `PTYProcessTests` pins that directly; this bound catches
+    /// the same failure at the coordinator, where the drain and reap
+    /// assertions cannot tell a natural exit from a kill. The measurement
+    /// brackets the synchronous call alone, inside the single main hop, so it
+    /// excludes the wait for main that dominates this test's duration in the
+    /// parallel pass.
     ///
     /// **What this does not pin: which route ends the child.** Closing the
-    /// master fd, which SwiftTerm's IO threads do as they exit once
-    /// `terminate()` or `deinit` stops them, hangs up the child's controlling
-    /// terminal, and `sleep` dies of that SIGHUP as promptly as of SIGTERM.
-    /// Tests that sent no signal at all reaped their 0.4 s children within
-    /// 0.009–0.032 s in that same pass by exactly that route. Removing either
-    /// SIGTERM leaves this test green while the other routes still fire. Removing the early one reddens it only on a run
-    /// where the join stalls — once in the serial pass, and in none of the
-    /// parallel-pass timings examined.
+    /// master, which `PTYProcess`'s reader does as it exits once `terminate()`
+    /// or `deinit` stops it, hangs up the child's controlling terminal, and
+    /// `sleep` dies of that SIGHUP as promptly as of SIGTERM. Removing either
+    /// SIGTERM leaves this test green while the other routes still fire.
     @Test("LocalPTYTerminalRepresentable teardown kills AND reaps its child")
     func localPTYCleanupReapsChild() async throws {
-        // Coordinator constructed inside the single main hop — MainActor
-        // isolation inherited from `TerminalViewDelegate` since the SwiftTerm
-        // 2.0 migration.
+        // Coordinator constructed inside the single main hop — its
+        // `TerminalEngineDelegate` conformance makes it main-actor isolated.
         let run = await MainActor.run { () -> TimedTeardown in
             let coordinator = LocalPTYTerminalRepresentable.Coordinator()
             let child = startChild(
                 delegate: coordinator, lifetime: String(Self.killedChildLifetimeSeconds)
             ) {
-                coordinator.localProcess = $0
+                coordinator.ptyProcess = $0
             }
             let cleanupStarted = ContinuousClock.now
             coordinator.cleanup()
@@ -509,7 +492,7 @@ struct TerminalTeardownReapTests {
     // The `guard !tornDown` guard makes `cleanup()` idempotent. **What this
     // test can and cannot pin, stated plainly:** with the current code a second
     // call is *already* harmless without the guard — the first call nils
-    // `localProcess`, so the pid capture yields 0 and `shouldReap` rejects it,
+    // `ptyProcess`, so the pid capture yields 0 and `shouldReap` rejects it,
     // and every other branch of `cleanup()` is a nil no-op. A test that merely
     // called `cleanup()` twice would therefore stay green with the guard
     // deleted, i.e. pin nothing at all.
@@ -518,7 +501,7 @@ struct TerminalTeardownReapTests {
     // coordinator does no further teardown work" — by handing it fresh state
     // and requiring the second call to leave that state completely alone.
     // Production never re-assigns a coordinator after dismantle; the fresh
-    // `LocalProcess` is a probe for the guard, not an endorsement of reuse.
+    // `PTYProcess` is a probe for the guard, not an endorsement of reuse.
     // Deleting the guard reds it: the second `cleanup()` releases the probe and
     // SIGTERMs its child as well.
 
@@ -532,7 +515,7 @@ struct TerminalTeardownReapTests {
             let first = startChild(
                 delegate: coordinator, lifetime: String(Self.killedChildLifetimeSeconds)
             ) {
-                coordinator.localProcess = $0
+                coordinator.ptyProcess = $0
             }
             // Timed for the reason `localPTYCleanupReapsChild` gives: a child
             // that is gone does not prove teardown killed it.
@@ -540,11 +523,11 @@ struct TerminalTeardownReapTests {
             coordinator.cleanup()
             let firstCleanupTook = ContinuousClock.now - firstCleanupStarted
             let probe = startChild(delegate: coordinator, lifetime: "120") {
-                coordinator.localProcess = $0
+                coordinator.ptyProcess = $0
             }
             coordinator.cleanup()
-            let stillHeld = coordinator.localProcess != nil
-            coordinator.localProcess = nil
+            let stillHeld = coordinator.ptyProcess != nil
+            coordinator.ptyProcess = nil
             return TimedOneShotRun(
                 run: OneShotRun(first: first, probe: probe, stillHeld: stillHeld),
                 firstCleanupTook: firstCleanupTook)
@@ -560,7 +543,7 @@ struct TerminalTeardownReapTests {
 
         try requirePIDs([("teardown child", run.first), ("probe child", run.probe)])
         // Without the guard this second call reaches
-        // `localProcess?.terminate()`, so the probe would be SIGTERMed as well
+        // `ptyProcess?.terminate()`, so the probe would be SIGTERMed as well
         // as released.
         #expect(run.stillHeld,
                 "a second cleanup() must not release state it never set up")
