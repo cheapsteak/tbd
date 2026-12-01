@@ -71,6 +71,14 @@ protocol PTYProcessDelegate: AnyObject {
 /// the source and reports the raw status. That handler is the only `waitpid`
 /// here.
 ///
+/// By the time the handler reaps the child, the master has none of the
+/// child's output left to read. The child leads its session, so its exit
+/// waits for the master to read what it wrote, then discards the rest. Probed
+/// on macOS 27, a child whose 10 or 500 bytes nobody read became reapable
+/// after about 600 ms, and a read after that found end of file. The reader
+/// hands on everything it reads, stop or not, so the `terminate()` that an
+/// exit report prompts loses no output.
+///
 /// **Read and write.** One thread does all of the master's I/O. It polls the
 /// master and a wake pipe, hands output to `dataReceived` on that thread, and
 /// writes the input `send` queued whenever the master can take more, through
@@ -510,7 +518,8 @@ private final class PTYReader: @unchecked Sendable {
             }
             if descriptors[1].revents != 0 { drainWake() }
             // Checked on every pass, before any read, so a child that never
-            // stops writing cannot hold the reader past a stop.
+            // stops writing cannot hold the reader past a stop. A stop after
+            // an exit report needs no last read (see **Exit** above).
             if stopRequested.withLock({ $0 }) { return }
             let events = descriptors[0].revents
             if (events & Int16(POLLOUT)) != 0 {
