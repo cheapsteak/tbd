@@ -79,12 +79,16 @@ jobs:
       # RESTORE-ONLY, deliberately. A nightly that also SAVES would churn the
       # cache every night and could evict the entry PR builds depend on. This job
       # is allowed to benefit from the cache; it is not allowed to reshape it.
+      #
+      # The `path:` list is test.yml's, spelled the same: `actions/cache` hashes
+      # it into each entry's version, so a step with any other list restores
+      # nothing. `scripts/cache-save-policy.test.sh` fails when they differ, and
+      # test.yml's restore step says why the entry holds `.build` alone.
       - name: Restore SwiftPM build cache (read-only)
         uses: actions/cache/restore@v4
         with:
           path: |
             .build
-            ~/Library/Caches/org.swift.swiftpm
           key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-

@@ -20,11 +20,14 @@
 # Compiled artifacts under `.build/*/debug/` are untouched, so the cache stays
 # warm for everything except the dependencies themselves. (Re-cloned checkouts
 # get fresh mtimes, so the repair path does pay a dependency rebuild. That only
-# happens on a run that was otherwise going to fail outright.)
+# happens on a run that was otherwise going to fail outright.) The cache entry
+# stores `.build` alone, without SwiftPM's shared cache (test.yml's restore step
+# says why), so the second resolve fetches every dependency from GitHub, about
+# 600 MB: the repair needs network access.
 #
-# Wired into .github/workflows/{test,nightly}.yml immediately after the cache
-# restore. Safe to run anywhere: on a cold workspace with no `.build/` it is a
-# no-op, and on a healthy one it is a single resolve.
+# Wired into .github/workflows/{test,nightly,flake-fixer}.yml immediately after
+# the cache restore. Safe to run anywhere: on a cold workspace with no `.build/`
+# it is a no-op, and on a healthy one it is a single resolve.
 
 # Seam so the tests can drive both branches without a network or a toolchain.
 : "${SPM_RESOLVE_CMD:=swift package resolve}"
