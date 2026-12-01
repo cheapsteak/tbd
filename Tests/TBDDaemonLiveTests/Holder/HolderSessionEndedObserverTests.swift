@@ -57,4 +57,86 @@ struct HolderSessionEndedObserverTests {
         #expect(call.screen.contains("BOOM"), "the observer ran after the screen was lost: \(call.screen.debugDescription)")
         #expect(call.readerStillPublished, "the observer ran after the release")
     }
+
+    /// Two reclaims of one ended session — each drain loop announces its own
+    /// end, so a viewer's attach and detach around the exit start two — act
+    /// once. The first tells the observer and releases the reader; the
+    /// second, arriving while the first's observer is still running, does
+    /// neither. Were it to release, the observer would lose the reader and
+    /// the job's pids mid-run: the holder-exit park would find no job to park
+    /// and no screen to keep.
+    ///
+    /// Only the first observer call is held, so a second one, if the registry
+    /// made it, would return at once and let its reclaim go on to the release.
+    @Test func aSecondReclaimLeavesTheObserverAndTheReleaseToTheFirst() async throws {
+        let fixture = try await HolderProcessFixture.start(command: "printf 'BOOM\\n'; exit 3")
+        defer { fixture.tearDown() }
+        await fixture.client.close()
+        let sessionID = fixture.sessionID
+
+        let registry = HolderRegistry(
+            owner: fixture.owner,
+            environment: HolderProcessFixture.environment(home: fixture.home),
+            listTerminals: { [] })
+        defer { Task.detached { await registry.releaseAll() } }
+        let hold = FirstObserverHold()
+        // Opened on every exit, so a failure below cannot leave the first
+        // reclaim suspended for the rest of the run.
+        defer { Task.detached { await hold.open() } }
+        await registry.setSessionEndedObserver { _, _, _ in
+            await hold.observe()
+        }
+
+        // The drain's own end starts the first reclaim, and its observer call
+        // parks on the hold.
+        _ = try await registry.adopt(terminal: Terminal(
+            id: sessionID, worktreeID: UUID(), tmuxWindowID: "", tmuxPaneID: "", transport: .holder))
+        let firstHeld = await pollUntil("the first reclaim's observer call to be held") {
+            await hold.isHolding
+        }
+        try #require(firstHeld)
+        let reader = try #require(
+            await registry.reader(for: sessionID),
+            "the first reclaim released the reader before its observer returned")
+
+        // A second reclaim of the same ended session, as a second drain loop's
+        // end would start. Its output is drained and its job's exit recorded,
+        // so it gets as far as the first did.
+        await registry.reclaimIfSessionEnded(sessionID)
+
+        #expect(await hold.calls == 1, "the second reclaim called the observer again")
+        #expect(await registry.reader(for: sessionID) === reader,
+                "the second reclaim released the reader while the first's observer was running")
+
+        await hold.open()
+        let released = await pollUntil("the first reclaim to release the reader once its observer returned") {
+            await registry.reader(for: sessionID) == nil
+        }
+        #expect(released, "the first reclaim did not release the reader after its observer returned")
+        #expect(await hold.calls == 1)
+    }
+}
+
+/// Holds the first session-ended observer call until the test opens the hold,
+/// and counts every call; later calls pass straight through. Suspends rather
+/// than blocking a thread.
+private actor FirstObserverHold {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var calls = 0
+    private(set) var isHolding = false
+
+    func observe() async {
+        calls += 1
+        guard calls == 1, !opened else { return }
+        isHolding = true
+        await withCheckedContinuation { waiters.append($0) }
+        isHolding = false
+    }
+
+    func open() {
+        opened = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
+    }
 }

@@ -654,8 +654,10 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         var viewHolderForTesting: TerminalViewHolder { viewHolder }
         /// Drains the vended pty for a holder-backed panel. Held by the panel
         /// because the reader has nothing to outlive the view for: it feeds
-        /// THIS view, and there is no EOF to end it, so `cleanup()` stopping it
-        /// is the only thing that ever releases the descriptor.
+        /// THIS view, and while the session lives there is no EOF to end it, so
+        /// a stop is what releases the descriptor. A session whose job ends
+        /// ends the reader itself, and the panel then hands back a session the
+        /// daemon will park (`holderOutputEnded`).
         private var holderReader: HolderStreamReader?
         /// A write-only `dup` of this holder session's pty master, and the
         /// app's write destination for it (`performOutgoingWrite`). Without it
@@ -775,6 +777,24 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// therefore always means no handback is coming, which is how the
         /// reader's wait for an open sequence reads it.
         private var holderAckInFlight = false
+        /// Whether the session's output ended while `attach.ready` was in
+        /// flight, so the handback it calls for waits for the ack's answer.
+        ///
+        /// Before the ack there is no attach to hand back (`holderAttach` is
+        /// nil), so `holderOutputEnded` cannot send one; it raises this
+        /// instead, and only for a tab it would hand back. A confirmed ack
+        /// then hands the session back at once, rather than going live on a
+        /// pty whose output has already ended; a refused one, or a teardown,
+        /// releases the attach by its own path. Read and lowered as the ack's
+        /// answer lands, on every branch.
+        private var holderOutputEndedDuringAck = false
+        /// Test seam: whether an end of output is waiting on the ack's answer.
+        var holderOutputEndedDuringAckForTesting: Bool { holderOutputEndedDuringAck }
+        /// Test seam: how many ends of output, from the reader this panel
+        /// holds, `holderOutputEnded` has decided on, whether it handed the
+        /// session back or kept the screen. It tells "kept the screen" from
+        /// "has not heard of the end yet", which a count of detaches cannot.
+        private(set) var holderOutputEndsHeardForTesting = 0
         /// Seam for the holder attach RPCs. Nil means "build the real client
         /// from the daemon client", which is what production always does; a
         /// test injects a stub so the panel path can be driven without a
@@ -1239,8 +1259,9 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         ///   repaint landing in a pty buffer.
         ///
         /// - Returns: nil when there is nothing left to try — the attach went
-        ///   live, or the panel was torn down and whatever the attempt held has
-        ///   been handed back. Otherwise why it failed, with everything it took
+        ///   live, or the panel was torn down or the session's output ended
+        ///   during the ack, and whatever the attempt held has been handed
+        ///   back. Otherwise why it failed, with everything it took
         ///   already released; the caller decides between a retry and the
         ///   placard.
         @MainActor
@@ -1424,6 +1445,17 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             let reader = HolderStreamReader(
                 label: panelID.uuidString, fd: attachment.ptyFD,
                 beforeClose: holderReaderBeforeClose,
+                // The session's job ended while this panel was its reader: hand
+                // it back, when the daemon will park it, so the daemon's reader
+                // sees the end (`holderOutputEnded`). Hopped to main,
+                // where the attach state lives; the reader is passed along so
+                // a report from a reader this panel has already let go of is
+                // told apart from one about the reader it holds.
+                onEndedByItself: { [weak self] endedReader in
+                    Task { @MainActor [weak self] in
+                        self?.holderOutputEnded(reader: endedReader)
+                    }
+                },
                 // The holder is cleared only once no handback will follow
                 // (`holderAckInFlight`), and then no snapshot probe can cut a
                 // sequence short, so there is nothing to wait for.
@@ -1444,6 +1476,9 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                 holderAckInFlight = false
             } catch {
                 holderAckInFlight = false
+                // An end of output during the ack is covered by the release
+                // below, which hands the session back as well.
+                holderOutputEndedDuringAck = false
                 // A failed ack ends this panel's hold on the descriptor — stop
                 // reading it and report the failure. The release still goes
                 // with it, because a failure proves nothing about the daemon's
@@ -1476,6 +1511,10 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                     generation: attachment.generation, hold: hold, reader: reader)
                 return HolderAttachAttemptFailure(error: error, step: "attach.ready refused")
             }
+            // Taken as the ack's answer lands and lowered at once, so no
+            // branch below can leave it raised for a later attach.
+            let outputEndedDuringAck = holderOutputEndedDuringAck
+            holderOutputEndedDuringAck = false
             // Torn down while the ack was in flight: the daemon has confirmed
             // this attach and recorded the viewer claim, but `holderAttach` was
             // never set, so `cleanup()`'s detach found nothing to hand back.
@@ -1500,6 +1539,27 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             // drain beside it, two readers on one pty.
             guard !isTornDown else {
                 removeLatencyTap()
+                holderAttach = (
+                    worktreeID: worktreeID, generation: attachment.generation, hold: hold)
+                detachHolderSession(stoppedReader: reader)
+                return nil
+            }
+            // The session's output ended while the ack was in flight: its job
+            // has exited, and `holderOutputEnded` could not hand back an
+            // attach that was not yet confirmed. It is confirmed now, so it is
+            // handed back here, the way any live attach is and with the screen
+            // the reader fed before the end. Going live instead would leave the
+            // daemon's reader suspended on a session whose end it can never
+            // see, and the tab frozen. A teardown took the branch above, so
+            // this is the only detach. It goes out before the probe,
+            // injection and screen claims below are made, since the detach
+            // would only withdraw them again. The reader is passed in, as
+            // above, in case a stop has already taken it from the coordinator.
+            if outputEndedDuringAck {
+                logger.info("""
+                    holder output ended for terminal \(self.panelID, privacy: .public) while \
+                    attach.ready was in flight; handing the session back now that it is answered
+                    """)
                 holderAttach = (
                     worktreeID: worktreeID, generation: attachment.generation, hold: hold)
                 detachHolderSession(stoppedReader: reader)
@@ -1781,6 +1841,71 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             }
         }
 
+        /// The holder reader's output ended by itself — the session's job has
+        /// exited — so this panel hands the session back, when the daemon will
+        /// park it.
+        ///
+        /// **Why it must, and cannot wait for the tab to close.** While this
+        /// panel reads the pty, the daemon's own reader for the session is
+        /// suspended, and a suspended reader never reaches the end of the
+        /// output. The end edge, where the daemon confirms the exit and parks
+        /// the row, therefore never fires on its side: the row stays live, the
+        /// tab freezes on its last screen, and every send to the session fails
+        /// for want of a reader. Handing back resumes the daemon's reader,
+        /// which drains whatever is left, reaches the end itself and parks the
+        /// row. The hibernation delta then flips this tab to its parked view,
+        /// whose snapshot is the screen this handback carries.
+        ///
+        /// The handback is the ordinary one, `detachHolderSession`, so its
+        /// order holds unchanged: the reader is already closed when this runs
+        /// (the report comes after its close), the screen is captured after
+        /// that, and `pane.detach` goes out last.
+        ///
+        /// Four cases hand back nothing here:
+        ///
+        /// - **A reader this panel no longer holds.** A stop, a teardown or a
+        ///   refused ack took it, and that path hands back or releases the
+        ///   attach itself; a second detach from here would name the same
+        ///   generation twice.
+        /// - **A tab with no session to resume**, such as a shell tab: one
+        ///   whose row fails `Terminal.hasRecoverableAgentSession`, or that
+        ///   AppState has not loaded. The daemon parks only a row it could
+        ///   resume. Handed back, a row with nothing to resume is deleted once
+        ///   its holder is gone, which would remove a tab the person is looking
+        ///   at. So such a tab keeps its last screen, as it always has, until
+        ///   the person closes it; that close hands the session back.
+        /// - **An ack still in flight.** No attach is confirmed yet
+        ///   (`holderAttach` is nil), so there is nothing to hand back. The
+        ///   end is recorded instead (`holderOutputEndedDuringAck`), and the
+        ///   ack's answer hands the session back, or releases it, once it lands.
+        /// - **A torn-down panel**, whose `cleanup()` has already handed back.
+        @MainActor
+        private func holderOutputEnded(reader: HolderStreamReader) {
+            guard !isTornDown, let current = holderReader, current === reader else { return }
+            holderOutputEndsHeardForTesting += 1
+            guard let terminal = panelTerminal(), terminal.transport == .holder,
+                  terminal.hasRecoverableAgentSession else {
+                logger.info("""
+                    holder output ended for panel \(self.panelID, privacy: .public); keeping its \
+                    last screen (no session to resume)
+                    """)
+                return
+            }
+            if holderAckInFlight {
+                holderOutputEndedDuringAck = true
+                logger.info("""
+                    holder output ended for terminal \(self.panelID, privacy: .public) while \
+                    attach.ready is in flight; the session is handed back once it is answered
+                    """)
+                return
+            }
+            logger.info("""
+                holder output ended for terminal \(self.panelID, privacy: .public); handing the \
+                session back
+                """)
+            detachHolderSession()
+        }
+
         /// Give the session back to the daemon: stop reading, close this
         /// process's descriptors, and only then tell the daemon — carrying the
         /// screen this panel was showing.
@@ -1830,7 +1955,11 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
             guard let attach, let appState else {
                 // While the ack is in flight its answer decides whether a
                 // handback follows, and closes these itself if none does.
-                if !holderAckInFlight {
+                // While a handback is in flight it closes them itself, once it
+                // has read the screen: a teardown that lands during the
+                // handback a session's ended output started reaches here with
+                // nothing left to hand back, and must not close them under it.
+                if !holderAckInFlight && !holderHandbackInFlight {
                     viewHolder.clear()
                     closeHolderWriteSide()
                 }
@@ -2376,11 +2505,15 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// timeout is the panel's backpressure indicator.
         ///
         /// **`.failed` is edge-triggered, and it has to be.** Once the child
-        /// exits, every write to the master returns `EIO` — and nothing lowers
-        /// `holderWriteFD`, because `HolderStreamReader.readLoop` closes its
-        /// own descriptor on EOF and never calls `closeHolderWriteSide`. An
+        /// exits, every write to the master returns `EIO` — and
+        /// `holderWriteFD` stays up until something calls
+        /// `closeHolderWriteSide`: `HolderStreamReader.readLoop` closes only
+        /// its own descriptor on EOF. A tab the daemon will park is handed back
+        /// on that end (`holderOutputEnded`), which closes this one after a
+        /// main-actor hop and, when the ack is still in flight, after its
+        /// answer; any other tab keeps it until its teardown. An
         /// unconditional line there is one `.error` per keystroke for as long
-        /// as somebody keeps typing at a dead session. The queue logs the
+        /// as somebody keeps typing into that window. The queue logs the
         /// dropped byte count once for the same episode; this logs the errno
         /// once.
         ///

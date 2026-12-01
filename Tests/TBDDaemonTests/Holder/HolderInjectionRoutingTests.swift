@@ -1,4 +1,5 @@
 import Foundation
+import TBDKernel
 import TBDShared
 import Testing
 
@@ -336,6 +337,62 @@ struct HolderInjectionRoutingTests {
             return
         }
         #expect(reason.contains("nothing was typed"))
+        #expect(harness.directWrites.isEmpty)
+    }
+
+    // MARK: - An ended session
+
+    /// A recorded exit, with or without a status, means the session is over,
+    /// and the error says so rather than blaming a descriptor.
+    @Test("A missing reader whose job the registry saw exit names an ended session")
+    func missingReaderErrorNamesAnEndedSession() {
+        let terminalID = UUID()
+        let statuses: [HolderChildStatus] = [.exited(code: 0), .exitedStatusUnknown]
+        for status in statuses {
+            #expect(
+                HolderInjectionCourier.missingReaderError(
+                    terminalID: terminalID, lastKnownStatus: status)
+                    == .sessionEnded(terminalID: terminalID),
+                "\(status)")
+        }
+    }
+
+    /// A job last reported alive, or never reported, leaves the missing
+    /// reader unexplained: that is still the descriptor fault.
+    @Test("A missing reader with no recorded exit keeps the descriptor fault")
+    func missingReaderErrorKeepsTheDescriptorFaultOtherwise() {
+        let terminalID = UUID()
+        let statuses: [HolderChildStatus?] = [.alive, nil]
+        for status in statuses {
+            #expect(
+                HolderInjectionCourier.missingReaderError(
+                    terminalID: terminalID, lastKnownStatus: status)
+                    == .noDaemonDescriptor(terminalID: terminalID),
+                "\(String(describing: status))")
+        }
+    }
+
+    /// What a caller reads when a send reaches a session whose job has ended:
+    /// that it ended and how it comes back, without the descriptor wording,
+    /// which would send a reader looking for a fault that is not there.
+    @Test("An ended session's failure says so, without the descriptor wording")
+    func anEndedSessionsFailureSaysSoWithoutTheDescriptorWording() async throws {
+        let terminalID = UUID()
+        let harness = Harness()
+        harness.attachment = nil
+        harness.directWriteError = HolderInjectionCourier.Error.sessionEnded(terminalID: terminalID)
+        let courier = harness.makeCourier(clock: EventDrivenTestClock())
+
+        let outcome = await courier.deliver(terminalID: terminalID, bytes: Data("prompt".utf8))
+
+        guard case .notDelivered(let reason) = outcome else {
+            Issue.record(
+                UnexpectedDelivery(expected: "a reported failure naming an ended session", actual: outcome))
+            return
+        }
+        #expect(reason.contains("its session has ended"))
+        #expect(reason.contains("nothing was typed"))
+        #expect(!reason.contains("holds no descriptor"))
         #expect(harness.directWrites.isEmpty)
     }
 

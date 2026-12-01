@@ -21,11 +21,13 @@ struct HibernatedBannerModelTests {
                           hibernateReason: HibernateReason? = nil,
                           suspendedAt: Date? = nil,
                           pendingResumeAt: Date? = nil,
+                          kind: TerminalKind? = nil,
                           transport: TerminalTransport = .holder) -> TBDShared.Terminal {
         TBDShared.Terminal(id: UUID(), worktreeID: UUID(),
                  tmuxWindowID: transport == .holder ? "" : "@1",
                  tmuxPaneID: transport == .holder ? "" : "%1",
                  suspendedAt: suspendedAt,
+                 kind: kind,
                  hibernatedAt: hibernatedAt,
                  hibernateReason: hibernateReason,
                  pendingResumeAt: pendingResumeAt,
@@ -78,7 +80,8 @@ struct HibernatedBannerModelTests {
         ))
     }
 
-    /// Session-exit park → names the process that left, not a TBD gesture.
+    /// Session-exit park → names the process that left, not a TBD gesture. A
+    /// row with no kind predates kinds and is Claude's.
     @Test func exitedParkMessage() {
         let banner = HibernatedBannerModel.banner(
             for: terminal(hibernatedAt: Date(), hibernateReason: .exited)
@@ -86,6 +89,19 @@ struct HibernatedBannerModelTests {
         #expect(banner == .hibernatedOverlay(
             message: "Claude exited — click anywhere in the pane to resume"
         ))
+    }
+
+    /// The exit names the agent the row's kind says left: a Codex tab whose
+    /// job ends is parked as `.exited` as well, and must not read as Claude's.
+    @Test(arguments: [
+        (TerminalKind.claude, "Claude exited — click anywhere in the pane to resume"),
+        (.codex, "Codex exited — click anywhere in the pane to resume"),
+    ])
+    func exitedParkNamesTheAgent(kind: TerminalKind, expected: String) {
+        let banner = HibernatedBannerModel.banner(
+            for: terminal(hibernatedAt: Date(), hibernateReason: .exited, kind: kind)
+        )
+        #expect(banner == .hibernatedOverlay(message: expected))
     }
 
     /// Legacy pre-v46 park with no persisted reason → reads like `.auto`.

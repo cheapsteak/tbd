@@ -555,7 +555,7 @@ enum HibernatedBannerModel {
         locale: Locale = .current
     ) -> String {
         let base = terminal.transport == .holder
-            ? message(for: terminal.hibernateReason) : parkedOnTmuxMessage
+            ? message(for: terminal.hibernateReason, kind: terminal.kind) : parkedOnTmuxMessage
         guard let reason = terminal.startHeldReason, !reason.isEmpty else { return base }
         guard let heldAt = terminal.startHeldAt else {
             return "\(base) · Automatic wake held: \(reason)"
@@ -568,7 +568,10 @@ enum HibernatedBannerModel {
     /// One-line phrasing per park reason. nil (legacy pre-v46 rows) reads the
     /// same as `.auto` — the reason the migration can't attribute is almost
     /// always the idle sweep.
-    static func message(for reason: HibernateReason?) -> String {
+    ///
+    /// An exit names the agent that left, from the row's `kind`: Codex tabs
+    /// are parked as `.exited` too, once their job ends.
+    static func message(for reason: HibernateReason?, kind: TerminalKind? = nil) -> String {
         switch reason {
         case .manual:
             return "Hibernated — click anywhere in the pane to resume"
@@ -577,9 +580,21 @@ enum HibernatedBannerModel {
         case .merged:
             return "Hibernated after the PR merged — click anywhere in the pane to resume"
         case .exited:
-            return "Claude exited — click anywhere in the pane to resume"
+            return "\(exitedName(kind)) exited — click anywhere in the pane to resume"
         case .auto, nil:
             return "Hibernated while idle — click anywhere in the pane to resume"
+        }
+    }
+
+    /// Who left, in an `.exited` notice. A row with no kind predates kinds
+    /// and is Claude's, as `Terminal.isClaudeTab` reads it. A shell row is
+    /// never parked as exited, since it has no session to resume; it is named
+    /// plainly all the same rather than called Claude.
+    private static func exitedName(_ kind: TerminalKind?) -> String {
+        switch kind {
+        case .codex: return "Codex"
+        case .claude, nil: return "Claude"
+        case .shell: return "The session"
         }
     }
 }

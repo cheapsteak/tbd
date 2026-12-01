@@ -1,4 +1,5 @@
 import Foundation
+import TBDKernel
 import TBDShared
 import os
 
@@ -69,12 +70,40 @@ actor HolderInjectionCourier {
         /// the session is gone, was never adopted, or is mid-release. A genuine
         /// fault in every case.
         case noDaemonDescriptor(terminalID: UUID)
+        /// The daemon holds no reader for this session because its job has
+        /// ended: the registry remembers the exit. Not a fault, and not a
+        /// descriptor problem a reader of the error could do anything about —
+        /// the session is over. A Claude or Codex row parks itself within a
+        /// second of the exit (`HolderExitParker`), after which a send takes
+        /// the wake path and never reaches here; a shell tab's row stays
+        /// until the reaper hands it back to reconcile, which deletes it.
+        case sessionEnded(terminalID: UUID)
 
         var errorDescription: String? {
             switch self {
             case .noDaemonDescriptor(let terminalID):
                 return "the daemon holds no descriptor for session \(terminalID.uuidString)'s pty"
+            case .sessionEnded(let terminalID):
+                return "session \(terminalID.uuidString)'s job has ended"
             }
+        }
+    }
+
+    /// The error for a session the registry holds no reader for, chosen by
+    /// what the registry last heard about its job.
+    ///
+    /// An exit the registry recorded — with or without a status — means the
+    /// session is over, and the caller is told so (`sessionEnded`). Anything
+    /// else, a job last reported alive or never reported at all, leaves the
+    /// missing reader unexplained, which is the descriptor fault.
+    static func missingReaderError(
+        terminalID: UUID, lastKnownStatus: HolderChildStatus?
+    ) -> HolderInjectionCourier.Error {
+        switch lastKnownStatus {
+        case .exited, .exitedStatusUnknown:
+            return .sessionEnded(terminalID: terminalID)
+        case .alive, nil:
+            return .noDaemonDescriptor(terminalID: terminalID)
         }
     }
 
@@ -316,9 +345,22 @@ actor HolderInjectionCourier {
     /// cannot be written to is a broken session, while an attached one that
     /// could not be reached is a viewer problem the caller can resolve by
     /// closing the tab.
+    ///
+    /// An ended session is a third situation, with a third remedy, whatever
+    /// the route: no viewer and no descriptor can type into a job that has
+    /// exited, so the text says the session is over and how it comes back,
+    /// and does not blame a descriptor.
     private static func failureMessage(
         terminalID: UUID, reason: DaemonWriteReason, error: Swift.Error
     ) -> String {
+        if let courierError = error as? HolderInjectionCourier.Error,
+           case .sessionEnded = courierError {
+            return """
+                terminal \(terminalID.uuidString) cannot take input: its session has ended, so \
+                nothing was typed. A Claude or Codex tab parks itself within a second and can \
+                then be woken; close any other tab and open a new one.
+                """
+        }
         switch reason {
         case .detached:
             return """

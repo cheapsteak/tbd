@@ -585,6 +585,39 @@ public actor HibernationCoordinator {
         swapsInFlight.contains(terminalID)
     }
 
+    /// Claim this row for a holder-exit park (`HolderExitParker`), refusing
+    /// if any park, wake or swap of it is already in flight.
+    ///
+    /// The exit park writes its park outside `performHibernate`, so it takes
+    /// the same claim that path holds, `hibernatesInFlight`, and holds it
+    /// across both the park's write and its broadcast. A wake refuses a row
+    /// with a park in flight, so no wake can start between the two; the
+    /// park's program-status drop in `broadcastHibernation` therefore cannot
+    /// land after a wake and refuse the woken session's first reports. It
+    /// would also turn away a second exit park of the same session, though
+    /// the registry runs one reclaim's observer per session at a time
+    /// (`HolderRegistry.reclaimsInFlight`), so none overlaps the first.
+    ///
+    /// Paired with `releaseExitPark(terminalID:)`, which the caller must
+    /// reach on every exit, skips included: a claim that leaks makes the row
+    /// unwakeable until the daemon restarts.
+    ///
+    /// - Returns: true when the claim was taken, false when it was refused and
+    ///   the caller must change nothing.
+    func claimExitPark(terminalID: UUID) -> Bool {
+        guard !transitionInFlight(terminalID: terminalID) else { return false }
+        hibernatesInFlight.insert(terminalID)
+        return true
+    }
+
+    /// Release the claim `claimExitPark(terminalID:)` took. Idempotent, but
+    /// call it only after a claim that succeeded: the entry is shared with
+    /// `performHibernate`, so a release by a caller whose claim was refused
+    /// would free the claim of whichever park does hold the row.
+    func releaseExitPark(terminalID: UUID) {
+        hibernatesInFlight.remove(terminalID)
+    }
+
     /// Whether a park, a wake or an in-place profile swap of this row is in
     /// flight — the three claims that each own a row while they run.
     ///

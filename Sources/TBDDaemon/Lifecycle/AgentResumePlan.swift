@@ -19,9 +19,11 @@ enum AgentResumePlan: Sendable, Equatable {
 }
 
 extension Terminal {
+    /// The session recovery and wake would resume on this row, or nil when
+    /// there is none. Whether there is one is `hasRecoverableAgentSession`'s
+    /// answer, in TBDShared, so the app reads the same rule this applies.
     var recoveryResumePlan: AgentResumePlan? {
-        guard let sessionID = claudeSessionID,
-              !sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard hasRecoverableAgentSession, let sessionID = claudeSessionID else { return nil }
         if let claudeID = claudeResumeDecision.resumableSessionID {
             return .claude(sessionID: claudeID, transcriptPath: transcriptPath,
                            profileID: profileID, spawnExtras: claudeSpawnExtras)

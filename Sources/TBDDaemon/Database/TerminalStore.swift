@@ -444,6 +444,11 @@ struct TerminalReplacementSnapshot: Sendable {
 /// session that is running now. Parking that row would let a later wake start
 /// a second agent on the same session id, and deleting it would strand the
 /// new job. Either change fails this comparison and the row is left as it is.
+///
+/// The holder-exit park (`HolderExitParker`) writes through the same
+/// `parkEndedHolderRow`, so it compares against the row it read the same way:
+/// a close, a rename or a profile change between its read and its write
+/// leaves the row as it is.
 struct LiveHolderRowSnapshot: Sendable {
     let replacement: TerminalReplacementSnapshot
     let holderPID: Int32?
@@ -1784,22 +1789,34 @@ public struct TerminalStore: Sendable {
             at: date)
     }
 
-    /// Park a holder row whose holder and job reconcile has found gone, and
-    /// clear the pids it names, in one write — only while the row is still the
-    /// live holder row the caller read (`expectedState`). False means it
-    /// changed first, or is gone, and nothing was written.
+    /// Park a holder row whose job has ended, and clear the pids it names, in
+    /// one write — only while the row is still the live holder row the caller
+    /// read (`expectedState`). False means it changed first, or is gone, and
+    /// nothing was written.
+    ///
+    /// Two callers, one park:
+    /// - **Reconcile's disposal** (`WorktreeLifecycle.disposeOfEndedHolderRow`),
+    ///   for a row whose holder and job a startup pass or the reaper's
+    ///   hand-back found gone, with reason `.recovery` and no snapshot — the
+    ///   holder that drew the screen is gone, so there is none to take.
+    /// - **The holder-exit park** (`HolderExitParker`), at the moment the
+    ///   holder reports its job ended, with reason `.exited` and the last
+    ///   screen the daemon's reader drew, so the parked tab shows what the
+    ///   agent left on it.
     ///
     /// The park itself is `setHibernated`'s, field for field, scheduled
-    /// resumes included. A parked holder row names no processes: the holder
-    /// and its job are already gone, so pids left on it would point the
-    /// reaper's holder leg and every identity check at numbers the kernel has
-    /// recycled. One transaction, so a row is never left parked with those
+    /// resumes included; `snapshot` is stored as it stores one, and nil
+    /// leaves the row's stored snapshot as it is. A parked holder row names no
+    /// processes: its job is already gone, so pids left on it would point the
+    /// reaper's holder leg and every identity check at numbers the kernel can
+    /// recycle. One transaction, so a row is never left parked with those
     /// pids still on it.
     func parkEndedHolderRow(
         id: UUID,
         expectedState: LiveHolderRowSnapshot,
         sessionID: String,
         reason: HibernateReason,
+        snapshot: String? = nil,
         at date: Date = Date()
     ) async throws -> Bool {
         try await writer.write { db in
@@ -1811,7 +1828,7 @@ public struct TerminalStore: Sendable {
                 record: &record,
                 sessionID: sessionID,
                 transcriptPathUpdate: .preserve,
-                snapshot: nil,
+                snapshot: snapshot,
                 reason: reason,
                 at: date)
             record.holder_pid = nil

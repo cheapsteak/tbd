@@ -163,19 +163,24 @@ struct HolderDetachHandbackTests {
         let stub: StubHolderAttach
         let worktreeID: UUID
         let terminalID: UUID
-        private let sessionEnd: Int32
+        /// `-1` once `sessionEnds()` has closed it.
+        private var sessionEnd: Int32
         /// The end handed to the panel. Kept so a test can read the flags the
         /// attach set on it; the panel's reader still owns the close.
         let vendedEnd: Int32
         private let defaults: UserDefaults
         private let suite: TestDefaultsSuite
 
-        /// - Parameter clock: the coordinator's, which its holder reader
-        ///   bounds a wait for an open sequence on. A test whose verdict
-        ///   needs that wait to end by the sequence, not by the bound, passes
-        ///   one that does not move.
+        /// - Parameters:
+        ///   - tab: the row the panel shows. A shell tab unless a test needs
+        ///     the daemon to park the row, which only a tab with a session to
+        ///     resume is (`Terminal.hasRecoverableAgentSession`).
+        ///   - clock: the coordinator's, which its holder reader bounds a wait
+        ///     for an open sequence on. A test whose verdict needs that wait to
+        ///     end by the sequence, not by the bound, passes one that does not
+        ///     move.
         init(
-            preamble: String = "", readyFails: Bool = false,
+            preamble: String = "", readyFails: Bool = false, tab: Tab = .shell,
             clock: any Clock<Duration> = ContinuousClock()
         ) throws {
             var pair: [Int32] = [-1, -1]
@@ -206,9 +211,7 @@ struct HolderDetachHandbackTests {
             worktreeID = UUID()
             terminalID = UUID()
             state = AppState()
-            state.terminals[worktreeID] = [Terminal(
-                id: terminalID, worktreeID: worktreeID, tmuxWindowID: "", tmuxPaneID: "",
-                label: "Shell", kind: .shell, transport: .holder)]
+            state.terminals[worktreeID] = [tab.row(id: terminalID, worktreeID: worktreeID)]
 
             suite = TestDefaultsSuite("TBDAppTests.HolderDetachHandback")
             defaults = suite.defaults
@@ -277,6 +280,21 @@ struct HolderDetachHandbackTests {
             _ = bytes.withUnsafeBytes { Darwin.write(sessionEnd, $0.baseAddress, $0.count) }
         }
 
+        /// Plays the session's job exiting: the far end closes, so the panel's
+        /// reader reads the end of its output, as a pty master's reader does
+        /// once the last slave is gone.
+        ///
+        /// Retires the stub's descriptor probe first. The probe reads the far
+        /// end by number, and once that number is closed the kernel is free to
+        /// hand it to a concurrent test's descriptor, whose byte the probe
+        /// would then take. A detach after this records `.unreadable(errno: 0)`.
+        func sessionEnds() {
+            stub.descriptorProbe = nil
+            guard sessionEnd >= 0 else { return }
+            Darwin.close(sessionEnd)
+            sessionEnd = -1
+        }
+
         /// Plays the session writing `text` the moment the panel's reader has
         /// left its loop, through the reader's `beforeClose` hook: bytes that
         /// only a reader which reads on after its stop can see. Call it before
@@ -320,6 +338,29 @@ struct HolderDetachHandbackTests {
             coordinator.cleanup()
             if sessionEnd >= 0 { Darwin.close(sessionEnd) }
             suite.tearDown()
+        }
+    }
+
+    /// The row behind the fixture's panel.
+    private enum Tab {
+        /// A shell tab, with no session to resume.
+        case shell
+        /// A Claude tab carrying a captured session, which the daemon parks
+        /// when its job exits.
+        case claudeWithSession
+
+        func row(id: UUID, worktreeID: UUID) -> TBDShared.Terminal {
+            switch self {
+            case .shell:
+                return TBDShared.Terminal(
+                    id: id, worktreeID: worktreeID, tmuxWindowID: "", tmuxPaneID: "",
+                    label: "Shell", kind: .shell, transport: .holder)
+            case .claudeWithSession:
+                return TBDShared.Terminal(
+                    id: id, worktreeID: worktreeID, tmuxWindowID: "", tmuxPaneID: "",
+                    label: "Claude", claudeSessionID: "session-to-resume", kind: .claude,
+                    transport: .holder)
+            }
         }
     }
 
@@ -1084,6 +1125,145 @@ struct HolderDetachHandbackTests {
         #expect(fixture.stub.detaches.count == 1, """
             a torn-down live panel handed its session back more than once: \
             \(fixture.stub.detaches.count) detaches
+            """)
+    }
+
+    // MARK: - A session whose output ends
+
+    // While a panel reads the pty, the daemon's own reader is suspended, and a
+    // suspended reader never reaches the end of the output. The end edge, where
+    // the daemon confirms the job has exited and parks the row, is therefore
+    // the panel's to pass on: it hands the session back, the daemon's resumed
+    // reader drains the rest and reaches the end itself. A panel that kept the
+    // session would leave the tab frozen and every send to it failing until
+    // the tab closed.
+    //
+    // Only a row the daemon parks is handed back: one with a session to
+    // resume. A row with none is deleted once it is handed back and its
+    // holder is gone, so a shell tab keeps its last screen until it closes.
+
+    @MainActor
+    @Test("a session whose output ends is handed back without a teardown")
+    func aSessionWhoseOutputEndsIsHandedBack() async throws {
+        let fixture = try Fixture(tab: .claudeWithSession)
+        defer { fixture.tearDown() }
+        await fixture.attach()
+        #expect(fixture.stub.readyCalls == 1, "the attach must have gone live for its end to mean anything")
+
+        fixture.sessionWrites("LAST-SCREEN\r\n")
+        fixture.sessionEnds()
+        try await waitForDetach(fixture)
+        // Every handback registered for this terminal has sent its RPCs once
+        // this returns, so the count below is final.
+        await fixture.state.holderHandbackLedger.awaitSettled(terminalID: fixture.terminalID)
+
+        #expect(fixture.stub.detaches.count == 1, """
+            a session whose output ended was handed back \(fixture.stub.detaches.count) times
+            """)
+        let detach = try #require(fixture.stub.detaches.first)
+        #expect(detach.generation == Self.generation, """
+            the handback named a different attach, so the daemon's claim under \
+            \(Self.generation) still stands and its reader stays suspended
+            """)
+        #expect(detach.terminalID == fixture.terminalID)
+        let replay = HeadlessReplay()
+        replay.feed(detach.preamble)
+        #expect(replay.screenText().contains("LAST-SCREEN"), """
+            the handback dropped the session's last output, which is the screen its parked tab \
+            shows: \(replay.screenText())
+            """)
+    }
+
+    /// Before `attach.ready` is answered the panel has no attach it could hand
+    /// back, so an end of output in that window is held for the answer, and a
+    /// confirmed ack hands the session back at once rather than going live on
+    /// output that has already ended. The ack is held until the panel has
+    /// heard the end, so the end lands inside the window on every run.
+    @MainActor
+    @Test("output that ends while the ack is in flight is handed back once the ack lands")
+    func outputThatEndsDuringTheAckIsHandedBackAfterIt() async throws {
+        let fixture = try Fixture(preamble: "SHOWN-BEFORE-THE-END\r\n", tab: .claudeWithSession)
+        defer { fixture.tearDown() }
+        let coordinator = fixture.coordinator
+        fixture.stub.beforeReadyReturns = {
+            await MainActor.run { fixture.sessionEnds() }
+            _ = try? await waitFor(
+                "the panel to hear that the output ended while its ack was in flight",
+                observed: {
+                    await MainActor.run {
+                        "ended during the ack: \(coordinator.holderOutputEndedDuringAckForTesting)"
+                    }
+                }
+            ) {
+                await MainActor.run { coordinator.holderOutputEndedDuringAckForTesting }
+            }
+        }
+
+        await fixture.attach()
+        try await waitForDetach(fixture)
+        await fixture.state.holderHandbackLedger.awaitSettled(terminalID: fixture.terminalID)
+
+        #expect(fixture.stub.log.events == ["attach", "ready", "detach"], """
+            output that ended during the ack must be handed back once, after the ack lands: \
+            \(fixture.stub.log.events)
+            """)
+        let detach = try #require(fixture.stub.detaches.first)
+        #expect(detach.generation == Self.generation, """
+            the handback named a different attach, so the daemon's claim under \
+            \(Self.generation) still stands and its reader stays suspended
+            """)
+        let replay = HeadlessReplay()
+        replay.feed(detach.preamble)
+        #expect(replay.screenText().contains("SHOWN-BEFORE-THE-END"), """
+            the handback after the ack dropped the screen the panel was showing: \
+            \(replay.screenText())
+            """)
+        #expect(!coordinator.holderOutputEndedDuringAckForTesting,
+                "the held end outlived the ack that answered it")
+    }
+
+    /// The other branch: a shell tab has no session to resume, so the daemon
+    /// would delete its row once it was handed back and its holder gone,
+    /// taking away a tab the person is looking at. Its panel keeps the session
+    /// and its last screen when the output ends, and hands it back only when
+    /// the tab closes.
+    ///
+    /// The panel's own count of the ends it has decided on is what makes the
+    /// "no detach" below a verdict rather than a sample taken too early: once
+    /// it reads 1, a handback would already be registered with the ledger,
+    /// which `detachHolderSession` does in the same main-actor turn, or would
+    /// have sent its detach.
+    @MainActor
+    @Test("a shell tab whose output ends keeps its screen until it closes")
+    func aShellTabWhoseOutputEndsKeepsItsScreen() async throws {
+        let fixture = try Fixture(tab: .shell)
+        defer { fixture.tearDown() }
+        let coordinator = fixture.coordinator
+        let ledger = fixture.state.holderHandbackLedger
+        await fixture.attach()
+        #expect(fixture.stub.readyCalls == 1, "the attach must have gone live for its end to mean anything")
+
+        fixture.sessionWrites("LAST-SCREEN\r\n")
+        fixture.sessionEnds()
+        try await waitFor(
+            "the panel to decide on the end of its output",
+            observed: {
+                await MainActor.run { "\(coordinator.holderOutputEndsHeardForTesting) ends decided" }
+            }
+        ) {
+            await MainActor.run { coordinator.holderOutputEndsHeardForTesting == 1 }
+        }
+
+        #expect(fixture.stub.detaches.isEmpty && !ledger.isInFlight(terminalID: fixture.terminalID), """
+            a shell tab handed its session back when its output ended, so the daemon would delete \
+            its row under the person: \(fixture.stub.detaches.count) detaches
+            """)
+
+        coordinator.cleanup()
+        try await waitForDetach(fixture)
+        await ledger.awaitSettled(terminalID: fixture.terminalID)
+        #expect(fixture.stub.detaches.count == 1, """
+            closing the tab must hand back the session it kept: \(fixture.stub.detaches.count) detaches
             """)
     }
 }

@@ -25,6 +25,24 @@ struct HolderInjectionDeliveryTests {
         return (pair[0], pair[1])
     }
 
+    /// A live descriptor no write can land on, to vend in place of the pty:
+    /// the read end of a pipe, which `write(2)` refuses with `EBADF`.
+    /// `heldOpen` is the write end, kept only so the vended end never reaches
+    /// the end of its output. Close it after the panel's teardown, never
+    /// before.
+    ///
+    /// Not `/dev/null`: a read there ends at once, and a panel whose output
+    /// ends hands its session back, withdrawing the claims these rows drive
+    /// at a moment that races the test.
+    private func makeUnwritableSessionPipe() throws -> (vended: Int32, heldOpen: Int32) {
+        var fds: [Int32] = [-1, -1]
+        try #require(pipe(&fds) == 0)
+        // Close-on-exec at creation, so no sibling suite's child inherits
+        // either end.
+        for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        return (vended: fds[0], heldOpen: fds[1])
+    }
+
     /// Read exactly the frames the daemon side can see, bounded.
     private func readFrames(from fd: Int32, count: Int) throws -> [(type: UInt8, payload: Data)] {
         let scanner = SidecarFrameScanner()
@@ -252,11 +270,12 @@ struct HolderInjectionDeliveryTests {
     /// episode, not one per keystroke.**
     ///
     /// Reached by the route a user actually reaches it by — after the
-    /// session's child exits, every write to the master returns `EIO` and
-    /// nothing lowers `holderWriteFD`, because the reader closes its own
-    /// descriptor on EOF and never calls `stopHolderReader`. A read-only
-    /// descriptor stands in for that: every write fails, forever, for a panel
-    /// that is otherwise live.
+    /// session's child exits, every write to the master returns `EIO`, and
+    /// nothing lowers `holderWriteFD` before the teardown of a tab with no
+    /// session to resume, or before the handback of one the daemon parks. A
+    /// read-only descriptor whose output never ends stands in for that, for
+    /// the whole test: every write fails, forever, for a panel that is
+    /// otherwise live.
     ///
     /// The assertion is on the *count of transitions*, not on a state bit: an
     /// unconditional log leaves the bit identical while the count climbs once
@@ -264,9 +283,10 @@ struct HolderInjectionDeliveryTests {
     @MainActor
     @Test("a permanently failing pty logs once per episode, not once per write")
     func failingHolderWritesAreLoggedOncePerEpisode() async throws {
-        let readOnly = Darwin.open("/dev/null", O_RDONLY)
-        try #require(readOnly >= 0)
-        let panel = try await makeHolderPanel(vending: readOnly)
+        let session = try makeUnwritableSessionPipe()
+        // Declared before the panel's teardown, so it runs after it.
+        defer { Darwin.close(session.heldOpen) }
+        let panel = try await makeHolderPanel(vending: session.vended)
         defer { panel.tearDown() }
         let handler = try #require(
             panel.state.terminalInjections.registeredHandlerForTesting(
