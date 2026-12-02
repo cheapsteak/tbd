@@ -343,11 +343,13 @@ extension GhosttyTerminal {
         input("reading the autoscroll", fallback: .none) { _, binding in binding.selection.autoscrollDirection }
     }
 
-    /// Drops the active selection and ends the click sequence.
-    func clearSelection() {
-        input("clearing the selection", fallback: ()) { _, binding in
+    /// Ends the click sequence and returns whether an active selection was cleared.
+    package func clearSelection() -> Bool {
+        input("clearing the selection", fallback: false) { _, binding in
             binding.selection.reset()
+            guard binding.selection.hasSelection else { return false }
             binding.selection.clearSelection()
+            return true
         }
     }
 
