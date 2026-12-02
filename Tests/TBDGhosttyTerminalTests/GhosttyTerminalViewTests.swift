@@ -328,6 +328,42 @@ struct GhosttyTerminalViewTests {
         #expect(view.framesCommitted >= 1, "the view committed no frame once its window was visible")
     }
 
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice), arguments: [false, true])
+    func aClickClearsSelectAllWithOrWithoutMouseReporting(reportsMouse: Bool) throws {
+        let fixture = try ViewFixture()
+        let view = fixture.view
+        let recorder = ViewRecorder()
+        let window = makeOffscreenWindow()
+        defer { window.contentView = nil }
+        place(view, in: try #require(window.contentView))
+        try #require(window.makeFirstResponder(view))
+        view.onSend = { recorder.sent.append($0) }
+        fixture.terminal.feed(text: "one line\r\nnext line")
+        if reportsMouse {
+            fixture.terminal.feed(text: "\u{1b}[?1000h\u{1b}[?1006h")
+        }
+        try #require(fixture.terminal.isMouseReporting == reportsMouse)
+
+        view.selectAll(nil)
+        try #require(fixture.terminal.copySelectionText()?.contains("next line") == true)
+        view.renderTick()
+        try #require(!view.frameDriver.demand.needsUpdate)
+
+        let point = NSPoint(x: 20, y: 100)
+        view.mouseDown(with: try mouseEvent(.leftMouseDown, at: point, in: window))
+        view.mouseUp(with: try mouseEvent(.leftMouseUp, at: point, in: window))
+
+        #expect(fixture.terminal.copySelectionText() == nil)
+        #expect(view.frameDriver.demand.needsUpdate)
+        if reportsMouse {
+            #expect(recorder.sent.count == 2)
+            #expect(recorder.sent.first.map { isSGRReport($0, button: 0, final: "M") } == true)
+            #expect(recorder.sent.last.map { isSGRReport($0, button: 0, final: "m") } == true)
+        } else {
+            #expect(recorder.sent.isEmpty)
+        }
+    }
+
     /// A button's route is fixed when it goes down. A Shift-click that starts a selection in
     /// between must not stop the reported right button's release, and neither must the program
     /// turning reporting off before the button comes up.

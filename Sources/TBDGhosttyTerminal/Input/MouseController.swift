@@ -399,6 +399,8 @@ final class MouseController: NSObject {
 
         switch route {
         case .report:
+            // A reported left click also dismisses the local selection.
+            if button == .left, terminal.clearSelection() { view.requestFrame() }
             lastReportPosition = position
             let report = terminal.encodeMouse(
                 MousePress(action: .press, button: button, mods: mods, position: position))
