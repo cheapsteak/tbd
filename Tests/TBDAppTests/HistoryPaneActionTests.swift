@@ -262,7 +262,7 @@ extension HistoryPaneActionTests {
         if staleResult == "closed" { #expect(listCalls.values.count == 1) }
         newerRelease.signal()
         await newer.value
-        #expect(state.sessionTranscripts[summary.id] == full)
+        #expect(state.sessionTranscripts[summary.id] == full, "replies sent: \(server.replies)")
         #expect(!state.incompleteHistoryTranscripts.contains(summary.id))
         #expect(!state.sessionTranscriptLoading.contains(summary.id))
     }
@@ -512,7 +512,13 @@ private final class HistoryRPCServer: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private var received: [RPCRequest] = []
+    private var sent: [String] = []
     var requests: [RPCRequest] { lock.withLock { received } }
+    /// One line per reply, in the order they went out: the method, and what
+    /// `send` returned against the frame's length, or its errno. A test whose
+    /// client read failed prints it, so the failure says whether the reply
+    /// left this side whole, and so whether to look at the client's socket.
+    var replies: [String] { lock.withLock { sent } }
 
     init(answer: @escaping @Sendable (RPCRequest) throws -> RPCResponse) throws {
         self.answer = answer
@@ -558,6 +564,10 @@ private final class HistoryRPCServer: @unchecked Sendable {
             guard poll(&pollFD, 1, 100) > 0 else { continue }
             let connection = accept(fd, nil, nil)
             guard connection >= 0 else { continue }
+            // A client that has gone makes the reply's `send` fail with
+            // `EPIPE` instead of raising SIGPIPE at the whole test process.
+            var noSIGPIPE: Int32 = 1
+            _ = setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
             _ = gateHoldingTask { [self] in
                 defer { close(connection) }
                 answerConnection(connection)
@@ -579,6 +589,11 @@ private final class HistoryRPCServer: @unchecked Sendable {
         let response = (try? answer(request)) ?? RPCResponse(error: "test response failed")
         guard var data = try? JSONEncoder().encode(response) else { return }
         data.append(10)
-        data.withUnsafeBytes { _ = send(connection, $0.baseAddress, $0.count, 0) }
+        let (written, sendErrno) = data.withUnsafeBytes { bytes -> (Int, Int32) in
+            let result = send(connection, bytes.baseAddress, bytes.count, 0)
+            return (result, errno)
+        }
+        let outcome = written < 0 ? "errno \(sendErrno)" : "\(written) of \(data.count) bytes"
+        lock.withLock { sent.append("\(request.method): \(outcome)") }
     }
 }

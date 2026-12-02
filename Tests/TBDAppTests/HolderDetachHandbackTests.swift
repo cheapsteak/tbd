@@ -148,6 +148,49 @@ struct HolderDetachHandbackTests {
         }
     }
 
+    /// The session's end of the fixture's `socketpair`, which every read,
+    /// write and close of it goes through.
+    ///
+    /// **Nothing may touch the number once it is closed.** The kernel hands
+    /// a closed number to the next descriptor anyone in the process opens, and
+    /// every test target runs in this one process with its suites in
+    /// parallel, so a late read takes bytes off another suite's socket. Two
+    /// users of this end can run late: the stub's descriptor probe, which
+    /// runs inside the panel's detach, and the reader's `beforeClose` hook.
+    /// A test that ends with its handback still in flight — the attach left
+    /// live, or a `cleanup()` whose detach it does not wait for — closes this
+    /// end in `tearDown()` before either has run. If the number has gone to a
+    /// `DaemonClient` socket waiting for its reply, the probe's one-byte read
+    /// takes the reply's leading `{` (measured on darwin: the owner's `recv`
+    /// then gets the rest), and the client fails to decode it — an RPC that
+    /// throws for no reason of its own, in whichever suite holds the number.
+    /// So each use holds the lock across its system call, and the close holds
+    /// it too: a use either finishes before the close or finds the end closed.
+    private final class FarEnd: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fd: Int32
+
+        init(_ fd: Int32) { self.fd = fd }
+
+        /// Runs `body` on the descriptor if it is still open, under the lock.
+        /// Nil once the end is closed.
+        func ifOpen<Value>(_ body: (Int32) -> Value) -> Value? {
+            lock.withLock { () -> Value? in
+                guard fd >= 0 else { return nil }
+                return body(fd)
+            }
+        }
+
+        /// Idempotent.
+        func close() {
+            lock.withLock {
+                guard fd >= 0 else { return }
+                Darwin.close(fd)
+                fd = -1
+            }
+        }
+    }
+
     /// A panel attached to one end of a `socketpair`, with the other end kept
     /// here to play the session — and, at detach time, to answer whether the
     /// panel is still on its descriptor.
@@ -165,8 +208,8 @@ struct HolderDetachHandbackTests {
         let stub: StubHolderAttach
         let worktreeID: UUID
         let terminalID: UUID
-        /// `-1` once `sessionEnds()` has closed it.
-        private var sessionEnd: Int32
+        /// The session's end. Closed by `sessionEnds()` or `tearDown()`.
+        private let sessionEnd: FarEnd
         /// The end handed to the panel. Kept so a test can read the flags the
         /// attach set on it; the panel's reader still owns the close.
         let vendedEnd: Int32
@@ -188,8 +231,10 @@ struct HolderDetachHandbackTests {
             var pair: [Int32] = [-1, -1]
             #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
             let vended = pair[0]
+            let far = pair[1]
+            let session = FarEnd(far)
             vendedEnd = vended
-            sessionEnd = pair[1]
+            sessionEnd = session
             // **Close-on-exec on both ends, at creation.** Every test target in
             // this package links into one process and Swift Testing runs their
             // suites in parallel, and a suite in this very target keeps
@@ -204,11 +249,11 @@ struct HolderDetachHandbackTests {
             // closed both of its own copies in the right order, which is a
             // false failure about somebody else's child. Measured on CI.
             _ = fcntl(vended, F_SETFD, FD_CLOEXEC)
-            _ = fcntl(sessionEnd, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(far, F_SETFD, FD_CLOEXEC)
             // The real vend is a `dup` of a pty the daemon opened `O_NONBLOCK`,
             // and the flag rides the dup; a reader that blocks would spin.
             _ = fcntl(vended, F_SETFL, fcntl(vended, F_GETFL, 0) | O_NONBLOCK)
-            _ = fcntl(sessionEnd, F_SETFL, fcntl(sessionEnd, F_GETFL, 0) | O_NONBLOCK)
+            _ = fcntl(far, F_SETFL, fcntl(far, F_GETFL, 0) | O_NONBLOCK)
 
             worktreeID = UUID()
             terminalID = UUID()
@@ -242,13 +287,18 @@ struct HolderDetachHandbackTests {
                         throw DaemonClientError.rpcError("attach.ready refused", code: nil)
                     }
                 })
-            let far = sessionEnd
+            // Through `session`, never the bare number: a detach can arrive
+            // after `tearDown()` has closed this end (see `FarEnd`), and it then
+            // records `.unreadable(errno: 0)`, as one after `sessionEnds()` does.
             stub.descriptorProbe = {
-                var byte: UInt8 = 0
-                let read = Darwin.read(far, &byte, 1)
-                if read == 0 { return .closed }
-                if read < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { return .stillOpen }
-                return .unreadable(errno: read < 0 ? errno : -1)
+                session.ifOpen { fd -> DescriptorState in
+                    var byte: UInt8 = 0
+                    let read = Darwin.read(fd, &byte, 1)
+                    let readErrno = errno
+                    if read == 0 { return .closed }
+                    if read < 0 && (readErrno == EAGAIN || readErrno == EWOULDBLOCK) { return .stillOpen }
+                    return .unreadable(errno: read < 0 ? readErrno : -1)
+                } ?? .unreadable(errno: 0)
             }
 
             coordinator = TerminalPanelRepresentable.Coordinator(clock: clock)
@@ -287,22 +337,17 @@ struct HolderDetachHandbackTests {
         /// Plays the session: bytes the child would have written.
         func sessionWrites(_ text: String) {
             let bytes = [UInt8](text.utf8)
-            _ = bytes.withUnsafeBytes { Darwin.write(sessionEnd, $0.baseAddress, $0.count) }
+            _ = sessionEnd.ifOpen { fd in
+                bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            }
         }
 
         /// Plays the session's job exiting: the far end closes, so the panel's
         /// reader reads the end of its output, as a pty master's reader does
-        /// once the last slave is gone.
-        ///
-        /// Retires the stub's descriptor probe first. The probe reads the far
-        /// end by number, and once that number is closed the kernel is free to
-        /// hand it to a concurrent test's descriptor, whose byte the probe
-        /// would then take. A detach after this records `.unreadable(errno: 0)`.
+        /// once the last slave is gone. A detach after this records
+        /// `.unreadable(errno: 0)`: the probe finds the end closed.
         func sessionEnds() {
-            stub.descriptorProbe = nil
-            guard sessionEnd >= 0 else { return }
-            Darwin.close(sessionEnd)
-            sessionEnd = -1
+            sessionEnd.close()
         }
 
         /// Plays the session writing `text` the moment the panel's reader has
@@ -313,12 +358,14 @@ struct HolderDetachHandbackTests {
         /// - Returns: where the hook records the reader it ran for.
         @discardableResult
         func sessionWritesOnceTheReaderStops(_ text: String) -> StoppedReader {
-            let far = sessionEnd
+            let session = sessionEnd
             let bytes = [UInt8](text.utf8)
             let stopped = StoppedReader()
             coordinator.holderReaderBeforeClose = { reader in
                 stopped.record(reader)
-                _ = bytes.withUnsafeBytes { Darwin.write(far, $0.baseAddress, $0.count) }
+                _ = session.ifOpen { fd in
+                    bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                }
             }
             return stopped
         }
@@ -327,15 +374,18 @@ struct HolderDetachHandbackTests {
         /// read yet. The far end is non-blocking, so this stops at the first
         /// read that finds nothing, or at the end once the panel has closed.
         func sessionReads() -> String {
-            var collected: [UInt8] = []
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while true {
-                let count = buffer.withUnsafeMutableBytes {
-                    Darwin.read(sessionEnd, $0.baseAddress, $0.count)
+            let collected = sessionEnd.ifOpen { fd -> [UInt8] in
+                var unread: [UInt8] = []
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let count = buffer.withUnsafeMutableBytes {
+                        Darwin.read(fd, $0.baseAddress, $0.count)
+                    }
+                    guard count > 0 else { break }
+                    unread.append(contentsOf: buffer[0..<count])
                 }
-                guard count > 0 else { break }
-                collected.append(contentsOf: buffer[0..<count])
-            }
+                return unread
+            } ?? []
             return String(bytes: collected, encoding: .utf8) ?? "<not UTF-8: \(collected)>"
         }
 
@@ -344,9 +394,12 @@ struct HolderDetachHandbackTests {
             engine.withScreen { $0.lineText(row: row) } ?? ""
         }
 
+        /// The handback `cleanup()` starts can still be in flight when this
+        /// closes the session's end; `FarEnd` keeps its late probe off the
+        /// closed number.
         func tearDown() {
             coordinator.cleanup()
-            if sessionEnd >= 0 { Darwin.close(sessionEnd) }
+            sessionEnd.close()
             suite.tearDown()
         }
     }
