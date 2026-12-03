@@ -133,8 +133,16 @@ extension WorktreeLifecycle {
     ///   - discardUncommittedChanges: If true, skip the uncommitted-changes
     ///     check and archive whatever the folder holds. Off by default, so a
     ///     caller that names neither flag is guarded.
+    ///   - moveNestedUp: If true (`WorktreeArchiveParams.moveNestedUp`), skip
+    ///     the active-children check and, once the uncommitted-changes check
+    ///     has passed, move the direct nested worktrees into this row's place
+    ///     (`moveNestedIntoPlace(of:)`) before anything else changes. A
+    ///     refused archive therefore moves nothing. The move commits on its
+    ///     own: if a later step fails, the nested worktrees stay moved and
+    ///     the row stays active.
     public func beginArchiveWorktree(
-        worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool = false
+        worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool = false,
+        moveNestedUp: Bool = false
     ) async throws -> (Worktree, Repo) {
         guard let worktree = try await db.worktrees.getLocal(id: worktreeID) else {
             throw WorktreeLifecycleError.worktreeNotFound(worktreeID)
@@ -146,8 +154,9 @@ extension WorktreeLifecycle {
 
         // Refuse to archive a worktree whose direct children are still active
         // or being created. `force` bypasses the check for cascade flows like
-        // repo deletion. Performed before any session or disk work.
-        if !force {
+        // repo deletion, and `moveNestedUp` because those children move into
+        // the row's place below. Performed before any session or disk work.
+        if !force && !moveNestedUp {
             try await db.worktrees.assertArchivable(id: worktreeID)
         }
 
@@ -176,6 +185,13 @@ extension WorktreeLifecycle {
                 \(refusal.message, privacy: .public)
                 """)
             throw WorktreeArchiveError.uncommittedChanges(refusal)
+        }
+
+        // Every guard that can refuse the archive has passed, so the nested
+        // worktrees can leave the row now without moving for an archive that
+        // never happens.
+        if moveNestedUp {
+            try await moveNestedIntoPlace(of: worktreeID)
         }
 
         // Read the complete snapshot before any teardown. Explicit empty
@@ -506,6 +522,21 @@ extension WorktreeLifecycle {
                 also failed: \(error, privacy: .public) — the GC sweep will retry
                 """)
             }
+        }
+    }
+
+    /// Moves `worktreeID`'s direct nested worktrees with status active or
+    /// creating into its place (`WorktreeStore.moveNestedIntoPlace(of:)`),
+    /// then broadcasts each moved group as `worktree.moveMany` does, with a
+    /// fresh `moveID`, so the app places the rows at once rather than at its
+    /// next poll. The archive with `moveNestedUp` calls it after its last
+    /// guard: `beginArchiveWorktree` for a local worktree, the router's remote
+    /// lane path for a remote one.
+    public func moveNestedIntoPlace(of worktreeID: UUID) async throws {
+        let outcomes = try await db.worktrees.moveNestedIntoPlace(of: worktreeID)
+        for outcome in outcomes {
+            subscriptions?.broadcast(delta: .worktreeSiblingsReordered(WorktreeSiblingsReorderedDelta(
+                moveID: UUID(), entries: outcome.entries)))
         }
     }
 

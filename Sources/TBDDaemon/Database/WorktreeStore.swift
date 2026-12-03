@@ -849,7 +849,10 @@ public struct WorktreeStore: Sendable {
 
     /// Throws `WorktreeArchiveError.hasActiveChildren` if the worktree has any
     /// **direct** children with status `.active` or `.creating`. Used as a precheck
-    /// by the archive RPC handler so app and CLI surface the same error.
+    /// by the archive RPC handler so app and CLI surface the same error. An
+    /// archive sent with `WorktreeArchiveParams.moveNestedUp` skips it: those
+    /// children are moved into the row's place (`moveNestedIntoPlace`) once
+    /// the archive's guards pass, so none is left under the archived row.
     ///
     /// Note: only depth-1 children are checked here. A tree shape like
     /// `A → B(archived) → C(active)` would let `A` be archived because its
@@ -1263,101 +1266,170 @@ public struct WorktreeStore: Sendable {
         worktreeIDs: [UUID], newParentID: UUID?, before: UUID?
     ) async throws -> WorktreeMoveManyOutcome {
         try await writer.write { db in
-            var seen = Set<UUID>()
-            let carriedIDs = worktreeIDs.filter { seen.insert($0).inserted }
-            guard !carriedIDs.isEmpty else { throw WorktreeMoveError.emptyMove }
+            try Self.moveMany(
+                in: db, worktreeIDs: worktreeIDs, newParentID: newParentID, before: before)
+        }
+    }
 
-            var carried: [WorktreeRecord] = []
-            for worktreeID in carriedIDs {
-                guard let record = try WorktreeRecord.fetchOne(db, key: worktreeID.uuidString) else {
-                    throw WorktreeMoveError.worktreeNotFound
-                }
-                if record.status == WorktreeStatus.main.rawValue {
-                    throw WorktreeMoveError.carriesMain
-                }
-                if let parentID = newParentID {
-                    if record.repoID == nil {
-                        throw WorktreeMoveError.scratchCannotNest
-                    }
-                    try Self.validateParent(db, worktreeID: worktreeID, parentID: parentID)
-                }
-                carried.append(record)
+    /// `moveMany`'s placement, run inside the caller's write transaction so
+    /// that a caller with several groups to move (`moveNestedIntoPlace`)
+    /// commits them together. Validation, placement and the result are
+    /// exactly those of the instance method above.
+    static func moveMany(
+        in db: Database, worktreeIDs: [UUID], newParentID: UUID?, before: UUID?
+    ) throws -> WorktreeMoveManyOutcome {
+        var seen = Set<UUID>()
+        let carriedIDs = worktreeIDs.filter { seen.insert($0).inserted }
+        guard !carriedIDs.isEmpty else { throw WorktreeMoveError.emptyMove }
+
+        var carried: [WorktreeRecord] = []
+        for worktreeID in carriedIDs {
+            guard let record = try WorktreeRecord.fetchOne(db, key: worktreeID.uuidString) else {
+                throw WorktreeMoveError.worktreeNotFound
             }
-
-            let parentArg = newParentID?.uuidString
-            let groupRequest: QueryInterfaceRequest<WorktreeRecord>
-            if let parentArg {
-                groupRequest = WorktreeRecord.filter(Column("parentWorktreeID") == parentArg)
-            } else {
-                // One top-level group per repo, and one for the scratch rows.
-                let repoID = carried[0].repoID
-                guard carried.allSatisfy({ $0.repoID == repoID }) else {
-                    throw WorktreeMoveError.mixedGroups
-                }
-                groupRequest = WorktreeRecord.all().filter(
-                    sql: "parentWorktreeID IS NULL AND repoID IS ? AND status != ?",
-                    arguments: [repoID, WorktreeStatus.main.rawValue])
+            if record.status == WorktreeStatus.main.rawValue {
+                throw WorktreeMoveError.carriesMain
             }
-            let group = try groupRequest
-                .order(Column("sortOrder").asc, Column("createdAt").asc, Column("id").asc)
-                .fetchAll(db)
-            let groupIDs = group.compactMap { UUID(uuidString: $0.id) }
-
-            if let before {
-                if seen.contains(before) {
-                    throw WorktreeMoveError.beforeIsCarried
+            if let parentID = newParentID {
+                if record.repoID == nil {
+                    throw WorktreeMoveError.scratchCannotNest
                 }
-                if !groupIDs.contains(before) {
-                    throw WorktreeMoveError.beforeNotInGroup
-                }
+                try Self.validateParent(db, worktreeID: worktreeID, parentID: parentID)
             }
+            carried.append(record)
+        }
 
-            let ordered = SiblingPlacement.place(group: groupIDs, carried: carriedIDs, before: before)
+        let parentArg = newParentID?.uuidString
+        let groupRequest: QueryInterfaceRequest<WorktreeRecord>
+        if let parentArg {
+            groupRequest = WorktreeRecord.filter(Column("parentWorktreeID") == parentArg)
+        } else {
+            // One top-level group per repo, and one for the scratch rows.
+            let repoID = carried[0].repoID
+            guard carried.allSatisfy({ $0.repoID == repoID }) else {
+                throw WorktreeMoveError.mixedGroups
+            }
+            groupRequest = WorktreeRecord.all().filter(
+                sql: "parentWorktreeID IS NULL AND repoID IS ? AND status != ?",
+                arguments: [repoID, WorktreeStatus.main.rawValue])
+        }
+        let group = try groupRequest
+            .order(Column("sortOrder").asc, Column("createdAt").asc, Column("id").asc)
+            .fetchAll(db)
+        let groupIDs = group.compactMap { UUID(uuidString: $0.id) }
 
-            let currentOrder = Dictionary(
-                group.map { ($0.id, $0.sortOrder) }, uniquingKeysWith: { first, _ in first })
-            let carriedByID = Dictionary(
-                carried.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for (sortOrder, worktreeID) in ordered.enumerated() {
-                let key = worktreeID.uuidString
-                if let record = carriedByID[key] {
-                    let reparentsARemoteRow = record.parentWorktreeID != parentArg
-                        && record.location == "remote"
-                    if reparentsARemoteRow {
-                        try db.execute(
-                            sql: """
-                                UPDATE worktree
-                                SET parentWorktreeID = ?, sortOrder = ?, remote_parent_assigned = 1
-                                WHERE id = ?
-                                """,
-                            arguments: [parentArg, sortOrder, key]
-                        )
-                    } else {
-                        try db.execute(
-                            sql: "UPDATE worktree SET parentWorktreeID = ?, sortOrder = ? WHERE id = ?",
-                            arguments: [parentArg, sortOrder, key]
-                        )
-                    }
-                } else if currentOrder[key] != sortOrder {
+        if let before {
+            if seen.contains(before) {
+                throw WorktreeMoveError.beforeIsCarried
+            }
+            if !groupIDs.contains(before) {
+                throw WorktreeMoveError.beforeNotInGroup
+            }
+        }
+
+        let ordered = SiblingPlacement.place(group: groupIDs, carried: carriedIDs, before: before)
+
+        let currentOrder = Dictionary(
+            group.map { ($0.id, $0.sortOrder) }, uniquingKeysWith: { first, _ in first })
+        let carriedByID = Dictionary(
+            carried.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (sortOrder, worktreeID) in ordered.enumerated() {
+            let key = worktreeID.uuidString
+            if let record = carriedByID[key] {
+                let reparentsARemoteRow = record.parentWorktreeID != parentArg
+                    && record.location == "remote"
+                if reparentsARemoteRow {
                     try db.execute(
-                        sql: "UPDATE worktree SET sortOrder = ? WHERE id = ?",
-                        arguments: [sortOrder, key]
+                        sql: """
+                            UPDATE worktree
+                            SET parentWorktreeID = ?, sortOrder = ?, remote_parent_assigned = 1
+                            WHERE id = ?
+                            """,
+                        arguments: [parentArg, sortOrder, key]
+                    )
+                } else {
+                    try db.execute(
+                        sql: "UPDATE worktree SET parentWorktreeID = ?, sortOrder = ? WHERE id = ?",
+                        arguments: [parentArg, sortOrder, key]
                     )
                 }
+            } else if currentOrder[key] != sortOrder {
+                try db.execute(
+                    sql: "UPDATE worktree SET sortOrder = ? WHERE id = ?",
+                    arguments: [sortOrder, key]
+                )
+            }
+        }
+
+        // Renumbered above, but no client lists an archived row.
+        let archivedRaw = WorktreeStatus.archived.rawValue
+        let archived = Set((group + carried)
+            .filter { $0.status == archivedRaw }
+            .compactMap { UUID(uuidString: $0.id) })
+        let entries = ordered.enumerated().compactMap { sortOrder, worktreeID -> WorktreeOrderEntry? in
+            guard !archived.contains(worktreeID) else { return nil }
+            return WorktreeOrderEntry(
+                worktreeID: worktreeID, parentWorktreeID: newParentID, sortOrder: sortOrder)
+        }
+        let reparented = carried.contains { $0.parentWorktreeID != parentArg }
+        return WorktreeMoveManyOutcome(entries: entries, reparented: reparented)
+    }
+
+    /// Move a worktree's direct nested worktrees with status active or
+    /// creating into its place, in one write transaction, and return one
+    /// `moveMany` outcome per destination group. The archive's
+    /// `moveNestedUp` (`WorktreeArchiveParams.moveNestedUp`) calls it once
+    /// every guard that can refuse the archive has passed.
+    ///
+    /// The rows move in their current order (`sortOrder`, `createdAt`, ID),
+    /// through `moveMany`'s placement:
+    /// - **A nested row** – its nested worktrees go under its own parent, just
+    ///   before it, in one group.
+    /// - **A top-level row** – they go to the top level, just before it. A
+    ///   top-level group is one repo's, so the nested worktrees are split by
+    ///   repo, keeping their order: those from the row's own repo go before
+    ///   it, and those from each other repo go to the end of that repo's top
+    ///   level, where the row's place does not exist.
+    ///
+    /// Archived nested rows keep their parent link; `nullOrphanedParents`
+    /// moves one to the top level if it is revived later. Rows below the
+    /// moved ones keep their parent. A moved remote row spends its adoption
+    /// assignment, as every `moveMany` reparent does. No nested worktree to
+    /// move returns `[]` and writes nothing.
+    public func moveNestedIntoPlace(of worktreeID: UUID) async throws -> [WorktreeMoveManyOutcome] {
+        try await writer.write { db in
+            guard let row = try WorktreeRecord.fetchOne(db, key: worktreeID.uuidString) else {
+                throw WorktreeMoveError.worktreeNotFound
+            }
+            let nested = try WorktreeRecord
+                .filter(Column("parentWorktreeID") == worktreeID.uuidString)
+                .filter([WorktreeStatus.active.rawValue, WorktreeStatus.creating.rawValue]
+                    .contains(Column("status")))
+                .order(Column("sortOrder").asc, Column("createdAt").asc, Column("id").asc)
+                .fetchAll(db)
+            guard !nested.isEmpty else { return [] }
+
+            if let parentID = row.parentWorktreeID.flatMap(UUID.init(uuidString:)) {
+                return [try Self.moveMany(
+                    in: db, worktreeIDs: nested.compactMap { UUID(uuidString: $0.id) },
+                    newParentID: parentID, before: worktreeID)]
             }
 
-            // Renumbered above, but no client lists an archived row.
-            let archivedRaw = WorktreeStatus.archived.rawValue
-            let archived = Set((group + carried)
-                .filter { $0.status == archivedRaw }
-                .compactMap { UUID(uuidString: $0.id) })
-            let entries = ordered.enumerated().compactMap { sortOrder, worktreeID -> WorktreeOrderEntry? in
-                guard !archived.contains(worktreeID) else { return nil }
-                return WorktreeOrderEntry(
-                    worktreeID: worktreeID, parentWorktreeID: newParentID, sortOrder: sortOrder)
+            // Split by repo, in first-seen order, each keeping its rows' order.
+            var groups: [(repoID: String?, ids: [UUID])] = []
+            for record in nested {
+                guard let id = UUID(uuidString: record.id) else { continue }
+                if let index = groups.firstIndex(where: { $0.repoID == record.repoID }) {
+                    groups[index].ids.append(id)
+                } else {
+                    groups.append((repoID: record.repoID, ids: [id]))
+                }
             }
-            let reparented = carried.contains { $0.parentWorktreeID != parentArg }
-            return WorktreeMoveManyOutcome(entries: entries, reparented: reparented)
+            return try groups.map { group in
+                try Self.moveMany(
+                    in: db, worktreeIDs: group.ids, newParentID: nil,
+                    before: group.repoID == row.repoID ? worktreeID : nil)
+            }
         }
     }
 
