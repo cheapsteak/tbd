@@ -25,8 +25,9 @@ public struct GhosttyAppearance: @unchecked Sendable, Equatable {
         case block, underline, bar
     }
 
-    /// The terminal font. Bold and italic come from its family, and bold in a family with no bold
-    /// face is drawn as a fake bold (see `FontSet`).
+    /// The terminal font. Bold and italic come from its family. Bold with no heavier face in the
+    /// family, as when the family has no bold face or this font is a bold face, is drawn as a fake
+    /// bold (see `FontSet`).
     public var font: NSFont
     /// Draws glyphs at the font's own stroke weight, as SwiftTerm does with font smoothing off.
     /// False draws them heavier, with CoreText's stem darkening (`GlyphRasterizer.thicken`), as

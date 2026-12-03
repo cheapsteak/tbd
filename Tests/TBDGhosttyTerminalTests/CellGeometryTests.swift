@@ -100,7 +100,7 @@ struct CellGeometryTests {
             let rasterizer = GlyphRasterizer(fontSet: fontSet, metrics: metrics)
             for character in characters {
                 let shaped = shaper.shape(character, style: style)
-                let glyph = try #require(rasterizer.rasterize(shaped), "\(name) drew no \(character)")
+                let glyph = try #require(rasterizer.rasterize(shaped, style: style), "\(name) drew no \(character)")
                 let inkWidth = glyph.width - 2 * rasterizer.padding
                 try #require(inkWidth > metrics.width,
                              "\(name) \(style) \(character) spans \(inkWidth) px, no wider than its \(metrics.width) px cell")
@@ -114,7 +114,7 @@ struct CellGeometryTests {
         let menlo = FontSet(font: try #require(NSFont(name: "Menlo", size: 12)), scale: 2)
         let metrics = CellMetrics(fontSet: menlo)
         let rasterizer = GlyphRasterizer(fontSet: menlo, metrics: metrics)
-        let italic = try #require(rasterizer.rasterize(GraphemeShaper(fontSet: menlo).shape("W", style: .italic)))
+        let italic = try #require(rasterizer.rasterize(GraphemeShaper(fontSet: menlo).shape("W", style: .italic), style: .italic))
         let overhang = italic.width - 2 * rasterizer.padding - metrics.width
         #expect(overhang > 1, "Menlo's italic W overhangs its cell by only \(overhang) px")
     }
@@ -134,7 +134,7 @@ struct CellGeometryTests {
             let fontName: String = shaped.fontName
             try #require(fontName != monacoName, "Monaco drew \(symbol) itself, not a fallback")
             try #require(!shaped.isColor, "\(symbol) came from a colour font, \(fontName)")
-            let glyph = try #require(rasterizer.rasterize(shaped), "\(fontName) drew no \(symbol)")
+            let glyph = try #require(rasterizer.rasterize(shaped, style: .regular), "\(fontName) drew no \(symbol)")
             let inkWidth = glyph.width - 2 * rasterizer.padding
             try #require(inkWidth > metrics.width,
                          "\(symbol) from \(fontName) spans \(inkWidth) px, no wider than its \(metrics.width) px cell")
@@ -160,7 +160,7 @@ struct CellGeometryTests {
         try #require(emoji.isColor, "the emoji came from \(emoji.fontName), not a colour font")
 
         for (label, grapheme, span) in [("中 at twice its size in two cells", wide, 2), ("😀 in one cell", emoji, 1)] {
-            let glyph = try #require(rasterizer.rasterize(grapheme), "\(label) drew nothing")
+            let glyph = try #require(rasterizer.rasterize(grapheme, style: .regular), "\(label) drew nothing")
             let inkWidth = glyph.width - 2 * rasterizer.padding
             #expect(glyph.appliedScale < 1, "\(label) was not scaled")
             #expect(inkWidth <= metrics.width * span,
@@ -181,7 +181,7 @@ struct CellGeometryTests {
         let tripled = ShapedGrapheme(font: CTFontCreateCopyWithAttributes(regular, CTFontGetSize(regular) * 3, nil, nil),
                                      glyphs: shaped.glyphs, isColor: false, cellSpan: 1)
 
-        let glyph = try #require(rasterizer.rasterize(tripled), "the enlarged W drew nothing")
+        let glyph = try #require(rasterizer.rasterize(tripled, style: .regular), "the enlarged W drew nothing")
         let inkWidth = glyph.width - 2 * rasterizer.padding
         let limit = Int(GlyphRasterizer.narrowTextOverhang) * metrics.width
         #expect(glyph.appliedScale < 1, "a W three times its size was not scaled")
@@ -201,7 +201,7 @@ struct CellGeometryTests {
         let rasterizer = GlyphRasterizer(fontSet: fontSet, metrics: metrics)
 
         let ideograph = shaper.shape("中", cellSpan: 2)
-        let wide = try #require(rasterizer.rasterize(ideograph), "中 drew nothing")
+        let wide = try #require(rasterizer.rasterize(ideograph, style: .regular), "中 drew nothing")
         let wideScale: CGFloat = wide.appliedScale
         try #require(wideScale == 1, "中 was scaled by \(wideScale), which this case does not cover")
         let advance = advanceWidth(of: ideograph)
@@ -214,7 +214,7 @@ struct CellGeometryTests {
 
         // A narrow glyph whose advance is far from its cell's width, so centring would move it.
         let corner = shaper.shape("\u{23BF}", cellSpan: 1)
-        let narrow = try #require(rasterizer.rasterize(corner), "U+23BF drew nothing")
+        let narrow = try #require(rasterizer.rasterize(corner, style: .regular), "U+23BF drew nothing")
         let narrowScale: CGFloat = narrow.appliedScale
         try #require(narrowScale == 1, "U+23BF was scaled by \(narrowScale), which this case does not cover")
         let cornerAdvance = advanceWidth(of: corner)

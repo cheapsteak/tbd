@@ -4,13 +4,18 @@
 // TBD bundles no fonts: the caller hands in the `NSFont` it already shows terminals in, and this
 // builds that face plus its bold, italic and bold-italic siblings at device-pixel size.
 //
-// Each style is drawn in the family's own face for it where the family has one. Where it has no
-// bold face, bold is a fake bold, as iTerm2 draws it: the glyph is drawn twice, the second time
-// `fakeBoldShift` device pixels to the right (`GlyphRasterizer` does the drawing). Italic is never
-// faked: a family with no italic face draws italic upright. Bold italic takes the family's
-// bold-italic face, else its bold face, upright, else its italic face as a fake bold, else the
-// regular face as a fake bold. Monaco, TBD's default font, has only a regular face, so all four of
-// its styles are that face, and its bold and bold italic are fake bolds.
+// Each style is drawn in the family's own face for it where the family has one. Bold is drawn
+// heavier than the face it would otherwise be: in the family's bold face, or, where the family has
+// nothing heavier, as a fake bold, as iTerm2 draws it. A fake bold draws each glyph twice, the
+// second time `fakeBoldShift` device pixels to the right (`GlyphRasterizer` does the drawing). That
+// holds whether or not the face is bold itself, so a bold face chosen as the terminal's font, which
+// has nothing heavier, draws its bold text as a fake bold, and bold still stands out from regular.
+// Italic is never faked: a family with no italic face draws italic upright. Bold italic takes the
+// family's bold-italic face, else its bold face, upright, else its italic face as a fake bold, else
+// the regular face as a fake bold. Monaco, TBD's default font, has only a regular face, so all four
+// of its styles are that face, and its bold and bold italic are fake bolds. Menlo Bold as the
+// terminal's font draws bold as a fake bold of itself, italic in Menlo Bold Italic, and bold italic
+// as a fake bold of Menlo Bold Italic.
 
 import AppKit
 import CoreText
@@ -114,20 +119,30 @@ final class FontSet {
 
     /// The face `style` is drawn in, and whether it is a fake bold, in the order the file header
     /// gives: the family's own face for the style; for bold italic, its bold face; otherwise the
-    /// nearest face it has, made bold by drawing twice when bold is wanted. A face that is already
-    /// bold, such as a bold face chosen as the terminal's regular font, is never drawn twice.
+    /// nearest face it has, made bold by drawing twice when bold is wanted. A bold style with no
+    /// heavier face is a fake bold even where its face is bold already, as for a bold face chosen
+    /// as the terminal's regular font.
     @MainActor
     private static func face(for style: FontStyle, of font: NSFont) -> (face: NSFont, fakeBold: Bool) {
-        if let own = sibling(of: font, adding: style.fontTraitMask) { return (own, false) }
         switch style {
-        case .regular, .italic:
+        case .regular:
             return (font, false)
+        case .italic:
+            return (sibling(of: font, adding: .italicFontMask) ?? font, false)
         case .bold:
-            return (font, !isBoldFace(font))
-        case .boldItalic:
             if let bold = sibling(of: font, adding: .boldFontMask) { return (bold, false) }
-            let italic = sibling(of: font, adding: .italicFontMask) ?? font
-            return (italic, !isBoldFace(italic))
+            return (font, true)
+        case .boldItalic:
+            let italic = sibling(of: font, adding: .italicFontMask)
+            // Asked for a bold font with italic and bold added, `NSFontManager` returns the font's
+            // italic face, as it does for italic alone: Menlo Bold Italic for Menlo Bold. That
+            // face is no heavier than italic text, so it is not a bold-italic face here.
+            if let boldItalic = sibling(of: font, adding: style.fontTraitMask),
+               boldItalic.fontName != italic?.fontName {
+                return (boldItalic, false)
+            }
+            if let bold = sibling(of: font, adding: .boldFontMask) { return (bold, false) }
+            return (italic ?? font, true)
         }
     }
 
@@ -147,11 +162,6 @@ final class FontSet {
         return converted.fontName == font.fontName ? nil : converted
     }
 
-    @MainActor
-    private static func isBoldFace(_ font: NSFont) -> Bool {
-        NSFontManager.shared.traits(of: font).contains(.boldFontMask)
-    }
-
     // MARK: - Lookup
 
     /// The face `style` is drawn in: the family's face for it, or the nearest one it has (see the
@@ -160,10 +170,13 @@ final class FontSet {
         faces[style] ?? regular
     }
 
-    /// True when `style` is a fake bold: its face is not a bold face, so `GlyphRasterizer` draws
-    /// each of its glyphs twice, the second time `fakeBoldShift` device pixels to the right. It
-    /// holds for every glyph drawn in the style, one from a fallback font included, except colour
-    /// glyphs, which are bitmaps and are drawn once.
+    /// True when `style` is a fake bold: it is bold and the family has no heavier face to draw it
+    /// in (see the file header), so `GlyphRasterizer` draws each of its glyphs twice, the second
+    /// time `fakeBoldShift` device pixels to the right. It holds for every glyph drawn in the
+    /// style, one from a fallback font included, with two exceptions, each drawn once: colour
+    /// glyphs, which are bitmaps; and box-drawing characters, block elements and the Powerline
+    /// separators, which `BoxSprites` draws to fit the cell in place of the font's glyphs, one
+    /// sprite for every style, so they never reach the rasterizer.
     func drawsFakeBold(_ style: FontStyle) -> Bool {
         fakeBoldStyles.contains(style)
     }

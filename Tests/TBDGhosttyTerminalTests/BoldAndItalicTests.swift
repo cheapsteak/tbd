@@ -14,8 +14,8 @@ private let monacoInstalled = NSFont(name: "Monaco", size: 12) != nil
 private let monacoNotInstalled: Comment = "Monaco is not installed"
 
 /// Bold and italic text: each style in the family's own face for it where the family has one, a
-/// fake bold where it has no bold face, as iTerm2 draws one, italic never faked, and bold text in
-/// the bright palette colour.
+/// fake bold where it has no heavier face for bold, as iTerm2 draws one, italic never faked, and
+/// bold text in the bright palette colour.
 ///
 /// Main actor, because a `FontSet` is built there, as is the `NSFontManager` these tests ask which
 /// faces a family has.
@@ -27,11 +27,12 @@ struct BoldAndItalicTests {
     /// Each style is drawn in the family's own face for it, the font converted by `NSFontManager`
     /// with the style's traits, where the family has one. Bold italic in a family without that
     /// face is drawn in its bold face, upright, else its italic face, else its regular face. Bold is
-    /// a fake bold exactly where the face it is drawn in is not a bold face. Nothing is slanted to
-    /// stand in for a missing italic. Covered: Menlo, which has all four faces; Monaco, TBD's
-    /// default, which has only a regular one; the system monospaced font, whose bold is its
-    /// semibold; Menlo Bold chosen as the regular font, which is bold already; and, where it is
-    /// installed, PT Mono, which has a bold face and no italic.
+    /// a fake bold exactly where the family has no heavier face to draw it in, whether or not the
+    /// face it is drawn in is bold already. Nothing is slanted to stand in for a missing italic.
+    /// Covered: Menlo, which has all four faces; Monaco, TBD's default, which has only a regular
+    /// one; the system monospaced font, whose bold is its semibold; Menlo Bold chosen as the
+    /// regular font, which has nothing heavier, so its bold and bold italic are fake bolds; and,
+    /// where it is installed, PT Mono, which has a bold face and no italic.
     @Test(.enabled(if: monacoAndMenloInstalled, monacoOrMenloNotInstalled))
     func eachStyleIsDrawnInTheFamilysFaceOrAsAFakeBold() throws {
         var fonts: [NSFont] = [NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)]
@@ -71,9 +72,12 @@ struct BoldAndItalicTests {
         #expect(systemFakeBolds == [false, false, false, false],
                 "the system monospaced font's fake bolds are \(systemFakeBolds)")
         let menloBold = FontSet(font: try #require(NSFont(name: "Menlo-Bold", size: 12)), scale: 2)
+        let menloBoldFaces: [String] = FontStyle.allCases.map { menloBold.postScriptName(for: $0) }
+        #expect(menloBoldFaces == ["Menlo-Bold", "Menlo-Bold", "Menlo-BoldItalic", "Menlo-BoldItalic"],
+                "Menlo Bold as the regular font has faces \(menloBoldFaces)")
         let menloBoldFakeBolds: [Bool] = FontStyle.allCases.map { menloBold.drawsFakeBold($0) }
-        #expect(menloBoldFakeBolds == [false, false, false, false],
-                "Menlo Bold as the regular font has fake bolds \(menloBoldFakeBolds)")
+        #expect(menloBoldFakeBolds == [false, true, false, true],
+                "Menlo Bold as the regular font has fake bolds \(menloBoldFakeBolds), regular to bold italic")
         if let ptMonoFont = NSFont(name: "PTMono-Regular", size: 12) {
             let ptMono = FontSet(font: ptMonoFont, scale: 2)
             let ptMonoFaces: [String] = FontStyle.allCases.map { ptMono.postScriptName(for: $0) }
@@ -227,6 +231,48 @@ struct BoldAndItalicTests {
         }
     }
 
+    /// A wide glyph whose ink is wider than its two cells is scaled to fit them, and in a fake-bold
+    /// cell the second draw's one-pixel shift is part of what has to fit. The glyph is centred with
+    /// the shift counted, so its bitmap stays within its two cells and the padding around them, and
+    /// its ink is centred in them to within a pixel. CJK ideographs from Monaco's fallback font
+    /// fit their cells as drawn, so here they are drawn one and a half and two times their size,
+    /// as `aWideOrColourGlyphIsScaledToFitItsCells` enlarges one.
+    @Test(.enabled(if: monacoInstalled, monacoNotInstalled))
+    func aScaledWideGlyphInAFakeBoldCellIsCentredInItsCells() throws {
+        let fontSet = FontSet(font: try #require(NSFont(name: "Monaco", size: 12)), scale: 2)
+        let metrics = CellMetrics(fontSet: fontSet)
+        let shaper = GraphemeShaper(fontSet: fontSet)
+        let rasterizer = GlyphRasterizer(fontSet: fontSet, metrics: metrics)
+        let slotWidth: Int = metrics.width * 2
+        let padding: Int = rasterizer.padding
+        let ideographs: [Character] = ["中", "一"]
+        let enlargements: [CGFloat] = [1.5, 2]
+        for ideograph in ideographs {
+            let shaped = shaper.shape(ideograph, style: .bold, cellSpan: 2)
+            let fontName: String = shaped.fontName
+            try #require(!shaped.isColor, "\(ideograph) came from a colour font, \(fontName)")
+            for enlargement in enlargements {
+                let enlarged = CTFontCreateCopyWithAttributes(shaped.font, CTFontGetSize(shaped.font) * enlargement, nil, nil)
+                let grapheme = ShapedGrapheme(font: enlarged, glyphs: shaped.glyphs, isColor: false, cellSpan: 2)
+                let label = "bold \(ideograph) from \(fontName) at \(enlargement) times its size"
+                let bold = try #require(rasterizer.rasterize(grapheme, style: .bold), "\(label) drew nothing")
+                let scale: CGFloat = bold.appliedScale
+                try #require(scale < 1, "\(label) was not scaled, which this case does not cover")
+                let left: Int = bold.bearingX
+                let right: Int = bold.bearingX + bold.width
+                #expect(left >= -padding,
+                        "\(label)'s bitmap starts at \(left) px, left of its cells and their \(padding) px of padding")
+                #expect(right <= slotWidth + padding,
+                        "\(label)'s bitmap ends at \(right) px, right of its \(slotWidth) px cells and their \(padding) px of padding")
+                let ink = try #require(inkedColumns(bold), "\(label) has no ink")
+                // Twice the ink's centre, in pixels from the cells' left edge, so it stays whole.
+                let inkCentreTwice: Int = 2 * left + ink.lowerBound + ink.upperBound + 1
+                #expect(abs(inkCentreTwice - slotWidth) <= 2,
+                        "\(label)'s ink is centred \(Double(inkCentreTwice) / 2) px into its \(slotWidth) px cells, more than a pixel from their centre")
+            }
+        }
+    }
+
     /// A colour glyph is a bitmap and is drawn once in any style: in Monaco, whose bold is a fake
     /// bold, a bold emoji is the regular one, pixel for pixel, while a bold letter is not its
     /// regular glyph.
@@ -247,6 +293,35 @@ struct BoldAndItalicTests {
 
         let letter = try regularAndBold("W", shaper: shaper, rasterizer: rasterizer, label: "Monaco 12 pt")
         #expect(letter.bold != letter.regular, "Monaco's bold W is its regular glyph, so the emoji shows nothing")
+    }
+
+    /// The glyph cache draws each cell in the cell's own style, so a fake bold reaches the atlas: in
+    /// Monaco, whose bold is a fake bold, the bold `W` the cache packs is one pixel wider than its
+    /// regular `W` at 2x, with the same bearing and top, and its pixels are the rasterizer's fake
+    /// bold `W`. The cache has no Metal device here; its atlas keeps the pixels in a CPU buffer.
+    @Test(.enabled(if: monacoInstalled, monacoNotInstalled))
+    func theGlyphCacheDrawsAFakeBoldCellAsAFakeBold() throws {
+        let fontSet = FontSet(font: try #require(NSFont(name: "Monaco", size: 12)), scale: 2)
+        try #require(fontSet.drawsFakeBold(.bold), "Monaco's bold is not a fake bold")
+        let cache = GlyphCache(fontSet: fontSet, device: nil)
+        let letter: Character = "W"
+        let regular = try #require(cache.glyph(for: letter, style: .regular), "the cache drew no \(letter)")
+        let bold = try #require(cache.glyph(for: letter, style: .bold), "the cache drew no bold \(letter)")
+        let boldSize: [Int] = [bold.slot.width, bold.slot.height, bold.bearingX, bold.bearingTop]
+        let wantedSize: [Int] = [regular.slot.width + 1, regular.slot.height, regular.bearingX, regular.bearingTop]
+        #expect(boldSize == wantedSize,
+                "the cached bold \(letter)'s width, height, bearing and top are \(boldSize), not \(wantedSize)")
+
+        let drawn = try #require(cache.rasterizer.rasterize(cache.shaper.shape(letter, style: .bold), style: .bold),
+                                 "the cache's rasterizer drew no bold \(letter)")
+        let slot = bold.slot
+        var packed: [UInt8] = []
+        for y in slot.y..<(slot.y + slot.height) {
+            for x in slot.x..<(slot.x + slot.width) {
+                packed += cache.grayscale.stagedPixel(x: x, y: y)
+            }
+        }
+        #expect(packed == drawn.pixels, "the cached bold \(letter)'s pixels are not the rasterizer's fake bold \(letter)")
     }
 
     // MARK: - Colour
