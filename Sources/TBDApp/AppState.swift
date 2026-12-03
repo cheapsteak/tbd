@@ -1181,6 +1181,10 @@ final class AppState {
     /// daemon before a commit, or another writer's delta, cannot snap the rows
     /// back. See `AppState+WorktreeMoves.swift`.
     @ObservationIgnored var pendingWorktreeMoves: [PendingWorktreeMove] = []
+    /// The task sending each of this app's `worktree.moveMany` calls, by
+    /// move ID, until its reply or failure is settled, so a caller can wait
+    /// for the drags it raced (`waitForWorktreeMovesInFlight`).
+    @ObservationIgnored var worktreeMoveTasks: [UUID: Task<Void, Never>] = [:]
     /// The number the next `refreshWorktrees` fetch gets when it is sent.
     @ObservationIgnored var nextWorktreeFetchNumber: UInt64 = 0
     /// A fetch numbered below this was sent before a move's RPC succeeded, so

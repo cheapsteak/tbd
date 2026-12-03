@@ -719,10 +719,10 @@ extension AppState {
     /// (or "Up One Level") and the shortcut chooser's matching button: the
     /// daemon moves the row's direct nested worktrees into its place after
     /// the guards that refuse the row before it changes anything, so the
-    /// refusals this method offers back to the user move nothing. A later
-    /// failure, including a Closed Terminals mark that cannot be written,
-    /// leaves them moved and the row active. A retry after either offer
-    /// sends it again. On success the app moves those nested
+    /// refusals this method offers back to the user move nothing, and a
+    /// retry after either offer sends the field again. A later failure,
+    /// including a Closed Terminals mark that cannot be written, leaves them
+    /// moved and the row active. On success the app moves those nested
     /// worktrees in its own lists too (`moveNestedIntoPlaceLocally`) before
     /// the row leaves them. A scratch space ignores it, as the scratch
     /// archive does.

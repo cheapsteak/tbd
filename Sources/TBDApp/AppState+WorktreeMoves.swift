@@ -80,7 +80,9 @@ extension AppState {
             "worktree.moveMany \(moveID, privacy: .public): \(ids.count, privacy: .public) row(s) under \(newParentID?.uuidString ?? "top level", privacy: .public) before \(before?.uuidString ?? "end", privacy: .public)")
         let params = WorktreeMoveManyParams(
             moveID: moveID, worktreeIDs: ids, newParentID: newParentID, beforeWorktreeID: before)
-        Task { [weak self] in
+        // Stored before the task can run: it starts only once this turn of
+        // the main actor ends.
+        worktreeMoveTasks[moveID] = Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.worktreeMoveManySender(params)
@@ -88,8 +90,19 @@ extension AppState {
             } catch {
                 await self.worktreeMoveFailed(moveID, snapshot: snapshot, name: name, error: error)
             }
+            self.worktreeMoveTasks[moveID] = nil
         }
         return moveID
+    }
+
+    /// Waits until every `worktree.moveMany` this app had sent when called
+    /// has been settled (`worktreeMoveTasks`): the daemon committed it, or
+    /// it failed and its rows went back. Returns at once when none is in
+    /// flight.
+    func waitForWorktreeMovesInFlight() async {
+        for task in Array(worktreeMoveTasks.values) {
+            await task.value
+        }
     }
 
     /// The RPC replied, so the daemon has committed the move. Fetches sent
