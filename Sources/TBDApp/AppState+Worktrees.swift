@@ -717,10 +717,12 @@ extension AppState {
     ///
     /// `moveNestedUp` is the row menu's "Archive, Move Nested to Top Level"
     /// (or "Up One Level") and the shortcut chooser's matching button: the
-    /// daemon moves the row's direct nested worktrees into its place once
-    /// every guard that can refuse the row has passed, so the refusals this
-    /// method offers back to the user move nothing. A retry after either
-    /// offer sends it again. On success the app moves those nested
+    /// daemon moves the row's direct nested worktrees into its place after
+    /// the guards that refuse the row before it changes anything, so the
+    /// refusals this method offers back to the user move nothing. A later
+    /// failure, including a Closed Terminals mark that cannot be written,
+    /// leaves them moved and the row active. A retry after either offer
+    /// sends it again. On success the app moves those nested
     /// worktrees in its own lists too (`moveNestedIntoPlaceLocally`) before
     /// the row leaves them. A scratch space ignores it, as the scratch
     /// archive does.

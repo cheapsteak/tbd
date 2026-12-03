@@ -1378,8 +1378,12 @@ public struct WorktreeStore: Sendable {
     /// Move a worktree's direct nested worktrees with status active or
     /// creating into its place, in one write transaction, and return one
     /// `moveMany` outcome per destination group. The archive's
-    /// `moveNestedUp` (`WorktreeArchiveParams.moveNestedUp`) calls it once
-    /// every guard that can refuse the archive has passed.
+    /// `moveNestedUp` (`WorktreeArchiveParams.moveNestedUp`) calls it after
+    /// the guards that refuse the row before it changes anything (a local
+    /// worktree's uncommitted-changes check and a remote lane's guards among
+    /// them). Its transaction commits on its own, so a later failure of the
+    /// archive, including a Closed Terminals mark that cannot be written,
+    /// leaves the nested worktrees moved and the row active.
     ///
     /// The rows move in their current order (`sortOrder`, `createdAt`, ID),
     /// through `moveMany`'s placement:

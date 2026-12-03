@@ -1410,6 +1410,37 @@ struct ArchiveSelectionBulkRunTests {
         #expect(state.alertMessage == "Archived 1 of 2 worktrees.\n\nacme-second: Refused.")
     }
 
+    /// Only a run that holds a row asks where a target sits at its turn:
+    /// Archive Selection attempts a selected row wherever it has been
+    /// dragged. The child's turn waits for the grandchild's call, so the
+    /// drag lands before it.
+    @Test("a run with no held row still archives a row moved out from under its parent mid-run")
+    func aRowMovedMidRunIsStillArchived() async throws {
+        let (state, _, teardown) = makeState()
+        defer { teardown() }
+        let repo = Repo(path: "/tmp/acme", displayName: "acme")
+        let parent = row("acme-parent", repoID: repo.id, order: 0)
+        let child = row("acme-child", repoID: repo.id, parent: parent.id)
+        let grandchild = row("acme-grandchild", repoID: repo.id, parent: child.id)
+        state.repos = [repo]
+        state.worktrees = [repo.id: [parent, child, grandchild]]
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        let targets = [grandchild.id, child.id]
+        let run = Task { await state.archiveInBulk(targets) { try await gate.archive($0) } }
+
+        guard try await gate.waitForStarts(1) else { return }
+        let found = state.worktrees[repo.id]?.firstIndex { $0.id == child.id }
+        let index = try #require(found)
+        state.worktrees[repo.id]?[index].parentWorktreeID = nil
+
+        gate.open()
+        _ = await run.value
+        #expect(gate.started == targets)
+        #expect(state.findWorktree(id: child.id) == nil)
+        #expect(state.alertMessage == nil)
+    }
+
     @Test("a refused child holds back its parent, which is not sent to the daemon")
     func aRefusedChildHoldsBackItsParent() async {
         let (state, _, teardown) = makeState()
@@ -2140,6 +2171,84 @@ struct NestedArchiveCallSiteTests {
         #expect(state.findWorktree(id: parentID) == nil)
         #expect(state.selectionArchivePendingIDs.isEmpty)
         #expect(state.alertMessage == nil)
+    }
+
+    /// A nested row the user drags out of the subtree before its turn is
+    /// left where it went: no call, no line in a summary, and it holds back
+    /// no row above it, so the row itself is still archived. The child's
+    /// turn waits for the grandchild's call, so the drag lands before it;
+    /// two siblings would both start at once, with four slots free.
+    @Test("a nested row moved out of the subtree mid-run gets no call, and the row is still archived")
+    func archiveWithNestedSkipsARowMovedOutMidRun() async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let recorder = h.recorder
+        let parentID = h.parent.id
+        let childID = h.child.id
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        state.worktreeArchiver = { id, _, _, moveNestedUp in
+            recorder.worktreeCalls.append(id)
+            recorder.moveNestedUpSent.append(moveNestedUp)
+            guard id != parentID else { return }
+            try await gate.archive(id: id)
+        }
+
+        let run = Task { await state.archiveWithNested(id: parentID) }
+        guard try await gate.waitForStarts(1) else { return }
+        // The drag: the child, with the grandchild below it, to the top level.
+        let found = state.worktrees[h.repo.id]?.firstIndex { $0.id == childID }
+        let index = try #require(found)
+        state.worktrees[h.repo.id]?[index].parentWorktreeID = nil
+
+        gate.open()
+        await run.value
+        let expected = [h.grandchild.id, parentID]
+        #expect(recorder.worktreeCalls == expected)
+        #expect(state.findWorktree(id: childID) != nil)
+        #expect(state.findWorktree(id: parentID) == nil)
+        #expect(state.alertMessage == nil)
+        #expect(recorder.beeps == 0)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
+    }
+
+    /// The hold keeps this app's gestures off the row, not the daemon, so
+    /// the row can leave the lists, or turn up archived, while its nested
+    /// rows go. Then nothing is sent for it once they are done.
+    @Test("a row gone or archived while its nested rows go gets no call after them", arguments: [true, false])
+    func archiveWithNestedSkipsARowGoneMidRun(removed: Bool) async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let recorder = h.recorder
+        let parentID = h.parent.id
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        state.worktreeArchiver = { id, _, _, moveNestedUp in
+            recorder.worktreeCalls.append(id)
+            recorder.moveNestedUpSent.append(moveNestedUp)
+            guard id != parentID else { return }
+            try await gate.archive(id: id)
+        }
+
+        let run = Task { await state.archiveWithNested(id: parentID) }
+        guard try await gate.waitForStarts(1) else { return }
+        let found = state.worktrees[h.repo.id]?.firstIndex { $0.id == parentID }
+        let index = try #require(found)
+        if removed {
+            state.worktrees[h.repo.id]?.remove(at: index)
+        } else {
+            state.worktrees[h.repo.id]?[index].status = .archived
+        }
+
+        gate.open()
+        await run.value
+        let expected = [h.grandchild.id, h.child.id]
+        #expect(recorder.worktreeCalls == expected)
+        #expect(state.alertMessage == nil)
+        #expect(recorder.beeps == 0)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
     }
 
     @Test("a gesture while a bulk run goes archives nothing, not even the row, beeps, and holds nothing")

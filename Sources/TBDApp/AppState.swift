@@ -2814,8 +2814,10 @@ final class AppState {
     /// `worktree.archive` — injectable for the same reason as
     /// `worktreeMoveManySender`, so tests can count archive calls and script
     /// refusals without a daemon. `moveNestedUp` asks the daemon to move the
-    /// row's direct nested worktrees into its place once every guard has
-    /// passed; only the single-row archive ever sets it.
+    /// row's direct nested worktrees into its place after the guards that
+    /// refuse the row before it changes anything; a later failure, including
+    /// a Closed Terminals mark that cannot be written, leaves them moved and
+    /// the row active. Only the single-row archive ever sets it.
     @ObservationIgnored
     lazy var worktreeArchiver: @MainActor (
         _ id: UUID, _ force: Bool, _ discardUncommittedChanges: Bool, _ moveNestedUp: Bool

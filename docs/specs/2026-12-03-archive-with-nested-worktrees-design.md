@@ -101,12 +101,28 @@ the selection) and shows no alert. So does a scratch space (see
   refuses the single-row archive until its own call ends. The run also owns
   the row the user acted on, from its start until the row's own archive is
   sent, so neither the plain Archive nor the move choice can archive or move
-  that row while its nested rows go. The archive shortcut on a row the run
-  owns, or on any row while a run goes, plays `refusalBeep` and shows no
-  alert.
+  that row while its nested rows go. The archive shortcut plays
+  `refusalBeep` and shows no alert on a row the run owns, and on any row it
+  would ask about while a run goes, so no alert opens over a running
+  archive. On a row the run does not own and the shortcut would not ask
+  about, it takes the single-row archive during a run as at any other
+  time.
 - **The summary names the row.** When a nested row is not archived, the
   summary also lists the row the user acted on, as not archived because of the
   first nested row the summary lists, and counts it in the total.
+- **A nested row dragged out during the run.** The run archives only rows
+  that still sit below the row the user acted on when their turn comes, by
+  their parent links in the app's lists. A nested row the user drags out of
+  the subtree before its turn, to keep it, is left where it went: it is not
+  attempted, not counted, and holds back no row above it, as a row that has
+  left the sidebar by its turn. A row whose call has already started is
+  archived wherever it is dragged. Archive Selection acts on no single row,
+  so it attempts each selected row wherever it sits.
+- **The row archived elsewhere during the run.** The run keeps this app's
+  gestures off the row, not the daemon: the CLI can archive it once its
+  nested rows are gone. When the row has left the app's lists, or is
+  archived, by the time the nested rows are done, the app sends nothing for
+  it.
 
 ### Archive, Move Nested to Top Level
 
@@ -265,7 +281,10 @@ level (`WorktreeStore.nullOrphanedParents`).
   failure leaves the row unattempted and appears in the summary, which lists
   the row too. While the nested rows go, the plain Archive and the move choice
   on the row send nothing, and the row is archived once after the run. The
-  shortcut on a row a run owns shows no alert.
+  shortcut on a row a run owns shows no alert. A nested row moved out of the
+  subtree before its turn gets no call and the row is still archived, while
+  Archive Selection still archives a selected row moved mid-run. A row that
+  leaves the app's lists during the run gets no call.
 - **Parent resolution (`AppState`).** A row whose parent is not listed or is
   archived offers "Archive, Move Nested to Top Level".
 - **Daemon.**

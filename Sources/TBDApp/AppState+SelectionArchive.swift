@@ -209,11 +209,18 @@ extension AppState {
     /// lists before it (`SelectionArchive.nestedNotArchivedReason`), and
     /// counts it.
     ///
+    /// A run that holds a row archives only what still sits below it. A
+    /// target that no longer does at its turn (`isRow(_:below:)`), as one
+    /// the user dragged out of the subtree to keep it while the run went, is
+    /// treated as a row that has left the state: not attempted, not counted,
+    /// and holding back no parent. A run with no held row, as Archive
+    /// Selection's, attempts each target wherever it sits.
+    ///
     /// Returns whether every target is gone: true when the run went and
-    /// each target was archived or had left the state by its turn, false
-    /// when anything failed, was skipped or was not attempted, and false
-    /// when another run refused this one. `archiveWithNested(id:)` archives
-    /// its row only on true.
+    /// each target was archived or, by its turn, had left the state or the
+    /// held row's subtree; false when anything failed, was skipped or was
+    /// not attempted, and false when another run refused this one.
+    /// `archiveWithNested(id:)` archives its row only on true.
     @discardableResult
     func archiveInBulk(
         _ targetIDs: [UUID],
@@ -252,7 +259,10 @@ extension AppState {
                 // is free, or skip it if a nested worktree stayed.
                 while !lostConnection, let turn = schedule.nextTurn() {
                     let id = turn.id
-                    guard let worktree = findWorktree(id: id) else {
+                    // Gone from the state, or, in a run that holds a row,
+                    // moved out from below it: not this run's to archive.
+                    guard let worktree = findWorktree(id: id),
+                          heldRowID.map({ isRow(worktree, below: $0) }) ?? true else {
                         schedule.record(id, .vanished)
                         selectionArchivePendingIDs.remove(id)
                         continue
@@ -332,6 +342,23 @@ extension AppState {
         return false
     }
 
+    /// Whether `row` sits below row `ancestorID` now: some row on its chain
+    /// of parent links, followed through `findWorktree(id:)`, is
+    /// `ancestorID`. `ancestorID` itself need not resolve. A chain that
+    /// reaches a row with no parent, a parent that resolves to no row, or a
+    /// row it has already passed, as parent links that loop do, ends the
+    /// walk with false.
+    private func isRow(_ row: Worktree, below ancestorID: UUID) -> Bool {
+        var visited: Set<UUID> = [row.id]
+        var parentID = row.parentWorktreeID
+        while let id = parentID {
+            if id == ancestorID { return true }
+            guard visited.insert(id).inserted, let parent = findWorktree(id: id) else { return false }
+            parentID = parent.parentWorktreeID
+        }
+        return false
+    }
+
     // MARK: - Archiving a row with its nested worktrees
 
     /// The active and creating worktrees below `id`, at every depth, in the
@@ -380,16 +407,28 @@ extension AppState {
     /// is attempted only when every nested row is gone. A nested row the
     /// daemon refuses stays, holds back every row above it, and appears in
     /// the run's summary, which lists the row itself as not archived too;
-    /// the row is not sent. A second gesture while a bulk run goes is
-    /// refused by `archiveInBulk` with `refusalBeep`, and the row is not
-    /// sent either. While a nested row can never be archived
-    /// (`nestedArchiveBlocker`), nothing runs and `refusalBeep` sounds: the
-    /// menu item is disabled then, so only a subtree that changed under an
-    /// open menu reaches this.
+    /// the row is not sent. A nested row the user drags out from below the
+    /// row before its turn is left where it went, and counts as gone. While
+    /// another bulk run goes, nothing runs and `refusalBeep` sounds, as
+    /// `archiveInBulk` would refuse the run. While a nested row can never be
+    /// archived (`nestedArchiveBlocker`), nothing runs and `refusalBeep`
+    /// sounds too: the menu item is disabled then, so only a subtree that
+    /// changed under an open menu reaches this.
+    ///
+    /// The hold keeps this app's gestures off the row, not the daemon: the
+    /// CLI, say, can archive the row once its nested rows are gone. So the
+    /// row is sent only if it still resolves (`findWorktree(id:)`) and is
+    /// not archived when the run ends.
     func archiveWithNested(id: UUID) async {
         if let blocker = nestedArchiveBlocker(of: id) {
             logger.info(
                 "Refused archiving \(id, privacy: .public) with its nested worktrees: \(blocker.sentence, privacy: .public)")
+            refusalBeep()
+            return
+        }
+        guard !selectionArchiveInFlight else {
+            logger.info(
+                "Refused archiving \(id, privacy: .public) with its nested worktrees: another archive is running, so none was attempted")
             refusalBeep()
             return
         }
@@ -398,6 +437,10 @@ extension AppState {
         }
         guard allGone else {
             logger.info("Left \(id, privacy: .public) unarchived: not every nested worktree was archived")
+            return
+        }
+        guard let row = findWorktree(id: id), row.status != .archived else {
+            logger.info("Did not archive \(id, privacy: .public) after its nested worktrees: it was gone or archived by then")
             return
         }
         await archiveWorktree(id: id)
