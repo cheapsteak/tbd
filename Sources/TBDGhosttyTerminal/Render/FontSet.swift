@@ -4,10 +4,13 @@
 // TBD bundles no fonts: the caller hands in the `NSFont` it already shows terminals in, and this
 // builds that face plus its bold, italic and bold-italic siblings at device-pixel size.
 //
-// The siblings are the faces SwiftTerm draws with, found the way SwiftTerm finds them, and nothing
-// is synthesized: a family with no bold face draws bold at its regular weight, and one with no
-// italic draws italic upright, as in a SwiftTerm terminal. Monaco, TBD's default font, has only a
-// regular face, so all four of its styles are that face.
+// Each style is drawn in the family's own face for it where the family has one. Where it has no
+// bold face, bold is a fake bold, as iTerm2 draws it: the glyph is drawn twice, the second time
+// `fakeBoldShift` device pixels to the right (`GlyphRasterizer` does the drawing). Italic is never
+// faked: a family with no italic face draws italic upright. Bold italic takes the family's
+// bold-italic face, else its bold face, upright, else its italic face as a fake bold, else the
+// regular face as a fake bold. Monaco, TBD's default font, has only a regular face, so all four of
+// its styles are that face, and its bold and bold italic are fake bolds.
 
 import AppKit
 import CoreText
@@ -29,7 +32,8 @@ enum FontStyle: UInt8, CaseIterable, Sendable, Hashable {
         }
     }
 
-    /// The traits `NSFontManager` is asked to add to the regular face for this style.
+    /// The traits of this style's own face, which `NSFontManager` is asked to add to the regular
+    /// face.
     var fontTraitMask: NSFontTraitMask {
         var mask: NSFontTraitMask = []
         if isBold { mask.insert(.boldFontMask) }
@@ -52,9 +56,14 @@ final class FontSet {
     /// Point size the `CTFont`s are actually built at: `pointSize * scale`, so rasterization is
     /// pixel-exact and every metric is already in device pixels.
     let pixelSize: CGFloat
+    /// How far right, in device pixels, a fake bold's second draw lands (see `drawsFakeBold`): half
+    /// a point on a Retina screen, which is one pixel at 2x. At 1x it is zero, and the second draw
+    /// lands on the first, which darkens the glyph's anti-aliased edges and widens nothing.
+    let fakeBoldShift: CGFloat
 
     private let faces: [FontStyle: CTFont]
     private let regular: CTFont
+    private let fakeBoldStyles: Set<FontStyle>
     /// CTFont construction goes through one XPC connection; keep every construction on one side
     /// of this lock. `TerminalCellGeometry` builds its face under it too.
     static let coreTextLock = NSLock()
@@ -70,8 +79,7 @@ final class FontSet {
 
     // MARK: - Init
 
-    /// Main actor only, because the faces come from `NSFontManager`, an AppKit object SwiftTerm
-    /// also uses only there.
+    /// Main actor only, because the faces come from `NSFontManager`, an AppKit object.
     ///
     /// - Parameters:
     ///   - font: the regular face, at the point size terminals are shown in.
@@ -84,22 +92,16 @@ final class FontSet {
         self.scale = scale
         let pixelSize = pointSize * scale
         self.pixelSize = pixelSize
+        self.fakeBoldShift = scale > 1 ? 0.5 * scale : 0
 
         FontSet.coreTextLock.lock()
         let base = CTFontCreateCopyWithAttributes(font as CTFont, pixelSize, nil, nil)
         var faces: [FontStyle: CTFont] = [.regular: base]
-        // SwiftTerm's faces (adapted from SwiftTerm, MIT, Copyright (c) 2019-2026 Miguel de Icaza,
-        // Sources/SwiftTerm/Mac/MacTerminalView.swift `FontSet.init` at cheapsteak/SwiftTerm
-        // b4db5b0): the font converted to have the style's traits, which `NSFontManager` returns
-        // unchanged when the family has no face with all of them. So Monaco's bold is Monaco
-        // regular, and PT Mono's bold italic is PT Mono regular, though PT Mono has a bold.
-        // CoreText's own trait lookup, `CTFontCreateCopyWithSymbolicTraits`, agrees for Monaco,
-        // Menlo, SF Mono, Courier, PT Mono and Andale Mono, but over the 660 faces of one Mac's
-        // installed fonts it picked a different face for 140 of the 1,980 styles, Hiragino Sans'
-        // bold among them, so it is not used.
+        var fakeBoldStyles: Set<FontStyle> = []
         for style in FontStyle.allCases where style != .regular {
-            let face = NSFontManager.shared.convert(font, toHaveTrait: style.fontTraitMask)
-            faces[style] = CTFontCreateCopyWithAttributes(face as CTFont, pixelSize, nil, nil)
+            let choice = FontSet.face(for: style, of: font)
+            faces[style] = CTFontCreateCopyWithAttributes(choice.face as CTFont, pixelSize, nil, nil)
+            if choice.fakeBold { fakeBoldStyles.insert(style) }
         }
         let family = CTFontCopyFamilyName(base) as String
         FontSet.coreTextLock.unlock()
@@ -107,13 +109,63 @@ final class FontSet {
         self.resolvedFamily = family
         self.regular = base
         self.faces = faces
+        self.fakeBoldStyles = fakeBoldStyles
+    }
+
+    /// The face `style` is drawn in, and whether it is a fake bold, in the order the file header
+    /// gives: the family's own face for the style; for bold italic, its bold face; otherwise the
+    /// nearest face it has, made bold by drawing twice when bold is wanted. A face that is already
+    /// bold, such as a bold face chosen as the terminal's regular font, is never drawn twice.
+    @MainActor
+    private static func face(for style: FontStyle, of font: NSFont) -> (face: NSFont, fakeBold: Bool) {
+        if let own = sibling(of: font, adding: style.fontTraitMask) { return (own, false) }
+        switch style {
+        case .regular, .italic:
+            return (font, false)
+        case .bold:
+            return (font, !isBoldFace(font))
+        case .boldItalic:
+            if let bold = sibling(of: font, adding: .boldFontMask) { return (bold, false) }
+            let italic = sibling(of: font, adding: .italicFontMask) ?? font
+            return (italic, !isBoldFace(italic))
+        }
+    }
+
+    /// `font`'s sibling with `traits` added, or `nil` when its family has no such face.
+    ///
+    /// The lookup is adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza,
+    /// Sources/SwiftTerm/Mac/MacTerminalView.swift `FontSet.init` at cheapsteak/SwiftTerm b4db5b0).
+    /// `NSFontManager.convert(_:toHaveTrait:)` returns the font it was given, unchanged, when the
+    /// family has no face with all of `traits`, so a converted font with the same PostScript name
+    /// means there is none. CoreText's own trait lookup, `CTFontCreateCopyWithSymbolicTraits`, is
+    /// not used: it agrees with `NSFontManager` for Monaco, Menlo, SF Mono, Courier, PT Mono and
+    /// Andale Mono, but over the 660 faces of one Mac's installed fonts it picked a different face
+    /// for 140 of the 1,980 styles, Hiragino Sans' bold among them.
+    @MainActor
+    private static func sibling(of font: NSFont, adding traits: NSFontTraitMask) -> NSFont? {
+        let converted = NSFontManager.shared.convert(font, toHaveTrait: traits)
+        return converted.fontName == font.fontName ? nil : converted
+    }
+
+    @MainActor
+    private static func isBoldFace(_ font: NSFont) -> Bool {
+        NSFontManager.shared.traits(of: font).contains(.boldFontMask)
     }
 
     // MARK: - Lookup
 
-    /// The face for `style`: the regular face itself when the family has no face for it.
+    /// The face `style` is drawn in: the family's face for it, or the nearest one it has (see the
+    /// file header), which is the regular face itself when the family has only that.
     func font(for style: FontStyle) -> CTFont {
         faces[style] ?? regular
+    }
+
+    /// True when `style` is a fake bold: its face is not a bold face, so `GlyphRasterizer` draws
+    /// each of its glyphs twice, the second time `fakeBoldShift` device pixels to the right. It
+    /// holds for every glyph drawn in the style, one from a fallback font included, except colour
+    /// glyphs, which are bitmaps and are drawn once.
+    func drawsFakeBold(_ style: FontStyle) -> Bool {
+        fakeBoldStyles.contains(style)
     }
 
     /// PostScript name of a face.

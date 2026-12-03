@@ -4,12 +4,14 @@
 // Grayscale glyphs go into an 8-bit alpha bitmap, colour glyphs (Apple Color Emoji) into BGRA with
 // *premultiplied* alpha, matching the two atlas formats. Subpixel positioning is on with
 // quantization off, so a glyph drawn at a fractional pen position looks the same everywhere.
-// Every glyph is filled, never stroked, as SwiftTerm draws it: bold is heavier only where the
-// family has a bold face, so a family without one draws bold at its regular weight (see
-// `FontSet`). A colour or wide glyph that does not fit the grapheme's 1- or 2-cell box is uniformly
-// scaled down until it does — Apple Color Emoji at terminal sizes routinely overflows vertically.
-// Narrow text may overhang its cell instead (`narrowTextOverhang`), and a wide glyph is centred in
-// its two cells.
+// Every glyph is filled, never stroked. Bold in a family with a bold face is that face, drawn
+// once. Bold in a family without one is a fake bold, as iTerm2 draws it (see `FontSet`): the glyph
+// run is drawn a second time, `FontSet.fakeBoldShift` device pixels to the right, and the bitmap is
+// that much wider so the second draw's rightmost ink is kept. A colour glyph is a bitmap and is
+// drawn once in any style. A colour or wide glyph that does not fit the grapheme's 1- or 2-cell box
+// is uniformly scaled down until it does — Apple Color Emoji at terminal sizes routinely overflows
+// vertically. Narrow text may overhang its cell instead (`narrowTextOverhang`), and a wide glyph is
+// centred in its two cells.
 //
 // `thicken` turns on CoreText "font smoothing" for grayscale glyphs. On an alpha-only context that
 // is not LCD filtering but a stem-darkening pass (Ghostty's `font-thicken`): about 17 % more
@@ -77,14 +79,20 @@ final class GlyphRasterizer {
         self.padding = max(0, padding) + (thicken ? 1 : 0)
     }
 
-    /// Rasterizes a shaped grapheme in the face it was shaped with. Returns `nil` for an empty
-    /// cluster (space, control, no coverage).
-    func rasterize(_ shaped: ShapedGrapheme) -> RasterizedGlyph? {
+    /// Rasterizes a shaped grapheme in the face it was shaped with. `style` is the style it was
+    /// shaped in: where this font set draws that style as a fake bold (`FontSet.drawsFakeBold`), a
+    /// monochrome glyph is drawn twice. Returns `nil` for an empty cluster (space, control, no
+    /// coverage).
+    func rasterize(_ shaped: ShapedGrapheme, style: FontStyle = .regular) -> RasterizedGlyph? {
         guard !shaped.glyphs.isEmpty else { return nil }
 
         let font = shaped.font
         let glyphIDs = shaped.glyphs.map(\.glyph)
         let positions = shaped.glyphs.map { CGPoint(x: $0.xOffset, y: $0.yOffset) }
+        // A fake bold's second draw lands this many device pixels right of the first, at any fit
+        // scale. A colour glyph is never drawn twice.
+        let fakeBold = !shaped.isColor && fontSet.drawsFakeBold(style)
+        let shift: CGFloat = fakeBold ? fontSet.fakeBoldShift : 0
 
         var bounds = [CGRect](repeating: .zero, count: glyphIDs.count)
         _ = CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphIDs, &bounds, glyphIDs.count)
@@ -103,16 +111,19 @@ final class GlyphRasterizer {
         let overhang: CGFloat = isNarrowText ? GlyphRasterizer.narrowTextOverhang : 1
         let boxWidth = slotWidth * overhang
         let boxHeight = CGFloat(metrics.height) * overhang
+        // The ink is `shift` wider than one draw's, and the shift does not scale: only the rest of
+        // the width is scaled to fit what the box leaves beside it.
+        let scalableBoxWidth = max(boxWidth - shift, 1)
         var appliedScale: CGFloat = 1
-        if union.width > boxWidth || union.height > boxHeight {
-            appliedScale = min(boxWidth / union.width, boxHeight / union.height)
+        if union.width + shift > boxWidth || union.height > boxHeight {
+            appliedScale = min(scalableBoxWidth / union.width, boxHeight / union.height)
         }
         func integerExtent(_ scale: CGFloat) -> (originX: Int, originY: Int, width: Int, height: Int) {
             let scaled = union.applying(CGAffineTransform(scaleX: scale, y: scale))
             let minX = Int(scaled.minX.rounded(.down))
             let minY = Int(scaled.minY.rounded(.down))
             return (minX - padding, minY - padding,
-                    Int(scaled.maxX.rounded(.up)) - minX + padding * 2,
+                    Int((scaled.maxX + shift).rounded(.up)) - minX + padding * 2,
                     Int(scaled.maxY.rounded(.up)) - minY + padding * 2)
         }
 
@@ -120,11 +131,12 @@ final class GlyphRasterizer {
         // Rounding the scaled bounds outward can push the bitmap 1 px past the box; tighten once so
         // the guarantee "a glyph never exceeds its box + padding" holds exactly. Not for narrow text
         // at its natural size, which may overhang its cell, and which this would shrink.
-        let overWidth = CGFloat(extent.width - padding * 2) - boxWidth
+        let inkWidth = CGFloat(extent.width - padding * 2)
+        let overWidth = inkWidth - boxWidth
         let overHeight = CGFloat(extent.height - padding * 2) - boxHeight
         let mayTighten = !isNarrowText || appliedScale < 1
         if mayTighten, overWidth > 0 || overHeight > 0 {
-            let shrinkX = overWidth > 0 ? boxWidth / CGFloat(extent.width - padding * 2) : 1
+            let shrinkX = overWidth > 0 ? scalableBoxWidth / (inkWidth - shift) : 1
             let shrinkY = overHeight > 0 ? boxHeight / CGFloat(extent.height - padding * 2) : 1
             appliedScale *= min(shrinkX, shrinkY)
             extent = integerExtent(appliedScale)
@@ -178,6 +190,13 @@ final class GlyphRasterizer {
             ctx.setTextDrawingMode(.fill)
 
             CTFontDrawGlyphs(font, glyphIDs, positions, glyphIDs.count, ctx)
+            if fakeBold {
+                // The fit scale is already on the context, so the shift is divided by it to land
+                // `shift` device pixels away.
+                let dx = shift / appliedScale
+                let shifted = positions.map { CGPoint(x: $0.x + dx, y: $0.y) }
+                CTFontDrawGlyphs(font, glyphIDs, shifted, glyphIDs.count, ctx)
+            }
             return true
         }
         guard drew else { return nil }
@@ -200,11 +219,11 @@ final class GlyphRasterizer {
     /// natural size, as SwiftTerm draws it: SwiftTerm fits only multi-cell glyphs, and Ghostty too
     /// lets ordinary text overflow its rounded cell. With the cell width rounded to the nearest
     /// pixel, `%&@` in Monaco 12 pt and `#WX_w~` in Menlo 12 pt have ink up to 0.6 px wider than
-    /// their 14 px cell at 2x, Menlo's italic `WX` reaches further, and fallback symbols such as `●`
-    /// and `⧉` are wider still. Scaling them down would make them smaller and softer than SwiftTerm
-    /// draws them. The overhang is not clipped: the background pass paints every cell before any
-    /// glyph is drawn. Only ink more than twice its cell, which takes a stack of combining marks or
-    /// an outsized icon, is scaled, to keep its bitmap bounded.
+    /// their 14 px cell at 2x, Menlo's italic `WX` and Monaco's fake bold reach further, and
+    /// fallback symbols such as `●` and `⧉` are wider still. Scaling them down would make them
+    /// smaller and softer than SwiftTerm draws them. The overhang is not clipped: the background
+    /// pass paints every cell before any glyph is drawn. Only ink more than twice its cell, which
+    /// takes a stack of combining marks or an outsized icon, is scaled, to keep its bitmap bounded.
     ///
     /// The allowance holds vertically too, because SwiftTerm leaves every one-cell glyph as drawn: a
     /// narrow glyph taller than its row, such as stacked combining marks or a tall fallback symbol,
