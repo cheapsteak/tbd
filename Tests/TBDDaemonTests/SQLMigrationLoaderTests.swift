@@ -617,6 +617,7 @@ import Testing
             "20261120205010_terminal_history_live_on_tmux_server",
             "20261120232500_terminal_tmux_session_index",
             "20261122144926_repo_registry_remote_hidden",
+            "20261203203203_add_remote_session_exited_at",
         ]
         let expectedInline = ["20261101170100_side_panel_notes"]
         let found = try SQLMigrationLoader.bundled.get()

@@ -1936,19 +1936,29 @@ public struct RemoteSessionInfo: Codable, Sendable, Identifiable, Equatable {
     /// primary key `(provider, sessionID)` is durable by contract.
     /// `decodeIfPresent` so a payload from an older daemon still decodes.
     public let pinnedAt: Date?
+    /// When TBD first saw this session in process state `exited`, or nil while
+    /// it is in any other state. Stamped daemon-side by the upsert that records
+    /// each sighting, kept on later exited sightings, cleared by a sighting in
+    /// any other state. A row already exited when the daemon gained the field
+    /// reads nil until its next sighting. `OrphanGC` dismisses a still-listed
+    /// row once it has been reported exited for 7 days
+    /// (`docs/specs/2026-12-03-remote-session-auto-clear-design.md`).
+    /// `decodeIfPresent` so a payload from an older daemon still decodes.
+    public let exitedAt: Date?
 
     public init(provider: String, payload: RemoteSessionPayload,
                 gone: Bool, dismissed: Bool, lastSeen: Date, resolvedRepoID: UUID? = nil,
-                pinnedAt: Date? = nil) {
+                pinnedAt: Date? = nil, exitedAt: Date? = nil) {
         self.id = RemoteSessionIdentity.uuid(provider: provider, sessionID: payload.id)
         self.provider = provider; self.payload = payload
         self.gone = gone; self.dismissed = dismissed; self.lastSeen = lastSeen
         self.resolvedRepoID = resolvedRepoID
         self.pinnedAt = pinnedAt
+        self.exitedAt = exitedAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, provider, payload, gone, dismissed, lastSeen, resolvedRepoID, pinnedAt
+        case id, provider, payload, gone, dismissed, lastSeen, resolvedRepoID, pinnedAt, exitedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1960,6 +1970,7 @@ public struct RemoteSessionInfo: Codable, Sendable, Identifiable, Equatable {
         lastSeen = try c.decode(Date.self, forKey: .lastSeen)
         resolvedRepoID = try c.decodeIfPresent(UUID.self, forKey: .resolvedRepoID)
         pinnedAt = try c.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        exitedAt = try c.decodeIfPresent(Date.self, forKey: .exitedAt)
         // See the `id` doc comment — deliberately recomputed, never decoded.
         id = RemoteSessionIdentity.uuid(provider: provider, sessionID: payload.id)
     }

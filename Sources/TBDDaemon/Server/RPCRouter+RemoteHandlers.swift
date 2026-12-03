@@ -208,7 +208,7 @@ extension RPCRouter {
             return RemoteSessionInfo(provider: row.provider, payload: payload,
                                      gone: row.gone, dismissed: row.dismissed,
                                      lastSeen: row.lastSeen, resolvedRepoID: row.resolvedRepoIDUUID,
-                                     pinnedAt: row.pinnedAt)
+                                     pinnedAt: row.pinnedAt, exitedAt: row.exitedAt)
         }
         return try RPCResponse(result: RemoteSessionsResult(sessions: sessions))
     }

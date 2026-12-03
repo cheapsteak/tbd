@@ -30,6 +30,12 @@ public struct RemoteSessionRow: Codable, FetchableRecord, PersistableRecord, Sen
     /// `RemoteSessionInfo.pinnedAt`. Purely presentational: nothing in the
     /// daemon reads this value beyond echoing it to clients.
     public var pinnedAt: Date?
+    /// When TBD first saw this session in process state `exited`, or nil
+    /// while it is in any other state — see `RemoteSessionInfo.exitedAt`.
+    /// Maintained by `upsert` alone; `OrphanGC`'s remote-session leg reads
+    /// it to dismiss a row the provider has reported exited for
+    /// `OrphanGC.remoteSessionRetention`.
+    public var exitedAt: Date?
 
     public var decodedPayload: RemoteSessionPayload? {
         payload.data(using: .utf8).flatMap { try? JSONDecoder().decode(RemoteSessionPayload.self, from: $0) }
@@ -140,6 +146,15 @@ public struct RemoteSessionStore: Sendable {
                 row.resolvedRepoID = resolved.uuidString
                 changed = true
             }
+            let exitedAt = Self.exitedAt(sighting: session, stored: row.exitedAt, now: now)
+            if exitedAt != row.exitedAt {
+                // Usually the payload's `state` moved with it, but a row that
+                // was already exited when the column was added gets its first
+                // stamp on an otherwise identical sighting, and clients read
+                // the value through `RemoteSessionInfo.exitedAt`.
+                row.exitedAt = exitedAt
+                changed = true
+            }
             row.payload = payloadString
             row.state = session.state.rawValue
             row.agentState = session.agentState.rawValue
@@ -163,10 +178,26 @@ public struct RemoteSessionStore: Sendable {
                 // A brand-new session is never pinned. An EXISTING row's pin
                 // is preserved because the branch above mutates and updates
                 // the row it read, never reconstructing it.
-                pinnedAt: nil
+                pinnedAt: nil,
+                // A session first seen already exited is stamped at that
+                // sighting.
+                exitedAt: Self.exitedAt(sighting: session, stored: nil, now: now)
             ).insert(db)
             return (true, nil)
         }
+    }
+
+    /// The `exitedAt` a sighting leaves on its row: the stored stamp, or `now`
+    /// when there is none, for a sighting whose process state is `exited`;
+    /// nil for a sighting in any other state.
+    ///
+    /// Keyed on the process state, `state == exited` — the same test the
+    /// session menu applies when it offers Dismiss for an exited row. The
+    /// provider's `agent_state_at` is not used: it is optional and timestamps
+    /// the agent axis, not the process state.
+    static func exitedAt(sighting: RemoteSessionPayload, stored: Date?, now: Date) -> Date? {
+        guard sighting.state == .exited else { return nil }
+        return stored ?? now
     }
 
     /// `incoming`, with its agent axis replaced by the mirrored one whenever

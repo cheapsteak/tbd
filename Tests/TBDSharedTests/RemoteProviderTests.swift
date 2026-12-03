@@ -447,6 +447,31 @@ struct RemoteProviderTests {
         #expect(decoded.pinnedAt == pinnedAt)
     }
 
+    // MARK: - RemoteSessionInfo — exitedAt wire defaults
+
+    /// A payload from a daemon predating `exitedAt` must decode with the field
+    /// nil, not fail.
+    @Test func sessionInfoDecodesWhenExitedAtIsAbsent() throws {
+        let json = """
+        {"provider": "acme", "payload": {"id": "s1", "state": "exited"},
+         "gone": false, "dismissed": false, "lastSeen": \(Date().timeIntervalSinceReferenceDate)}
+        """.data(using: .utf8)!
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .deferredToDate
+        let info = try decoder.decode(RemoteSessionInfo.self, from: json)
+        #expect(info.exitedAt == nil)
+    }
+
+    @Test func sessionInfoRoundTripsExitedAt() throws {
+        let exitedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let info = RemoteSessionInfo(
+            provider: "acme", payload: RemoteSessionPayload(id: "s1", state: .exited),
+            gone: false, dismissed: false, lastSeen: Date(), exitedAt: exitedAt)
+        let decoded = try JSONDecoder().decode(
+            RemoteSessionInfo.self, from: try JSONEncoder().encode(info))
+        #expect(decoded.exitedAt == exitedAt)
+    }
+
     // MARK: - RemoteProviderStatus — freshnessUnreadable wire defaults
 
     /// A status payload from a daemon predating the field must decode as
