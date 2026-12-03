@@ -736,17 +736,22 @@ actor DaemonClient {
         )
     }
 
-    /// Archive a worktree. `force` and `discardUncommittedChanges` carry
-    /// `WorktreeArchiveParams`' meanings; the app sends the second once the
-    /// user confirms deleting a local worktree's uncommitted changes.
+    /// Archive a worktree. `force`, `discardUncommittedChanges` and
+    /// `moveNestedUp` carry `WorktreeArchiveParams`' meanings; the app sends
+    /// the second once the user confirms deleting a local worktree's
+    /// uncommitted changes, and the third when the user chose to move the
+    /// row's nested worktrees into its place. A `false` `moveNestedUp` is sent
+    /// as an absent field, as a client that predates it would send it.
     func archiveWorktree(
-        id: UUID, force: Bool = false, discardUncommittedChanges: Bool = false
+        id: UUID, force: Bool = false, discardUncommittedChanges: Bool = false,
+        moveNestedUp: Bool = false
     ) async throws {
         try await callVoidAsync(
             method: RPCMethod.worktreeArchive,
             params: WorktreeArchiveParams(
                 worktreeID: id, force: force,
-                discardUncommittedChanges: discardUncommittedChanges)
+                discardUncommittedChanges: discardUncommittedChanges,
+                moveNestedUp: moveNestedUp ? true : nil)
         )
     }
 

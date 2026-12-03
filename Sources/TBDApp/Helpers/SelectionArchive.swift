@@ -194,8 +194,10 @@ enum SelectionArchive {
     ///   starts, in run order, while fewer than `maxConcurrent` calls are in
     ///   flight. A skip makes no call, so it takes no slot.
     /// - **Outcomes.** A skipped row is not archived, so the hold passes on to
-    ///   its own parent. A row that has left the state by its turn is
-    ///   `.vanished`: it is not counted, and it holds back no parent.
+    ///   its own parent. A row that has left the state by its turn, or, in
+    ///   a run that holds a row (`AppState.archiveInBulk`), has left that
+    ///   row's subtree, is `.vanished`: it is not counted, and it holds back
+    ///   no parent.
     ///
     /// The driver answers every turn: `begin` for a start, `record` for a
     /// skip or a vanished row, and `record` again when a started call ends.
@@ -213,7 +215,8 @@ enum SelectionArchive {
             /// Its call failed, or it was skipped. `name` is the row's display
             /// name, which the reason for skipping its parent gives.
             case notArchived(name: String)
-            /// It had left the state by its turn.
+            /// It had left the state, or the held row's subtree, by its
+            /// turn.
             case vanished
         }
 

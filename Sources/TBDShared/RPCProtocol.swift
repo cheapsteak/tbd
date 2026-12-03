@@ -1864,9 +1864,35 @@ public struct WorktreeArchiveParams: Codable, Sendable {
     /// Optional so a payload from a client that predates it still decodes,
     /// and `nil` reads as `false`.
     public let discardUncommittedChanges: Bool?
-    public init(worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool? = nil) {
+    /// When `true`, the daemon does not refuse the row for active or creating
+    /// direct nested worktrees. After the guards that refuse the row before it
+    /// changes anything (a local worktree's uncommitted-changes check and a
+    /// remote lane's guards among them), it moves those nested worktrees into
+    /// the row's place – under the row's own parent, at the row's position,
+    /// in their current order; to the top level when that parent is missing
+    /// or archived; a nested worktree from another repo bound for the top
+    /// level goes to the end of its own repo's top level – and then archives
+    /// the row. A refusal from one of those guards moves nothing. The move
+    /// happens only for a row whose archive goes ahead, one that is active or
+    /// failed: a row still being created is refused with nothing moved, and
+    /// an already-archived row moves nothing (its nested worktrees reach the
+    /// top level at the next reconcile). The move commits on its own, so a
+    /// later failure, including a Closed Terminals mark that
+    /// `closeLeftoverTmuxRow` cannot write or a failing provider `archive`
+    /// verb, leaves the nested worktrees moved and the row active.
+    /// Ignored on a scratch space, which keeps its active-children check and
+    /// so still refuses while it has nested worktrees, moving nothing.
+    /// Optional so a payload from a client that predates it still decodes,
+    /// and `nil` reads as `false`: today's refusal ("Archive nested worktrees
+    /// first.").
+    public let moveNestedUp: Bool?
+    public init(
+        worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool? = nil,
+        moveNestedUp: Bool? = nil
+    ) {
         self.worktreeID = worktreeID; self.force = force
         self.discardUncommittedChanges = discardUncommittedChanges
+        self.moveNestedUp = moveNestedUp
     }
 }
 

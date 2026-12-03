@@ -559,6 +559,36 @@ struct WorktreeArchiveScratchRoutingRPCTests {
         #expect(try await db.worktrees.get(id: parent.id)?.status == .archived)
     }
 
+    /// The scratch body ignores `moveNestedUp`
+    /// (docs/specs/2026-12-03-archive-with-nested-worktrees-design.md
+    /// "Scope"): a scratch space with an active nested worktree is still
+    /// refused, and the nested worktree stays under it.
+    @Test func moveNestedUpIsIgnoredOnAScratchSpace() async throws {
+        let (_, cleanup) = isolateTBDHome(); defer { cleanup() }
+        let db = try TBDDatabase(inMemory: true)
+        let (router, deltas) = makeRouter(db: db)
+        let parent = try await makeScratch(router, name: "wt-scratch-parent-move")
+        let repo = try await db.repos.create(
+            path: "/tmp/r-\(UUID().uuidString)", displayName: "r", defaultBranch: "main")
+        let child = try await db.worktrees.create(
+            repoID: repo.id, name: "child", branch: "b",
+            path: "/tmp/w-\(UUID().uuidString)", tmuxServer: "tbd-x",
+            parentWorktreeID: parent.id)
+
+        let archive = await router.handle(try RPCRequest(
+            method: RPCMethod.worktreeArchive,
+            params: WorktreeArchiveParams(worktreeID: parent.id, moveNestedUp: true)))
+        #expect(!archive.success)
+        #expect(archive.error?.contains("Archive nested worktrees first") == true)
+        #expect(try await db.worktrees.get(id: parent.id)?.status == .active)
+        #expect(try await db.worktrees.get(id: child.id)?.parentWorktreeID == parent.id)
+        let moves = deltas.snapshot().filter {
+            if case .worktreeSiblingsReordered = $0 { return true }
+            return false
+        }
+        #expect(moves.isEmpty)
+    }
+
     /// The refusal reaches the pre-existing `scratch.archive` door too, since
     /// both doors share the body. That door is the GUI's, and it carries no
     /// `force` on the wire at all, which is the other half of why the children

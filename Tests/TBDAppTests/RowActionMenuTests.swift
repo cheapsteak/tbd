@@ -141,17 +141,6 @@ struct RowActionMenuRegularTests {
         #expect(!ks.contains(.newWorktreeFromBranch))
     }
 
-    @Test func archiveDisabledRetitledWithHelpWhenChildrenActive() {
-        let ctx = RowActionMenu.Context(hasActiveChildren: true, hasRepoID: true, branch: "b")
-        let archive = RowActionMenu.items(context: ctx)
-            .compactMap(\.action).first { $0.kind == .archive }
-        #expect(archive?.title == RowActionMenu.archiveHasChildrenLabel)
-        #expect(archive?.title == "Archive (has children)")
-        #expect(archive?.isEnabled == false)
-        #expect(archive?.role == .destructive)
-        #expect(archive?.disabledHelp == RowActionMenu.archiveNeedsChildrenGoneHelp)
-    }
-
     @Test func archiveEnabledPlainTitleWhenNoChildren() {
         let ctx = RowActionMenu.Context(hasActiveChildren: false, hasRepoID: true, branch: "b")
         let archive = RowActionMenu.items(context: ctx)
@@ -343,36 +332,137 @@ struct RowActionMenuRemoteArchiveTests {
         #expect(archive?.isEnabled == false)
     }
 
-    /// Active children still win over `gone`: that is a reason the user can act
-    /// on right now, and it is not what the exemption is about.
-    @Test func activeChildrenStillBlockAGoneLane() {
+    /// The `gone` exemption lets a lane with nested worktrees past the
+    /// capability gate too, so it gets the two nested-archive items rather
+    /// than the disabled provider item.
+    @Test func aGoneLaneWithNestedWorktreesOffersTheNestedItems() {
         let ctx = RowActionMenu.Context(hasActiveChildren: true,
                                         hasRepoID: true, branch: "b",
                                         location: Self.remoteLocation,
                                         provider: "acme",
                                         providerCapabilities: [],
                                         isGone: true)
-        let archive = RowActionMenu.items(context: ctx)
-            .compactMap(\.action).first { $0.kind == .archive }
-        #expect(archive?.title == RowActionMenu.archiveHasChildrenLabel)
-        #expect(archive?.isEnabled == false)
+        let archiveKinds: [RowActionMenu.Kind] = [.archive, .archiveWithNested, .archiveMovingNestedUp]
+        let actions = RowActionMenu.items(context: ctx).compactMap(\.action)
+            .filter { archiveKinds.contains($0.kind) }
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveWithNested, title: NestedArchive.archiveWithNestedLabel, role: .destructive),
+            .init(kind: .archiveMovingNestedUp, title: NestedArchive.moveNestedToTopLevelLabel, role: .destructive),
+        ]
+        #expect(actions == expected)
+    }
+}
+
+// MARK: - Nested worktrees
+
+/// A row with active or creating nested worktrees offers "Archive with Nested
+/// Worktrees" and the move item in place of Archive
+/// (docs/specs/2026-12-03-archive-with-nested-worktrees-design.md "The row
+/// menu"). Each test compares a row's whole set of archive items, so an item
+/// that leaked into the wrong shape fails here.
+@Suite("RowActionMenu — nested worktrees")
+struct RowActionMenuNestedArchiveTests {
+    private static let remoteLocation = WorktreeLocation.remote(provider: "acme", sessionID: "s1")
+
+    /// The archive items of `ctx`'s menu, in order.
+    private func archiveActions(_ ctx: RowActionMenu.Context) -> [RowActionMenu.Action] {
+        let archiveKinds: [RowActionMenu.Kind] = [.archive, .archiveWithNested, .archiveMovingNestedUp, .archiveScratch]
+        return RowActionMenu.items(context: ctx).compactMap(\.action).filter { archiveKinds.contains($0.kind) }
     }
 
-    @Test func activeChildrenTakePrecedenceOverMissingCapabilityOnRemoteLane() {
-        // Both gates apply: a remote lane with active children AND no
-        // `archive` capability. Documented precedence lives in
-        // `RowActionMenu.regularItems`: active children wins the title because
-        // it's the reason the user can act on right now.
-        let ctx = RowActionMenu.Context(hasActiveChildren: true,
-                                        hasRepoID: true, branch: "b",
-                                        location: Self.remoteLocation,
-                                        provider: "acme",
-                                        providerCapabilities: [])
-        let archive = RowActionMenu.items(context: ctx)
-            .compactMap(\.action).first { $0.kind == .archive }
-        #expect(archive?.title == RowActionMenu.archiveHasChildrenLabel)
-        #expect(archive?.disabledHelp == RowActionMenu.archiveNeedsChildrenGoneHelp)
-        #expect(archive?.isEnabled == false)
+    @Test func rowWithNestedShowsTwoArchiveItems() {
+        let ctx = RowActionMenu.Context(hasActiveChildren: true, hasRepoID: true, branch: "b")
+        let actions = archiveActions(ctx)
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveWithNested, title: "Archive with Nested Worktrees", role: .destructive),
+            .init(kind: .archiveMovingNestedUp, title: "Archive, Move Nested to Top Level", role: .destructive),
+        ]
+        #expect(actions == expected)
+        let items = RowActionMenu.items(context: ctx)
+        let titles = items.compactMap(\.action).map(\.title)
+        #expect(!titles.contains(RowActionMenu.archiveHasChildrenLabel))
+        // They stand where Archive stood: right after Rename, in its section.
+        let leading = Array(kinds(items).prefix(3))
+        let expectedLeading: [RowActionMenu.Kind] = [.rename, .archiveWithNested, .archiveMovingNestedUp]
+        #expect(leading == expectedLeading)
+        #expect(items[3] == .divider)
+        expectWellFormedDividers(items)
+    }
+
+    @Test func nestedRowWithNestedShowsUpOneLevel() {
+        let ctx = RowActionMenu.Context(hasActiveChildren: true, isNested: true, hasRepoID: true, branch: "b")
+        let actions = archiveActions(ctx)
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveWithNested, title: NestedArchive.archiveWithNestedLabel, role: .destructive),
+            .init(kind: .archiveMovingNestedUp, title: "Archive, Move Nested Up One Level", role: .destructive),
+        ]
+        #expect(actions == expected)
+    }
+
+    /// Being nested changes nothing for a row with no nested worktree of its
+    /// own: it keeps the plain Archive.
+    @Test func rowWithoutNestedShowsPlainArchive() {
+        let expected: [RowActionMenu.Action] = [.init(kind: .archive, title: "Archive", role: .destructive)]
+        for isNested in [false, true] {
+            let ctx = RowActionMenu.Context(hasActiveChildren: false, isNested: isNested, hasRepoID: true, branch: "b")
+            let actions = archiveActions(ctx)
+            #expect(actions == expected)
+        }
+    }
+
+    /// A nested row that can never be archived disables "Archive with Nested
+    /// Worktrees", naming the row and the reason; the move item archives only
+    /// the row, so it stays enabled.
+    @Test func blockerDisablesArchiveWithNestedOnly() {
+        let blockers = [
+            NestedArchive.Blocker(name: "acme-child", reason: .stillCreating),
+            NestedArchive.Blocker(name: "acme-lane", reason: .providerCannotArchive),
+        ]
+        for blocker in blockers {
+            let ctx = RowActionMenu.Context(hasActiveChildren: true, nestedArchiveBlocker: blocker,
+                                            hasRepoID: true, branch: "b")
+            let actions = archiveActions(ctx)
+            let expected: [RowActionMenu.Action] = [
+                .init(kind: .archiveWithNested, title: NestedArchive.archiveWithNestedLabel, role: .destructive,
+                      isEnabled: false, disabledHelp: blocker.sentence),
+                .init(kind: .archiveMovingNestedUp, title: NestedArchive.moveNestedToTopLevelLabel,
+                      role: .destructive),
+            ]
+            #expect(actions == expected)
+        }
+    }
+
+    /// A lane whose provider has no `archive` verb cannot be archived
+    /// whatever happens to its nested worktrees, so it shows the disabled
+    /// provider item alone, with nested worktrees or without.
+    @Test func providerCannotArchiveWinsOverNested() {
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archive, title: "Archive (provider can't archive)", role: .destructive,
+                  isEnabled: false, disabledHelp: RowActionMenu.archiveNeedsProviderCapabilityHelp),
+        ]
+        for hasActiveChildren in [false, true] {
+            let ctx = RowActionMenu.Context(hasActiveChildren: hasActiveChildren,
+                                            hasRepoID: true, branch: "b",
+                                            location: Self.remoteLocation,
+                                            provider: "acme",
+                                            providerCapabilities: ["stop"])
+            let actions = archiveActions(ctx)
+            #expect(actions == expected)
+        }
+    }
+
+    /// A scratch space keeps today's disabled Archive, whatever the nested
+    /// fields say: the two items are for regular rows only.
+    @Test func scratchWithNestedStillShowsHasChildren() {
+        let blocker = NestedArchive.Blocker(name: "acme-child", reason: .stillCreating)
+        let ctx = RowActionMenu.Context(hasActiveChildren: true, isNested: true, nestedArchiveBlocker: blocker,
+                                        hasRepoID: false, isScratch: true)
+        let actions = archiveActions(ctx)
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveScratch, title: "Archive (has children)", role: .destructive,
+                  isEnabled: false, disabledHelp: RowActionMenu.archiveNeedsChildrenGoneHelp),
+        ]
+        #expect(actions == expected)
     }
 }
 

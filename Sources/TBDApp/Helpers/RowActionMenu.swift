@@ -38,6 +38,15 @@ enum RowActionMenu {
         /// Create a child worktree based on THIS worktree's current branch.
         case newWorktreeFromBranch
         case archive
+        /// Archive the row and every active or creating worktree below it:
+        /// the nested rows as a bulk run, children first, then the row
+        /// through the single-row archive (`AppState.archiveWithNested(id:)`).
+        /// Offered in place of Archive when the row has nested worktrees.
+        case archiveWithNested
+        /// Archive the row alone, after its direct nested worktrees take its
+        /// place (`AppState.archiveWorktree(id:moveNestedUp: true)`). Offered
+        /// beside `archiveWithNested`.
+        case archiveMovingNestedUp
         /// Archive every archivable row of a multi-row selection. Carries
         /// nothing: the rows, and the order they run in, are resolved from the
         /// live selection when the item is picked (`AppState.archiveSelection()`),
@@ -69,8 +78,8 @@ enum RowActionMenu {
     }
 
     /// One selectable action: its typed identity, display title, role, enabled
-    /// flag, and an optional disabled-help string (the archive-with-children
-    /// explainer).
+    /// flag, and an optional disabled-help string (why a disabled item cannot
+    /// run).
     struct Action: Equatable {
         let kind: Kind
         let title: String
@@ -139,8 +148,19 @@ enum RowActionMenu {
         /// Keep-warm (exempt-from-auto-hibernation) is meaningless when off, so
         /// the toggle is hidden then.
         var autoHibernateEnabled: Bool
-        /// Has at least one non-archived child worktree (gates archive).
+        /// Has at least one active or creating child worktree. A regular row
+        /// then offers the two nested-archive items in place of Archive; a
+        /// scratch space's Archive is disabled.
         var hasActiveChildren: Bool
+        /// The row has a parent that is listed and not archived
+        /// (`AppState.nestingParentID(of:)`), so the move item reads "Up One
+        /// Level" rather than "to Top Level" (`NestedArchive.moveLabel`).
+        var isNested: Bool
+        /// The first nested row "Archive with Nested Worktrees" could never
+        /// archive (`AppState.nestedArchiveBlocker(of:)`), which disables that
+        /// item with the blocker's sentence as help. Nil when every nested row
+        /// can go, and when the row has none.
+        var nestedArchiveBlocker: NestedArchive.Blocker?
         /// Worktree path is empty (main/creating rows hide Finder/Copy then).
         var pathIsEmpty: Bool
         /// Backing repo present — nested-worktree creation is repo-only.
@@ -207,6 +227,8 @@ enum RowActionMenu {
              hasKeepWarmClaude: Bool = false,
              autoHibernateEnabled: Bool = true,
              hasActiveChildren: Bool = false,
+             isNested: Bool = false,
+             nestedArchiveBlocker: NestedArchive.Blocker? = nil,
              pathIsEmpty: Bool = false,
              hasRepoID: Bool = true,
              isScratch: Bool = false,
@@ -229,6 +251,8 @@ enum RowActionMenu {
             self.hasKeepWarmClaude = hasKeepWarmClaude
             self.autoHibernateEnabled = autoHibernateEnabled
             self.hasActiveChildren = hasActiveChildren
+            self.isNested = isNested
+            self.nestedArchiveBlocker = nestedArchiveBlocker
             self.pathIsEmpty = pathIsEmpty
             self.hasRepoID = hasRepoID
             self.isScratch = isScratch
@@ -253,9 +277,11 @@ enum RowActionMenu {
     static let promoteHint =
         "To promote: run `tbd scratch promote <dest>` from a session here"
     static let archiveNeedsChildrenGoneHelp = "Archive nested worktrees first"
-    /// Archive title when the row still has active nested children: the action
-    /// stays visible (and destructive-styled) but is disabled, and the title
-    /// itself explains why, since menu tooltips are easy to miss.
+    /// A scratch space's Archive title when it still has active nested
+    /// children: the action stays visible (and destructive-styled) but is
+    /// disabled, and the title itself explains why, since menu tooltips are
+    /// easy to miss. A regular row offers the two `NestedArchive` items
+    /// instead.
     static let archiveHasChildrenLabel = "Archive (has children)"
     /// Archive title for a remote lane whose provider has not declared the
     /// `archive` capability: same visible-but-disabled treatment as
@@ -315,11 +341,14 @@ enum RowActionMenu {
     ///
     /// The regular and scratch branches share a sectioned layout, top to bottom:
     ///
-    /// 1. Identity — Rename, then Archive (destructive; disabled + retitled
-    ///    "Archive (has children)" for a regular row with active children, or
-    ///    "Archive (provider can't archive)" for a remote lane whose provider
-    ///    has not declared the `archive` capability — active children wins
-    ///    when a remote row hits both).
+    /// 1. Identity — Rename, then the archive items, all destructive. A
+    ///    regular row shows one of three shapes, in this precedence: a remote
+    ///    lane whose provider has not declared the `archive` capability gets
+    ///    the disabled "Archive (provider can't archive)" alone, nested
+    ///    worktrees or not; a row with active children gets "Archive with
+    ///    Nested Worktrees" and the move item; any other row gets Archive. A
+    ///    scratch space with active children gets the disabled "Archive (has
+    ///    children)".
     /// 2. Hibernation — Wake / Hibernate now / keep-warm toggle (conditional).
     /// 3. Sessions & spawning — per-session Fork entries, plus (regular only)
     ///    Create Nested Worktree / New worktree from this branch.
@@ -358,7 +387,7 @@ enum RowActionMenu {
     /// Whether a remote lane cannot be archived because its provider has not
     /// declared the `archive` capability. Always false for a local row. A
     /// `gone` lane and one whose provider is retired are exempt: the daemon
-    /// files both row-only without invoking any verb (see `regularItems`).
+    /// files both row-only without invoking any verb (see `archiveActions`).
     /// Shared by the row's own Archive and by `SelectionArchive.canArchiveItself`,
     /// so the two cannot disagree about which lanes can go.
     static func missingArchiveCapability(
@@ -517,43 +546,71 @@ enum RowActionMenu {
         ))]
     }
 
-    private static func regularItems(context: Context) -> [Item] {
-        // A remote lane whose provider has not declared `archive` cannot be
-        // retired on the backend (docs/specs/2026-08-16-remote-lane-archive-design.md
-        // "Archive"), so Archive gates on two independent conditions. When
-        // both apply — a remote lane with active children AND no `archive`
-        // capability — active children wins the title: it is the reason the
-        // user can act on right now (archive the children), while a missing
-        // provider capability is not something a gesture here can fix. Order
-        // in the `if`/`else if` below is the precedence.
-        //
-        // A `gone` lane is exempt from the capability gate entirely. The spec
-        // calls the `gone` exemption "the only route out for a lane whose
-        // provider cannot archive", and the daemon takes it — `archivePlan`
-        // returns `.rowOnlyGone` for exactly this shape and files the row
-        // without invoking any verb. Disabling Archive here would leave the
-        // surface blocking the one gesture the daemon will still perform, with
-        // no other way out. A lane whose provider is retired (no longer
-        // configured) is exempt on the same grounds: the daemon files it
-        // row-only too. The exemption is narrow: a lane a configured provider
-        // still enumerates stays disabled, and active children still win above it.
+    /// The archive items of a regular row, in their precedence:
+    ///
+    /// 1. A remote lane whose provider has not declared `archive` cannot be
+    ///    retired on the backend
+    ///    (docs/specs/2026-08-16-remote-lane-archive-design.md "Archive"), so
+    ///    it gets the disabled "Archive (provider can't archive)" alone, even
+    ///    with nested worktrees: both nested items exist to deal with nested
+    ///    worktrees, and neither gets past a missing verb
+    ///    (docs/specs/2026-12-03-archive-with-nested-worktrees-design.md
+    ///    "Precedence in the row menu").
+    /// 2. A row with active or creating nested worktrees gets "Archive with
+    ///    Nested Worktrees", disabled with the blocker's sentence while a
+    ///    nested row can never be archived, and the move item, which is
+    ///    always enabled: it archives only the row.
+    /// 3. Any other row gets Archive.
+    ///
+    /// A `gone` lane is exempt from the capability gate entirely. The spec
+    /// calls the `gone` exemption "the only route out for a lane whose
+    /// provider cannot archive", and the daemon takes it — `archivePlan`
+    /// returns `.rowOnlyGone` for exactly this shape and files the row
+    /// without invoking any verb. Disabling Archive here would leave the
+    /// surface blocking the one gesture the daemon will still perform, with
+    /// no other way out. A lane whose provider is retired (no longer
+    /// configured) is exempt on the same grounds: the daemon files it
+    /// row-only too. The exemption is narrow: a lane a configured provider
+    /// still enumerates stays disabled.
+    private static func archiveActions(context: Context) -> [Action] {
         let missingArchiveCapability = Self.missingArchiveCapability(
             location: context.location, isGone: context.isGone,
             providerRetired: context.providerRetired,
             providerCapabilities: context.providerCapabilities)
-        let archiveBlocked = context.hasActiveChildren || missingArchiveCapability
-        let archiveTitle: String
-        let archiveHelp: String?
-        if context.hasActiveChildren {
-            archiveTitle = archiveHasChildrenLabel
-            archiveHelp = archiveNeedsChildrenGoneHelp
-        } else if missingArchiveCapability {
-            archiveTitle = archiveProviderCannotArchiveLabel
-            archiveHelp = archiveNeedsProviderCapabilityHelp
-        } else {
-            archiveTitle = "Archive"
-            archiveHelp = nil
+        if missingArchiveCapability {
+            return [Action(
+                kind: .archive,
+                title: archiveProviderCannotArchiveLabel,
+                role: .destructive,
+                isEnabled: false,
+                disabledHelp: archiveNeedsProviderCapabilityHelp
+            )]
         }
+        if context.hasActiveChildren {
+            let blocker = context.nestedArchiveBlocker
+            return [
+                Action(
+                    kind: .archiveWithNested,
+                    title: NestedArchive.archiveWithNestedLabel,
+                    role: .destructive,
+                    isEnabled: blocker == nil,
+                    disabledHelp: blocker?.sentence
+                ),
+                Action(
+                    kind: .archiveMovingNestedUp,
+                    title: NestedArchive.moveLabel(rowIsNested: context.isNested),
+                    role: .destructive
+                ),
+            ]
+        }
+        return [Action(kind: .archive, title: "Archive", role: .destructive)]
+    }
+
+    private static func regularItems(context: Context) -> [Item] {
+        // Identity: Rename, the archive items, and Delete beside them.
+        var identity: [Item] = [.action(Action(kind: .rename, title: "Rename..."))]
+        identity += archiveActions(context: context).map(Item.action)
+        identity += deleteRemoteSessionActions(context: context)
 
         // Sessions & spawning: per-session fork entries, then the
         // nested-worktree creators.
@@ -569,16 +626,7 @@ enum RowActionMenu {
         }
 
         return joined([
-            [
-                .action(Action(kind: .rename, title: "Rename...")),
-                .action(Action(
-                    kind: .archive,
-                    title: archiveTitle,
-                    role: .destructive,
-                    isEnabled: !archiveBlocked,
-                    disabledHelp: archiveHelp
-                )),
-            ] + deleteRemoteSessionActions(context: context),
+            identity,
             pinActions(context: context).map(Item.action),
             hibernationActions(context: context).map(Item.action),
             spawning,

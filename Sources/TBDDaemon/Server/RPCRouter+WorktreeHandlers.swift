@@ -329,9 +329,16 @@ extension RPCRouter {
         // captures no scrollback into Closed Terminals, it does not escalate to
         // SIGKILL for a pane surviving SIGHUP, and it records no resumable
         // Claude session ids.
+        //
+        // `params.moveNestedUp` reaches the repo branch and the remote lane,
+        // each of which moves the nested worktrees after its own last guard.
+        // The scratch body ignores it, so a scratch space with nested
+        // worktrees is still refused.
+        let moveNestedUp = params.moveNestedUp ?? false
         if let existing = try await db.worktrees.get(id: params.worktreeID) {
             if !existing.location.isLocal {
-                return try await archiveRemoteLane(existing, force: params.force, actor: actor)
+                return try await archiveRemoteLane(
+                    existing, force: params.force, moveNestedUp: moveNestedUp, actor: actor)
             }
             if existing.isScratch {
                 return try await archiveScratchSpace(
@@ -362,7 +369,8 @@ extension RPCRouter {
         do {
             (worktree, repo) = try await lifecycle.beginArchiveWorktree(
                 worktreeID: params.worktreeID,
-                discardUncommittedChanges: params.force || (params.discardUncommittedChanges ?? false))
+                discardUncommittedChanges: params.force || (params.discardUncommittedChanges ?? false),
+                moveNestedUp: moveNestedUp)
         } catch WorktreeArchiveError.uncommittedChanges(let refusal) {
             let response = RPCResponse(
                 error: refusal.message, code: RPCErrorCode.worktreeArchiveUncommitted.rawValue)
@@ -416,8 +424,18 @@ extension RPCRouter {
     /// refused, because ending compute and retiring a record are different
     /// acts and TBD does not decide that a kill is a good enough synonym for a
     /// filing decision.
+    ///
+    /// The remote path never refused a lane for nested worktrees. With
+    /// `moveNestedUp` it moves the lane's direct nested worktrees into the
+    /// lane's place (`WorktreeLifecycle.moveNestedIntoPlace(of:)`) once
+    /// `archiveDecision` returns `.proceed` and before `performArchive` runs
+    /// the provider's verb or files the row. So every refusal above, the
+    /// gates' and the guards', moves nothing. The move commits on its own:
+    /// when `performArchive` fails after it, as when the provider's
+    /// `archive` verb fails, the nested worktrees stay moved and the lane
+    /// stays active.
     private func archiveRemoteLane(
-        _ worktree: Worktree, force: Bool, actor: ActuationActor?
+        _ worktree: Worktree, force: Bool, moveNestedUp: Bool, actor: ActuationActor?
     ) async throws -> RPCResponse {
         let actuationID = try await beginActuation(
             .worktreeArchive, actor: actor,
@@ -450,6 +468,9 @@ extension RPCRouter {
                     RPCResponse(error: message, code: RPCErrorCode.remoteLaneArchiveGuarded.rawValue))
             case .proceed(let decided):
                 step = decided
+            }
+            if moveNestedUp {
+                try await lifecycle.moveNestedIntoPlace(of: worktree.id)
             }
             failure = try await lanes.performArchive(step, worktree: worktree)
         } catch {
