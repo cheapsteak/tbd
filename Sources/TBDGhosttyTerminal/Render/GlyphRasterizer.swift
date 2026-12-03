@@ -202,7 +202,7 @@ final class GlyphRasterizer {
         guard drew else { return nil }
 
         let centring = span > 1
-            ? GlyphRasterizer.centringOffset(of: shaped, slotWidth: slotWidth, scale: appliedScale)
+            ? GlyphRasterizer.centringOffset(of: shaped, slotWidth: slotWidth, scale: appliedScale, shift: shift)
             : 0
         return RasterizedGlyph(
             width: width, height: height, bytesPerRow: bytesPerRow, bytesPerPixel: bytesPerPixel,
@@ -233,8 +233,8 @@ final class GlyphRasterizer {
     /// emoji at its natural size: an emoji spilling over its neighbour reads as a rendering fault.
     static let narrowTextOverhang: CGFloat = 2
 
-    /// How far right a wide cluster moves so that its advance, scaled by `scale`, is centred in its
-    /// `slotWidth`-pixel slot.
+    /// How far right a wide cluster moves so that its advance, scaled by `scale`, plus a fake bold's
+    /// `shift`, is centred in its `slotWidth`-pixel slot.
     ///
     /// Pinned to the slot's left edge, a CJK ideograph whose advance is narrower than its two cells
     /// leaves all the slack on its right, a gap SwiftTerm calls the phantom gap. This splits it
@@ -244,7 +244,13 @@ final class GlyphRasterizer {
     /// the atlas is sampled without filtering. Narrow glyphs stay at their cell's left edge, as in
     /// SwiftTerm. `GlyphSlotFit` also centres a scaled-down wide glyph vertically, which this does
     /// not: a scaled wide glyph keeps its baseline.
-    private static func centringOffset(of shaped: ShapedGrapheme, slotWidth: CGFloat, scale: CGFloat) -> Int {
+    ///
+    /// A fake bold's second draw reaches `shift` device pixels past the first, so its ink is that
+    /// much wider than the scaled advance, and the two are centred together. Centred on the advance
+    /// alone, a fake bold sits half the shift right of centre, and one scaled to fill its slot
+    /// spills a pixel past the slot's right edge. With no shift it is the scaled advance alone.
+    private static func centringOffset(of shaped: ShapedGrapheme, slotWidth: CGFloat, scale: CGFloat,
+                                       shift: CGFloat) -> Int {
         let glyphIDs = shaped.glyphs.map(\.glyph)
         var advances = [CGSize](repeating: .zero, count: glyphIDs.count)
         _ = CTFontGetAdvancesForGlyphs(shaped.font, .horizontal, glyphIDs, &advances, glyphIDs.count)
@@ -253,7 +259,7 @@ final class GlyphRasterizer {
             advance = max(advance, glyph.xOffset + size.width)
         }
         guard advance > 0 else { return 0 }
-        return Int(((slotWidth - advance * scale) / 2).rounded())
+        return Int(((slotWidth - advance * scale - shift) / 2).rounded())
     }
 
     // MARK: - Debug image

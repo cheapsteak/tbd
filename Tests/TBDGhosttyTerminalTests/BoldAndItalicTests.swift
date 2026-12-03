@@ -227,6 +227,48 @@ struct BoldAndItalicTests {
         }
     }
 
+    /// A wide glyph whose ink is wider than its two cells is scaled to fit them, and in a fake-bold
+    /// cell the second draw's one-pixel shift is part of what has to fit. The glyph is centred with
+    /// the shift counted, so its bitmap stays within its two cells and the padding around them, and
+    /// its ink is centred in them to within a pixel. CJK ideographs from Monaco's fallback font
+    /// fit their cells as drawn, so here they are drawn one and a half and two times their size,
+    /// as `aWideOrColourGlyphIsScaledToFitItsCells` enlarges one.
+    @Test(.enabled(if: monacoInstalled, monacoNotInstalled))
+    func aScaledWideGlyphInAFakeBoldCellIsCentredInItsCells() throws {
+        let fontSet = FontSet(font: try #require(NSFont(name: "Monaco", size: 12)), scale: 2)
+        let metrics = CellMetrics(fontSet: fontSet)
+        let shaper = GraphemeShaper(fontSet: fontSet)
+        let rasterizer = GlyphRasterizer(fontSet: fontSet, metrics: metrics)
+        let slotWidth: Int = metrics.width * 2
+        let padding: Int = rasterizer.padding
+        let ideographs: [Character] = ["中", "一"]
+        let enlargements: [CGFloat] = [1.5, 2]
+        for ideograph in ideographs {
+            let shaped = shaper.shape(ideograph, style: .bold, cellSpan: 2)
+            let fontName: String = shaped.fontName
+            try #require(!shaped.isColor, "\(ideograph) came from a colour font, \(fontName)")
+            for enlargement in enlargements {
+                let enlarged = CTFontCreateCopyWithAttributes(shaped.font, CTFontGetSize(shaped.font) * enlargement, nil, nil)
+                let grapheme = ShapedGrapheme(font: enlarged, glyphs: shaped.glyphs, isColor: false, cellSpan: 2)
+                let label = "bold \(ideograph) from \(fontName) at \(enlargement) times its size"
+                let bold = try #require(rasterizer.rasterize(grapheme, style: .bold), "\(label) drew nothing")
+                let scale: CGFloat = bold.appliedScale
+                try #require(scale < 1, "\(label) was not scaled, which this case does not cover")
+                let left: Int = bold.bearingX
+                let right: Int = bold.bearingX + bold.width
+                #expect(left >= -padding,
+                        "\(label)'s bitmap starts at \(left) px, left of its cells and their \(padding) px of padding")
+                #expect(right <= slotWidth + padding,
+                        "\(label)'s bitmap ends at \(right) px, right of its \(slotWidth) px cells and their \(padding) px of padding")
+                let ink = try #require(inkedColumns(bold), "\(label) has no ink")
+                // Twice the ink's centre, in pixels from the cells' left edge, so it stays whole.
+                let inkCentreTwice: Int = 2 * left + ink.lowerBound + ink.upperBound + 1
+                #expect(abs(inkCentreTwice - slotWidth) <= 2,
+                        "\(label)'s ink is centred \(Double(inkCentreTwice) / 2) px into its \(slotWidth) px cells, more than a pixel from their centre")
+            }
+        }
+    }
+
     /// A colour glyph is a bitmap and is drawn once in any style: in Monaco, whose bold is a fake
     /// bold, a bold emoji is the regular one, pixel for pixel, while a bold letter is not its
     /// regular glyph.
