@@ -188,15 +188,19 @@ extension AppState {
     /// is skipped without an RPC, since the daemon would refuse it for its
     /// active child, and collected with a reason naming that child
     /// (`SelectionArchive.nestedNotArchivedReason`), which in turn holds back
-    /// the grandparent. A failure that is a lost connection to the daemon
-    /// stops new rows from starting: the calls already in flight finish and
-    /// are counted, archived or failed, the rows never started are counted as
-    /// not attempted, and the Archived tab is not refreshed, since that call
-    /// would fail too. When everything is done, and only if something failed,
-    /// one alert sums it up (`SelectionArchive.summary`), listing the failures
-    /// in run order rather than the order the calls ended in, so the same
-    /// outcome always reads the same. A row that has left the state by its
-    /// turn is not attempted and not counted.
+    /// the grandparent. A parent with no active or creating row under it in
+    /// the app's lists by its turn (`children(of:)`), as when the user
+    /// dragged the failed child out, has nothing left for the daemon to
+    /// refuse it for, and starts after all. A failure that is a lost
+    /// connection to the daemon stops new rows from starting: the calls
+    /// already in flight finish and are counted, archived or failed, the rows
+    /// never started are counted as not attempted, and the Archived tab is
+    /// not refreshed, since that call would fail too. When everything is
+    /// done, and only if something failed, one alert sums it up
+    /// (`SelectionArchive.summary`), listing the failures in run order rather
+    /// than the order the calls ended in, so the same outcome always reads
+    /// the same. A row that has left the state by its turn is not attempted
+    /// and not counted.
     ///
     /// `heldRowID` is a row the caller archives itself once the run ends:
     /// "Archive with Nested Worktrees" passes the row the user acted on. The
@@ -204,13 +208,13 @@ extension AppState {
     /// single-row archives refuse it while the run goes
     /// (`refuseArchiveOwnedBySelectionRun`), and it is released when the
     /// run returns, before the caller sends its own call. A run another one
-    /// refused never owns it. When a target still below the held row is not
-    /// archived when the run ends, the summary lists the held row first, so
-    /// its line is never folded into the closing count, as not archived
-    /// because of the first such target in run order
-    /// (`SelectionArchive.nestedNotArchivedReason`), and counts it. When
-    /// only targets still below it were not attempted, it is counted among
-    /// them.
+    /// refused never owns it. When a target the run did not archive still
+    /// sits below the held row when the run ends, the summary lists the held
+    /// row first, so its line is never folded into the closing count, as not
+    /// archived because of the first such target in run order
+    /// (`SelectionArchive.nestedNotArchivedReason`), and counts it.
+    /// Otherwise, when the run lost the connection to the daemon, the held
+    /// row is counted among the rows not attempted.
     ///
     /// A run that holds a row archives only what still sits below it. A
     /// target that no longer does at its turn (`isRow(_:below:archivedParents:)`),
@@ -218,25 +222,31 @@ extension AppState {
     /// went, is treated as a row that has left the state: not attempted, not
     /// counted, and holding back no parent. A target dragged out after it
     /// failed is still listed as a failure, but holds back neither the held
-    /// row nor its reason. A row this run archived still counts as below the
-    /// held row where it last stood, so a target moved under it while its
-    /// call was in flight is still archived. A run with no held row, as
-    /// Archive Selection's, attempts each target wherever it sits.
+    /// row nor its reason. Either holds the held row back again if it is
+    /// below it when the run ends, as a drag whose move failed puts it back.
+    /// A row this run archived still counts as below the held row where it
+    /// last stood, so a target moved under it while its call was in flight
+    /// is still archived. A run with no held row, as Archive Selection's,
+    /// attempts each target wherever it sits.
     ///
     /// A drag updates the lists at once and sends `worktree.moveMany` from a
     /// task of its own (`moveWorktrees`). So before a row starts whose
-    /// target child was found gone at its turn, and before the run returns
-    /// the held row when one of its children was, the run waits for this
-    /// app's moves still in flight (`waitForWorktreeMovesInFlight`):
-    /// otherwise the daemon could take the row's archive before the drag
-    /// committed and refuse it for the nested worktree that left it.
+    /// target child was found gone at its turn, or that starts after all
+    /// because the children that held it back left it, and before the run
+    /// lets the held row go, the run waits for this app's moves still in
+    /// flight (`waitForWorktreeMovesInFlight`): otherwise the daemon could
+    /// take the row's archive before the drag committed and refuse it for
+    /// the nested worktree that left it. After the wait it decides again,
+    /// since a move that failed has put its rows back.
     ///
     /// Returns whether the caller may go on. With a held row: true when the
-    /// run went and nothing below the held row stays, each target having
-    /// been archived or left the state or the subtree; false when a target
-    /// still below it failed, was skipped or was not attempted. With none:
-    /// true when every target was archived or had left the state by its
-    /// turn. False when another run refused this one.
+    /// run went, kept its connection to the daemon, and, once the moves in
+    /// flight have ended, no target it did not archive sits below the held
+    /// row, each having been archived or left the state or the subtree;
+    /// false when one still sits below it, or when the run lost the
+    /// connection, since the held row's own archive would fail too. With
+    /// none: true when every target was archived or had left the state by
+    /// its turn. False when another run refused this one.
     /// `archiveWithNested(id:)` archives its row only on true.
     @discardableResult
     func archiveInBulk(
@@ -284,8 +294,19 @@ extension AppState {
             while true {
                 // Act on every row whose turn has come: start it while a slot
                 // is free, or skip it if a nested worktree stayed.
-                while !lostConnection, let turn = schedule.nextTurn() {
+                while !lostConnection, var turn = schedule.nextTurn() {
                     let id = turn.id
+                    // Held back by a child that has left it since, as a failed
+                    // child dragged out: with nothing nested under it any more,
+                    // it starts after all, once a slot is free and the drags in
+                    // flight have ended, unless a move that failed meanwhile
+                    // put a nested row back. With no slot free, the turn waits
+                    // for a call to end and is offered again.
+                    if case .skip = turn, children(of: id).isEmpty {
+                        guard schedule.inFlight.count < schedule.maxConcurrent else { break }
+                        await waitForWorktreeMovesInFlight()
+                        if children(of: id).isEmpty { turn = .start(id) }
+                    }
                     if case .start = turn, waitsForMoves.remove(id) != nil {
                         await waitForWorktreeMovesInFlight()
                     }
@@ -371,25 +392,27 @@ extension AppState {
         // first, ahead of the cap on the summary's lines.
         var heldRowStays = false
         if let heldRowID {
-            let failureBelow = schedule.order.first { id in
-                failures[id] != nil
-                    && bulkTargetRow(id, heldRowID: heldRowID, archivedParents: archivedParents) != nil
-            }.flatMap { failures[$0] }
-            heldRowStays = failureBelow != nil || notAttempted > 0
+            var stayingBelow = bulkTargetStayingBelow(heldRowID, schedule: schedule, archivedParents: archivedParents)
+            // A drag that took a row out from below it may still be in
+            // flight, and the caller's own archive would race it. A move
+            // that fails meanwhile puts its rows back, so the run decides
+            // again after the wait. With the connection lost, the caller's
+            // archive would fail too, so the row stays without one.
+            if stayingBelow == nil, !lostConnection {
+                await waitForWorktreeMovesInFlight()
+                stayingBelow = bulkTargetStayingBelow(heldRowID, schedule: schedule, archivedParents: archivedParents)
+            }
+            heldRowStays = stayingBelow != nil || lostConnection
             if heldRowStays, let held = findWorktree(id: heldRowID) {
                 total += 1
-                if let failureBelow {
+                if let stayingBelow {
+                    let nestedName = failures[stayingBelow.id]?.name ?? stayingBelow.displayName
                     failuresInRunOrder.insert(SelectionArchive.Failure(
                         name: held.displayName,
-                        reason: SelectionArchive.nestedNotArchivedReason(failureBelow.name)), at: 0)
+                        reason: SelectionArchive.nestedNotArchivedReason(nestedName)), at: 0)
                 } else {
                     notAttempted += 1
                 }
-            }
-            // A child of the held row found gone at its turn may be a drag
-            // still in flight, which the caller's own archive would race.
-            if !heldRowStays, waitsForMoves.contains(heldRowID) {
-                await waitForWorktreeMovesInFlight()
             }
         }
         if !failuresInRunOrder.isEmpty {
@@ -409,6 +432,25 @@ extension AppState {
         guard let row = findWorktree(id: id) else { return nil }
         guard let heldRowID else { return row }
         return isRow(row, below: heldRowID, archivedParents: archivedParents) ? row : nil
+    }
+
+    /// The row of the first target, in run order, that the run settled
+    /// without archiving and that still sits below the held row
+    /// (`bulkTargetRow`): one that failed or was skipped, or one found out
+    /// of the subtree at its turn that is back below it, as a drag whose
+    /// move failed puts it. Nil when there is none. A target never started
+    /// has no outcome and is left out: the run counts those itself, as not
+    /// attempted, when it loses the connection.
+    private func bulkTargetStayingBelow(
+        _ heldRowID: UUID, schedule: SelectionArchive.BulkSchedule, archivedParents: [UUID: UUID]
+    ) -> Worktree? {
+        for id in schedule.order {
+            if let outcome = schedule.outcomes[id], outcome != .archived,
+               let row = bulkTargetRow(id, heldRowID: heldRowID, archivedParents: archivedParents) {
+                return row
+            }
+        }
+        return nil
     }
 
     /// Whether `row` sits below row `ancestorID` now: some row on its chain
@@ -486,13 +528,16 @@ extension AppState {
     /// the run's summary, which lists the row itself as not archived too;
     /// the row is not sent. A nested row the user drags out from below the
     /// row, before its turn or after it failed, is left where it went and
-    /// no longer holds the row back, and the run lets that drag reach the
-    /// daemon before the row is sent. While another bulk run goes, nothing
-    /// runs and `refusalBeep` sounds, as `archiveInBulk` would refuse the
-    /// run. While a nested row can never be
-    /// archived (`nestedArchiveBlocker`), nothing runs and `refusalBeep`
-    /// sounds too: the menu item is disabled then, so only a subtree that
-    /// changed under an open menu reaches this.
+    /// no longer holds the row back. Before the row is sent, the run waits
+    /// for this app's drags still in flight to reach the daemon, whether or
+    /// not one took a row out from below it; a drag whose move fails puts
+    /// its rows back, and a nested row back below the row holds it back
+    /// again. Nor is the row sent when the run lost the connection to the
+    /// daemon. While another bulk run goes, nothing runs and `refusalBeep`
+    /// sounds, as `archiveInBulk` would refuse the run. While a nested row
+    /// can never be archived (`nestedArchiveBlocker`), nothing runs and
+    /// `refusalBeep` sounds too: the menu item is disabled then, so only a
+    /// subtree that changed under an open menu reaches this.
     ///
     /// The hold keeps this app's gestures off the row, not the daemon: the
     /// CLI, say, can archive the row once its nested rows are gone. So the

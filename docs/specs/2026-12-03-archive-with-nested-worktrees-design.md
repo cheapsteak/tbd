@@ -111,9 +111,11 @@ the selection) and shows no alert. So does a scratch space (see
   row the user acted on is not archived, the summary lists the row the user
   acted on first, as not archived because of the first such nested row in run
   order, and counts it in the total. Listed first, its line is never folded
-  into the closing "…and N more." line. When the run lost the connection to
-  the daemon and only rows not attempted stay below it, the row the user acted
-  on is counted among them.
+  into the closing "…and N more." line.
+- **A lost connection leaves the row.** When the run loses the connection to
+  the daemon, the row the user acted on is not sent, since its archive would
+  fail too, and its alert would replace the summary. Unless a nested row below
+  it was not archived, the summary counts it among the rows not attempted.
 - **A nested row dragged out during the run.** The run archives only rows
   that still sit below the row the user acted on when their turn comes, by
   their parent links in the app's lists. A nested row the user drags out of
@@ -122,22 +124,33 @@ the selection) and shows no alert. So does a scratch space (see
   left the sidebar by its turn. Rows below it go with it, so they are not
   attempted either. A nested row the daemon refused that the user then drags
   out, before the run ends, is still listed as not archived, but it holds back
-  neither the row the user acted on nor that row's line in the summary. Rows
-  the run never started after losing the connection are counted as not
-  attempted only while they still sit below the row. A row whose call has
-  already started is archived wherever it is dragged, and a row this run has
-  archived still counts where it last stood, so a nested row dragged under it
-  while its call was in flight is still archived. Archive Selection acts on no
-  single row, so it attempts each selected row wherever it sits.
+  neither the row the user acted on nor that row's line in the summary. The
+  nested row it was nested under, which the run would skip for that failure,
+  starts after all when, by its turn, no active or creating row sits under it
+  any more, since the daemon would no longer refuse it. A dragged-out row that
+  is back below the row the user acted on when the run ends, as a drag whose
+  move failed puts it, holds that row back again. Rows the run never started
+  after losing the connection are counted as not attempted only while they
+  still sit below the row. A row whose call has already started is archived
+  wherever it is dragged, and a row this run has archived still counts where
+  it last stood, so a nested row dragged under it while its call was in
+  flight is still archived. Archive Selection acts on no single row, so it
+  attempts each selected row wherever it sits; it too starts a selected
+  parent whose not-archived children have all left it by its turn.
 - **A drag that races the run.** A drag moves the rows in the app's lists at
   once and sends `worktree.moveMany` from a task of its own, so the daemon may
   not have committed it when the run reaches the row the dragged row left.
   Before the run starts a nested row that a dragged-out row was nested under,
-  and before it sends the row the user acted on when one of that row's own
-  nested rows was dragged out, it waits for this app's moves still in flight
-  to end. Otherwise the daemon could take that row's archive first and refuse
-  it ("Archive nested worktrees first.") for the nested worktree that had
-  already left it in the sidebar.
+  and before it sends the row the user acted on, it waits for this app's moves
+  still in flight to end, including the refresh that follows a failed one.
+  Otherwise the daemon could take that row's archive first and refuse it
+  ("Archive nested worktrees first.") for the nested worktree that had already
+  left it in the sidebar. A move that fails puts its rows back, so after the
+  wait the run decides again what sits below the row: a nested row it did not
+  archive that is back below it leaves the row unarchived, and the summary
+  names that nested row as the reason. The wait before the row the user acted
+  on costs nothing when no move is in flight, so the run takes it whether or
+  not a nested row was dragged out.
 - **The row archived elsewhere during the run.** The run keeps this app's
   gestures off the row, not the daemon: the CLI can archive it once its
   nested rows are gone. When the row has left the app's lists, or is
@@ -321,10 +334,16 @@ level (`WorktreeStore.nullOrphanedParents`).
   nested row that fails and is then dragged out is listed but does not hold
   the row back. A row dragged under a nested row whose call was in flight is
   still archived after that row is. After a lost connection, a row dragged
-  out is not counted as not attempted. A row a dragged-out row left starts
-  only once the drag's `worktree.moveMany` has ended. A row that leaves the
-  app's lists during the run gets no call. `isRow(_:below:archivedParents:)`
-  ends on a parent that does not resolve and on parent links that loop.
+  out is not counted as not attempted, and a lost connection with nothing
+  left below the row sends no call for the row. A row a dragged-out row left
+  starts only once the drag's `worktree.moveMany` has ended, and so does a
+  row the run would skip for a failed nested row that is dragged out before
+  the row's turn. The row itself is sent only once the move of a nested row dragged out
+  from below it has ended, whether that nested row failed first or was not yet
+  started; when that move fails, the row is not sent and the summary names
+  the nested row back below it. A row that leaves the app's lists during the
+  run gets no call. `isRow(_:below:archivedParents:)` ends on a parent that
+  does not resolve and on parent links that loop.
 - **Parent resolution (`AppState`).** A row whose parent is not listed or is
   archived offers "Archive, Move Nested to Top Level".
 - **The app's own move (`AppState`, stubbed archiver).** A successful move

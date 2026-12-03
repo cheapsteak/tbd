@@ -95,10 +95,11 @@ extension AppState {
         return moveID
     }
 
-    /// Waits until every `worktree.moveMany` this app had sent when called
-    /// has been settled (`worktreeMoveTasks`): the daemon committed it, or
-    /// it failed and its rows went back. Returns at once when none is in
-    /// flight.
+    /// Waits until the task of every `worktree.moveMany` this app had sent
+    /// when called has ended (`worktreeMoveTasks`): the daemon committed the
+    /// move, or it failed, its rows went back, and the refresh that follows
+    /// a failure returned. A move sent during the wait is not waited for.
+    /// Returns at once when none is in flight.
     func waitForWorktreeMovesInFlight() async {
         for task in Array(worktreeMoveTasks.values) {
             await task.value

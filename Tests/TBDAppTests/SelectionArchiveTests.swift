@@ -1986,18 +1986,21 @@ struct NestedArchiveCallSiteTests {
     }
 
     /// Stands in for `worktree.moveMany`: holds every call until `open()`,
-    /// counts the calls that have returned, and notes that count when a
-    /// test's archiver reaches a row (`noteArchive`).
+    /// then fails it with `failure` when one is set, counts the calls that
+    /// have returned, and notes that count when a test's archiver reaches a
+    /// row (`noteArchive`).
     @MainActor
     final class MoveGate {
         private(set) var sent: [WorktreeMoveManyParams] = []
         private(set) var returned = 0
         /// `returned` as it stood when each noted row's archive call began.
         private(set) var returnedAtArchive: [UUID: Int] = [:]
+        /// The error every call fails with once released, or nil.
+        var failure: (any Error)?
         private var held: [CheckedContinuation<Void, Never>] = []
         private var isOpen = false
 
-        func send(_ params: WorktreeMoveManyParams) async {
+        func send(_ params: WorktreeMoveManyParams) async throws {
             sent.append(params)
             if !isOpen {
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -2005,6 +2008,7 @@ struct NestedArchiveCallSiteTests {
                 }
             }
             returned += 1
+            if let failure { throw failure }
         }
 
         func noteArchive(_ id: UUID) {
@@ -2092,6 +2096,23 @@ struct NestedArchiveCallSiteTests {
         h.state.worktreeArchiver = { id, _, _, moveNestedUp in
             recorder.worktreeCalls.append(id)
             recorder.moveNestedUpSent.append(moveNestedUp)
+            guard id != heldRowID else { return }
+            try await gate.archive(id: id)
+        }
+    }
+
+    /// `routeArchives`, with each `worktree.archive` also noted in `moves`
+    /// (`MoveGate.noteArchive`), and each `worktree.moveMany` sent through
+    /// `moves`. A worktree fetch, as the one after a failed move, fails at
+    /// once and leaves the lists as they are.
+    private func routeArchives(_ h: Harness, through gate: ArchiveGate, moves: MoveGate, heldRowID: UUID) {
+        let recorder = h.recorder
+        h.state.worktreeMoveManySender = { params in try await moves.send(params) }
+        h.state.worktreesFetcher = { _ in throw DaemonClientError.rpcError("Unavailable.", code: nil) }
+        h.state.worktreeArchiver = { id, _, _, moveNestedUp in
+            recorder.worktreeCalls.append(id)
+            recorder.moveNestedUpSent.append(moveNestedUp)
+            moves.noteArchive(id)
             guard id != heldRowID else { return }
             try await gate.archive(id: id)
         }
@@ -2517,7 +2538,7 @@ struct NestedArchiveCallSiteTests {
         defer { gate.open() }
         let moveGate = MoveGate()
         defer { moveGate.open() }
-        state.worktreeMoveManySender = { params in await moveGate.send(params) }
+        state.worktreeMoveManySender = { params in try await moveGate.send(params) }
         state.worktreeArchiver = { id, _, _, moveNestedUp in
             recorder.worktreeCalls.append(id)
             recorder.moveNestedUpSent.append(moveNestedUp)
@@ -2549,6 +2570,240 @@ struct NestedArchiveCallSiteTests {
         #expect(moveGate.sent.count == 1)
         #expect(state.findWorktree(id: h.grandchild.id)?.parentWorktreeID == nil)
         #expect(state.alertMessage == nil)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
+    }
+
+    /// The grandchild fails, so the run skips the child; the user then drags
+    /// the child, with the grandchild, out of the subtree while `second`'s
+    /// call is in flight, and the drag's `worktree.moveMany` is still out
+    /// when the run ends. Nothing below the row stays, but the row is sent
+    /// only once the move has ended: nothing in the window, and the move had
+    /// returned when its call began. A move that fails puts the child back
+    /// below the row, which then stays, with its own line first.
+    @Test(
+        "a failed nested row dragged out lets the row go only once the drag's move has ended, and not when it fails",
+        arguments: [false, true])
+    func archiveWithNestedWaitsForAFailedRowsMove(moveFails: Bool) async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let recorder = h.recorder
+        let parentID = h.parent.id
+        let childID = h.child.id
+        let second = row("acme-second", repoID: h.repo.id, parent: parentID, order: 1)
+        state.worktrees[h.repo.id, default: []].append(second)
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        gate.failures[h.grandchild.id] = DaemonClientError.rpcError("Refused.", code: nil)
+        let moveGate = MoveGate()
+        defer { moveGate.open() }
+        if moveFails { moveGate.failure = DaemonClientError.rpcError("Not moved.", code: nil) }
+        routeArchives(h, through: gate, moves: moveGate, heldRowID: parentID)
+
+        // The run order is grandchild, child, second: the grandchild and
+        // `second` start, and the child is skipped once the grandchild fails.
+        let run = Task { await state.archiveWithNested(id: parentID) }
+        guard try await gate.waitForStarts(2) else { return }
+        gate.release(h.grandchild.id)
+        guard try await waitUntilSettled(childID, "acme-child", in: state) else { return }
+        let moveID = state.moveWorktrees(ids: [childID], newParentID: nil, before: nil)
+        #expect(moveID != nil)
+        gate.release(second.id)
+        guard try await waitUntilSettled(second.id, "acme-second", in: state) else { return }
+
+        // The negative window: the row's call must not start while the move
+        // is in flight.
+        let early = await pollUntilTrue(timeout: .milliseconds(250)) { @Sendable in
+            await MainActor.run { recorder.worktreeCalls.contains(parentID) }
+        }
+        #expect(early == .timedOut)
+
+        moveGate.open()
+        await run.value
+        state.dismissToast()
+        #expect(moveGate.sent.count == 1)
+        #expect(state.findWorktree(id: second.id) == nil)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
+        if moveFails {
+            #expect(!recorder.worktreeCalls.contains(parentID))
+            #expect(state.findWorktree(id: parentID) != nil)
+            #expect(state.findWorktree(id: childID)?.parentWorktreeID == parentID)
+            let summary = """
+                Archived 1 of 4 worktrees.
+
+                acme-parent: Not archived, because its nested worktree "acme-grandchild" was not archived.
+                acme-grandchild: Refused.
+                acme-child: Not archived, because its nested worktree "acme-grandchild" was not archived.
+                """
+            #expect(state.alertMessage == summary)
+        } else {
+            #expect(recorder.worktreeCalls.last == parentID)
+            #expect(moveGate.returnedAtArchive[parentID] == 1)
+            #expect(state.findWorktree(id: parentID) == nil)
+            #expect(state.findWorktree(id: childID)?.parentWorktreeID == nil)
+            let summary = """
+                Archived 1 of 3 worktrees.
+
+                acme-grandchild: Refused.
+                acme-child: Not archived, because its nested worktree "acme-grandchild" was not archived.
+                """
+            #expect(state.alertMessage == summary)
+        }
+    }
+
+    /// The user drags the child, with the grandchild below it, out of the
+    /// subtree while the grandchild's call is in flight, and the drag's
+    /// `worktree.moveMany` is still out when the run ends. The child gets no
+    /// call, and the row is sent only once the move has ended: nothing in
+    /// the window, and the move had returned when its call began. A move
+    /// that fails puts the child back below the row, which then stays,
+    /// naming the child.
+    @Test(
+        "a nested row dragged out from right below the row lets it go only once the drag's move has ended, and not when it fails",
+        arguments: [false, true])
+    func archiveWithNestedWaitsForADirectChildsMove(moveFails: Bool) async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let recorder = h.recorder
+        let parentID = h.parent.id
+        let childID = h.child.id
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        let moveGate = MoveGate()
+        defer { moveGate.open() }
+        if moveFails { moveGate.failure = DaemonClientError.rpcError("Not moved.", code: nil) }
+        routeArchives(h, through: gate, moves: moveGate, heldRowID: parentID)
+
+        let run = Task { await state.archiveWithNested(id: parentID) }
+        guard try await gate.waitForStarts(1) else { return }
+        let moveID = state.moveWorktrees(ids: [childID], newParentID: nil, before: nil)
+        #expect(moveID != nil)
+        gate.release(h.grandchild.id)
+        guard try await waitUntilSettled(childID, "acme-child", in: state) else { return }
+
+        // The negative window: the row's call must not start while the move
+        // is in flight.
+        let early = await pollUntilTrue(timeout: .milliseconds(250)) { @Sendable in
+            await MainActor.run { recorder.worktreeCalls.contains(parentID) }
+        }
+        #expect(early == .timedOut)
+
+        moveGate.open()
+        await run.value
+        state.dismissToast()
+        #expect(moveGate.sent.count == 1)
+        #expect(state.findWorktree(id: h.grandchild.id) == nil)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
+        if moveFails {
+            let expected = [h.grandchild.id]
+            #expect(recorder.worktreeCalls == expected)
+            #expect(state.findWorktree(id: parentID) != nil)
+            #expect(state.findWorktree(id: childID)?.parentWorktreeID == parentID)
+            let summary = """
+                Archived 1 of 2 worktrees.
+
+                acme-parent: Not archived, because its nested worktree "acme-child" was not archived.
+                """
+            #expect(state.alertMessage == summary)
+        } else {
+            let expected = [h.grandchild.id, parentID]
+            #expect(recorder.worktreeCalls == expected)
+            #expect(moveGate.returnedAtArchive[parentID] == 1)
+            #expect(state.findWorktree(id: parentID) == nil)
+            #expect(state.findWorktree(id: childID)?.parentWorktreeID == nil)
+            #expect(state.alertMessage == nil)
+        }
+    }
+
+    /// The grandchild fails while `other`, the child's second nested row, is
+    /// still in flight, and the user drags the grandchild out of the subtree
+    /// before the child's turn. Nothing is nested under the child any more,
+    /// so its turn starts it rather than skipping it, once the drag's move
+    /// has ended, and the row follows.
+    @Test("a nested row whose failed nested row is dragged out before its turn starts once the drag's move has ended")
+    func archiveWithNestedStartsARowItsFailedNestedRowLeft() async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let recorder = h.recorder
+        let parentID = h.parent.id
+        let childID = h.child.id
+        let grandchildID = h.grandchild.id
+        let other = row("acme-other", repoID: h.repo.id, parent: childID, order: 1)
+        state.worktrees[h.repo.id, default: []].append(other)
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        gate.failures[grandchildID] = DaemonClientError.rpcError("Refused.", code: nil)
+        let moveGate = MoveGate()
+        defer { moveGate.open() }
+        routeArchives(h, through: gate, moves: moveGate, heldRowID: parentID)
+
+        // The run order is grandchild, other, child: both rows below the
+        // child start, and the child's turn waits for both.
+        let run = Task { await state.archiveWithNested(id: parentID) }
+        guard try await gate.waitForStarts(2) else { return }
+        gate.release(grandchildID)
+        guard try await waitUntilSettled(grandchildID, "acme-grandchild", in: state) else { return }
+        let moveID = state.moveWorktrees(ids: [grandchildID], newParentID: nil, before: nil)
+        #expect(moveID != nil)
+        gate.release(other.id)
+        guard try await waitUntilSettled(other.id, "acme-other", in: state) else { return }
+        // The child's turn came as `other` settled, and waits on the move.
+        #expect(!recorder.worktreeCalls.contains(childID))
+
+        moveGate.open()
+        gate.open()
+        await run.value
+        #expect(gate.started.contains(childID))
+        #expect(moveGate.returnedAtArchive[childID] == 1)
+        #expect(recorder.worktreeCalls.last == parentID)
+        #expect(state.findWorktree(id: childID) == nil)
+        #expect(state.findWorktree(id: parentID) == nil)
+        #expect(state.findWorktree(id: grandchildID)?.parentWorktreeID == nil)
+        let summary = """
+            Archived 2 of 3 worktrees.
+
+            acme-grandchild: Refused.
+            """
+        #expect(state.alertMessage == summary)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
+    }
+
+    /// The nested row's call fails with a lost connection after the user
+    /// dragged it out of the subtree, so nothing below the row stays; the
+    /// row's own archive would fail too, so it is not sent, and the summary
+    /// counts it as not attempted.
+    @Test("a lost connection with nothing left below the row sends no call for the row")
+    func archiveWithNestedSendsNothingForTheRowAfterALostConnection() async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let siblingID = h.sibling.id
+        let nested = row("acme-nested", repoID: h.repo.id, parent: siblingID)
+        state.worktrees[h.repo.id, default: []].append(nested)
+        state.isConnected = true
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        gate.failures[nested.id] = DaemonClientError.daemonNotRunning
+        routeArchives(h, through: gate, heldRowID: siblingID)
+
+        let run = Task { await state.archiveWithNested(id: siblingID) }
+        guard try await gate.waitForStarts(1) else { return }
+        try drag(nested.id, under: nil, in: h)
+        gate.release(nested.id)
+        await run.value
+
+        let expected = [nested.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        #expect(state.findWorktree(id: siblingID) != nil)
+        let summary = """
+            Archived 0 of 2 worktrees.
+
+            acme-nested: TBD daemon is not running
+            1 more not attempted: lost the connection to the daemon.
+            """
+        #expect(state.alertMessage == summary)
         #expect(state.selectionArchivePendingIDs.isEmpty)
     }
 
