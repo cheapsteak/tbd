@@ -64,7 +64,8 @@ an alert before it sends anything:
 The buttons use the menu's words, so each choice has one name everywhere.
 
 A multi-row selection keeps its current shortcut behavior (the bulk run over
-the selection) and shows no alert.
+the selection) and shows no alert. So does a scratch space (see
+[Scope](#scope)).
 
 ### Archive with Nested Worktrees
 
@@ -108,7 +109,9 @@ the selection) and shows no alert.
   today.
 - **Where they go.** Into the archived row's place: under the row's own parent
   (the top level for a top-level row), at the row's position, in their current
-  order.
+  order. A nested worktree from another repo whose destination is the top
+  level goes to the end of its own repo's top level instead, because the row's
+  place is in a group it cannot join.
 - **When they move.** The daemon moves them inside the archive call, after
   every guard that can refuse the row and before anything else changes (see
   [The RPC field](#the-rpc-field)). So when the row is refused, or the user
@@ -141,17 +144,20 @@ Behavior by row kind:
 - **A local worktree.** `beginArchiveWorktree` skips `assertArchivable` when
   the field is set. Right after the uncommitted-changes check passes, and
   before the branch sync, the HEAD capture and the status flip, it moves the
-  nested rows with `WorktreeStore.moveMany(worktreeIDs:newParentID:before:)`:
-  the rows in their current sort order, the row's own parent as
-  `newParentID`, and the row itself as `before`, which places them where the
-  row stands.
+  nested rows in one write transaction, through the same placement as
+  `WorktreeStore.moveMany(worktreeIDs:newParentID:before:)`: the rows in their
+  current sort order, the row's own parent as `newParentID`, and the row
+  itself as `before`, which places them where the row stands. When the
+  destination is the top level, rows from another repo are carried in a
+  separate placement with no `before`, to the end of their own repo's top
+  level.
 - **A remote lane.** `archiveRemoteLane` moves the nested rows the same way,
   once `RemoteLaneLifecycle.archiveDecision` returns `.proceed` and before
   `performArchive` invokes the provider's `archive` verb or files the row. The
   remote path never refused a lane for nested worktrees, so without the field
   its behavior is unchanged.
-- **A scratch space.** Scratch spaces cannot have nested worktrees. The field
-  changes nothing there.
+- **A scratch space.** The scratch path ignores the field and still refuses a
+  scratch space that has nested worktrees (see [Scope](#scope)).
 
 `moveMany` already spends a moved remote lane's adoption assignment
 (`remote_parent_assigned = 1`), so the remote adopter does not nest a moved
@@ -179,12 +185,26 @@ refusal, so a refused archive changes nothing.
 Archive with Nested Worktrees needs no daemon change. It is a sequence of
 ordinary `worktree.archive` calls, which the app's bulk run already makes.
 
+## Rollout
+
+The owner decided on 2026-12-02 that this ships without a feature flag. Both
+actions start only from a gesture that names the choice, and every row passes
+the daemon's existing guards. No row moves unless the user picks the item that
+says it moves, and the two menu items replace an item that was disabled, so no
+action the user could take before goes away. Archive Selection shipped without
+a flag on the same grounds.
+
+An app paired with a daemon that predates `moveNestedUp` gets the daemon's
+existing refusal ("Archive nested worktrees first.") from the move choice, and
+works again once the daemon restarts on the new build.
+
 ## Scope
 
-- **No feature flag.** Both actions start only from a gesture that names the
-  choice, and every row passes the daemon's existing guards. No row moves
-  unless the user picks the item that says it moves. Archive Selection shipped
-  without a flag on the same grounds.
+- **Scratch spaces keep today's behavior.** A scratch space can be a parent:
+  `tbd worktree new` run inside one nests the new worktree under it. Its menu
+  keeps the disabled "Archive (has children)", and the archive shortcut on it
+  shows no alert. The app archives a scratch space through `scratch.archive`,
+  a separate RPC this design leaves alone.
 - **No migration and no new durable resource.** The field travels in a
   request; the move changes existing parent links and sort orders.
 - **The CLI is unchanged.** `tbd worktree archive` still refuses a worktree
