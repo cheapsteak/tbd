@@ -138,10 +138,13 @@ extension WorktreeLifecycle {
     ///     has passed, move the direct nested worktrees into this row's place
     ///     (`moveNestedIntoPlace(of:)`) before anything else changes. A
     ///     refusal from a guard that runs before the move, the
-    ///     uncommitted-changes check among them, therefore moves nothing. The
-    ///     move commits on its own: a failure after it, such as a Closed
-    ///     Terminals mark `closeLeftoverTmuxRow` cannot write, leaves the
-    ///     nested worktrees moved and the row active.
+    ///     uncommitted-changes check among them, therefore moves nothing. So
+    ///     does a row that is neither active nor failed, which the move skips:
+    ///     a row still being created is refused later, by
+    ///     `WorktreeStore.archive`, with nothing moved. The move commits on its
+    ///     own: a failure after it, such as a Closed Terminals mark
+    ///     `closeLeftoverTmuxRow` cannot write, leaves the nested worktrees
+    ///     moved and the row active.
     public func beginArchiveWorktree(
         worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool = false,
         moveNestedUp: Bool = false

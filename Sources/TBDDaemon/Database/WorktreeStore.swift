@@ -1405,11 +1405,24 @@ public struct WorktreeStore: Sendable {
     /// moved ones keep their parent. A moved remote row spends its adoption
     /// assignment, as every `moveMany` reparent does. No nested worktree to
     /// move returns `[]` and writes nothing.
+    ///
+    /// Only a row whose archive goes ahead gives up its nested worktrees:
+    /// one that is active, or failed. Any other row returns `[]` and writes
+    /// nothing, so the call's order relative to `archive`'s own status
+    /// checks does not matter:
+    /// - **A row still being created** – `archive` refuses it, so its nested
+    ///   worktrees stay under it.
+    /// - **An archived row** – `archive` returns at once, so nothing makes way
+    ///   for it. Its nested worktrees reach the top level at the next
+    ///   reconcile (`nullOrphanedParents`).
+    /// - **The main worktree** – `archive` refuses it.
     public func moveNestedIntoPlace(of worktreeID: UUID) async throws -> [WorktreeMoveManyOutcome] {
         try await writer.write { db in
             guard let row = try WorktreeRecord.fetchOne(db, key: worktreeID.uuidString) else {
                 throw WorktreeMoveError.worktreeNotFound
             }
+            let archivable = [WorktreeStatus.active.rawValue, WorktreeStatus.failed.rawValue]
+            guard archivable.contains(row.status) else { return [] }
             let nested = try WorktreeRecord
                 .filter(Column("parentWorktreeID") == worktreeID.uuidString)
                 .filter([WorktreeStatus.active.rawValue, WorktreeStatus.creating.rawValue]

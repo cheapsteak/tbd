@@ -1873,9 +1873,13 @@ public struct WorktreeArchiveParams: Codable, Sendable {
     /// or archived; a nested worktree from another repo bound for the top
     /// level goes to the end of its own repo's top level – and then archives
     /// the row. A refusal from one of those guards moves nothing. The move
-    /// commits on its own, so a later failure, including a Closed Terminals
-    /// mark that `closeLeftoverTmuxRow` cannot write or a failing provider
-    /// `archive` verb, leaves the nested worktrees moved and the row active.
+    /// happens only for a row whose archive goes ahead, one that is active or
+    /// failed: a row still being created is refused with nothing moved, and
+    /// an already-archived row moves nothing (its nested worktrees reach the
+    /// top level at the next reconcile). The move commits on its own, so a
+    /// later failure, including a Closed Terminals mark that
+    /// `closeLeftoverTmuxRow` cannot write or a failing provider `archive`
+    /// verb, leaves the nested worktrees moved and the row active.
     /// Ignored on a scratch space, which keeps its active-children check and
     /// so still refuses while it has nested worktrees, moving nothing.
     /// Optional so a payload from a client that predates it still decodes,

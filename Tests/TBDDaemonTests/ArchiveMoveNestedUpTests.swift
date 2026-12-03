@@ -163,6 +163,54 @@ struct ArchiveMoveNestedUpTests {
         #expect(try await snapshot(db) == before, "a call with nothing to move renumbered rows")
     }
 
+    /// `archive` refuses a row still being created, so its nested worktrees
+    /// stay under it rather than moving for an archive that will not happen.
+    @Test func creatingRowMovesNothing() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let p = try await makeWT(db, repo: repo, name: "p", status: .creating)
+        let c = try await makeWT(db, repo: repo, name: "c", parent: p.id)
+        let before = try await snapshot(db)
+
+        let outcomes = try await db.worktrees.moveNestedIntoPlace(of: p.id)
+
+        #expect(outcomes.isEmpty)
+        #expect(try await parentID(db, of: c.id) == p.id)
+        #expect(try await snapshot(db) == before, "a row still being created moved its nested rows")
+    }
+
+    /// An archived row's archive returns at once, so nothing makes way for
+    /// it. Its nested worktrees are left to the next reconcile.
+    @Test func archivedRowMovesNothing() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let p = try await makeWT(db, repo: repo, name: "p")
+        let c = try await makeWT(db, repo: repo, name: "c", parent: p.id)
+        try await db.worktrees.updateStatus(id: p.id, status: .archived)
+        let before = try await snapshot(db)
+
+        let outcomes = try await db.worktrees.moveNestedIntoPlace(of: p.id)
+
+        #expect(outcomes.isEmpty)
+        #expect(try await parentID(db, of: c.id) == p.id)
+        #expect(try await snapshot(db) == before, "an archived row moved its nested rows")
+    }
+
+    /// `archive` takes a failed row, so its nested worktrees move as an
+    /// active row's do.
+    @Test func failedRowMovesItsNested() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let p = try await makeWT(db, repo: repo, name: "p", status: .failed)
+        let c = try await makeWT(db, repo: repo, name: "c", parent: p.id)
+
+        let outcomes = try await db.worktrees.moveNestedIntoPlace(of: p.id)
+
+        #expect(try await parentID(db, of: c.id) == nil)
+        #expect(try await topLevel(db, repo: repo) == [c.id, p.id])
+        #expect(outcomes.count == 1)
+    }
+
     /// A top-level group is one repo's, so the row's place does not exist for
     /// a nested worktree from another repo. It goes to the end of its own
     /// repo's top level, and the call does not throw `mixedGroups` or
@@ -407,6 +455,25 @@ struct ArchiveMoveNestedUpTests {
         #expect(error?.isUncommittedChanges == true, "unexpected error: \(String(describing: error))")
         #expect(try await f.parentID(of: f.child) == f.parent.id, "a refused archive moved a nested row")
         #expect(try await f.status(of: f.parent) == .active)
+        #expect(f.deltas.siblingsReordered().isEmpty)
+    }
+
+    /// `WorktreeStore.archive` refuses a row still being created after the
+    /// move's turn in the archive, so the move skips such a row itself and
+    /// the refusal leaves the nested worktrees where they were.
+    @Test func creatingRowRefusalWithFieldMovesNothing() async throws {
+        let f = try await Self.makeLocalFixture()
+        defer { f.cleanUp() }
+        try await f.db.worktrees.updateStatus(id: f.parent.id, status: .creating)
+
+        let error = await #expect(throws: (any Error).self) {
+            _ = try await f.lifecycle.beginArchiveWorktree(worktreeID: f.parent.id, moveNestedUp: true)
+        }
+
+        #expect(String(describing: error).contains("still being created"),
+                "unexpected error: \(String(describing: error))")
+        #expect(try await f.parentID(of: f.child) == f.parent.id, "a refused archive moved a nested row")
+        #expect(try await f.status(of: f.parent) == .creating)
         #expect(f.deltas.siblingsReordered().isEmpty)
     }
 

@@ -195,6 +195,13 @@ Behavior by row kind:
 - **A scratch space.** The scratch path ignores the field and still refuses a
   scratch space that has nested worktrees (see [Scope](#scope)).
 
+The move happens only for a row whose archive goes ahead: one that is active,
+or failed. `WorktreeStore.archive` checks the row's status after the move, so
+the move checks it first and moves nothing for any other row. A row still
+being created is refused with nothing moved. An already-archived row, whose
+archive returns at once, moves nothing; a nested worktree under it reaches the
+top level at the next reconcile, through `WorktreeStore.nullOrphanedParents`.
+
 `moveMany` already spends a moved remote lane's adoption assignment
 (`remote_parent_assigned = 1`), so the remote adopter does not nest a moved
 lane back under another row. After the move commits, the daemon broadcasts the
@@ -294,6 +301,8 @@ level (`WorktreeStore.nullOrphanedParents`).
     level in the row's place and in their old order; a nested row's end up
     under its parent in its place; rows below them keep their parent.
   - With the field, an uncommitted-changes refusal moves nothing.
+  - With the field, a row still being created is refused and moves nothing,
+    and an archived row moves nothing; a failed row's nested rows move.
   - With the field, a remote lane's guard refusal moves nothing, and a lane
     that passes its guards has its nested rows moved before the row is filed.
   - A row whose parent is archived has its nested rows moved to the top
