@@ -45,7 +45,8 @@ public enum OrphanGCError: LocalizedError, CustomStringConvertible, Equatable {
 ///
 /// Every failure direction here is toward keeping/no-op: a DB read failure
 /// short-circuits the whole sweep, an `lsof` timeout skips every leg but the
-/// database-only notification prune (never treated as "no live processes"),
+/// database-only notification prune and remote-session retention (never
+/// treated as "no live processes"),
 /// and `dryRun` never touches disk or the DB regardless of `gcEnabled`.
 public actor OrphanGC {
     private let db: TBDDatabase
@@ -53,7 +54,8 @@ public actor OrphanGC {
     private let broadcast: @Sendable (StateDelta) -> Void
     /// Optional-returning live-cwd provider. The provider returning `nil`
     /// means "live cwds could not be determined" and makes `sweep` skip every
-    /// leg but the notification prune; the property itself being `nil` means
+    /// leg but the two database-only ones (notifications and remote-session
+    /// retention); the property itself being `nil` means
     /// "use the real lsof".
     private let liveCWDsProvider: (@Sendable () async -> [String]?)?
     private let scratchpadBase: URL
@@ -186,7 +188,8 @@ public actor OrphanGC {
     /// Internal seam (tests): the provider may return `nil` to simulate the
     /// real lsof path's "unavailable" sentinel (timeout / spawn failure /
     /// non-zero exit), which must make `sweep` skip every leg but the
-    /// notification prune rather than be treated as "no live processes". `liveCWDsProvider` has no default so
+    /// database-only notification prune and remote-session retention rather
+    /// than be treated as "no live processes". `liveCWDsProvider` has no default so
     /// this never collides with the public init's defaulted overload.
     init(
         db: TBDDatabase,
@@ -309,7 +312,8 @@ public actor OrphanGC {
     /// without touching disk or the DB, regardless of `gcEnabled`. When
     /// `gcEnabled` is `false` and `dryRun` is also `false`, the sweep does
     /// nothing at all — not even the `lsof` pass. When `lsof` fails, only the
-    /// notification prune, which runs before it, takes effect.
+    /// notification prune and remote-session retention, which run before it,
+    /// take effect.
     public func sweep(dryRun: Bool = false) async -> GCSweepResult {
         var planned: [String] = []
         var reaped = 0
@@ -328,6 +332,9 @@ public actor OrphanGC {
         var checkoutTemplatesReaped = 0
         // And again: a notification row produces no `ReapRecord`.
         var notificationsReaped = 0
+        // And a remote-session row, deleted or dismissed, produces none either;
+        // the leg broadcasts `.remoteSessionsChanged` itself.
+        var remoteSessionsReaped = 0
 
         guard let config = try? await db.config.get() else { return .init(planned: [], reaped: 0) }
         guard config.gcEnabled || dryRun else { return .init(planned: ["gc disabled"], reaped: 0) }
@@ -336,10 +343,16 @@ public actor OrphanGC {
         // the database, so an lsof outage is no reason to skip it.
         await reclaimNotifications(dryRun: dryRun, planned: &planned, reaped: &notificationsReaped)
 
+        // Also database-only, so also before the lsof gate; and before the
+        // remote-transcript leg, which then sees the rows this one dismissed
+        // or deleted in the same sweep.
+        await reclaimRemoteSessions(dryRun: dryRun, planned: &planned, reaped: &remoteSessionsReaped)
+
         guard let live = await liveCWDs() else {
             logger.error("gc: lsof unavailable this sweep (timeout or spawn failure) — skipping the rest")
             return .init(
-                planned: planned + ["lsof unavailable - sweep skipped"], reaped: notificationsReaped)
+                planned: planned + ["lsof unavailable - sweep skipped"],
+                reaped: notificationsReaped + remoteSessionsReaped)
         }
 
         // nil when the read failed: the template leg must tell that apart
@@ -467,7 +480,8 @@ public actor OrphanGC {
             reaped: reaped + hangStacksReaped + unsentPromptsReaped + devServerFilesReaped
                 + checkoutTemplatesReaped
                 + sessionDirectoriesReaped
-                + notificationsReaped)
+                + notificationsReaped
+                + remoteSessionsReaped)
     }
 
     // MARK: - Notifications
@@ -528,6 +542,82 @@ public actor OrphanGC {
             (\(error.localizedDescription, privacy: .public))
             """)
         }
+    }
+
+    // MARK: - Remote sessions
+
+    /// How long the remote-session leg waits on both of its rules: a gone row
+    /// is deleted this long after TBD last saw it, and a still-listed row is
+    /// dismissed once it has been reported exited for this long. One constant
+    /// for both, as the retention rule the remote-backends design set.
+    static let remoteSessionRetention: TimeInterval = 7 * 24 * 60 * 60
+
+    /// Clears the `remote_session` mirror, which otherwise only grows: a gone
+    /// row stays until someone dismisses it, and a dismissed row stays for
+    /// good (`docs/specs/2026-12-03-remote-session-auto-clear-design.md`).
+    ///
+    /// Deletes gone rows last seen more than `remoteSessionRetention` ago and
+    /// dismisses still-listed rows reported exited for that long, measured to
+    /// their last sighting; pinned rows and rows with an open lane are exempt.
+    /// `RemoteSessionStore.applyRetention` holds both rules and runs them in
+    /// one write transaction. Runs under `gcEnabled` alone, with no flag of its
+    /// own: it removes only rows the user could dismiss by hand or the
+    /// provider has already stopped listing. Never calls a provider verb.
+    ///
+    /// Broadcasts `.remoteSessionsChanged` when a row changed, so the sidebar
+    /// and the phone refresh as they do after a manual Dismiss. A dry run
+    /// counts what each rule would change and changes nothing. No
+    /// `ReapRecord`: there is no worktree directory involved and nothing a
+    /// `tbd gc restore` could put back.
+    private func reclaimRemoteSessions(
+        dryRun: Bool, planned: inout [String], reaped: inout Int
+    ) async {
+        // Through the date seam: the rules compare persisted timestamps,
+        // which is data rather than behavior.
+        let asOf = now()
+
+        if dryRun {
+            do {
+                let counts = try await db.remoteSessions.countRetention(
+                    now: asOf, retention: Self.remoteSessionRetention)
+                Self.planRemoteSessionRetention(counts, planned: &planned)
+            } catch {
+                planned.append("KEEP rows-unreadable remote-sessions")
+                logger.error("""
+                gc: remote-session rows unreadable this sweep \
+                (\(error.localizedDescription, privacy: .public)) — skipping the phase
+                """)
+            }
+            return
+        }
+
+        do {
+            let outcome = try await db.remoteSessions.applyRetention(
+                now: asOf, retention: Self.remoteSessionRetention)
+            guard outcome.deleted > 0 || outcome.dismissed > 0 else { return }
+            Self.planRemoteSessionRetention(outcome, planned: &planned)
+            reaped += outcome.deleted + outcome.dismissed
+            logger.info("""
+            gc: deleted \(outcome.deleted, privacy: .public) gone remote-session row(s) and \
+            dismissed \(outcome.dismissed, privacy: .public) long-exited one(s)
+            """)
+            broadcast(.remoteSessionsChanged)
+        } catch {
+            planned.append("KEEP row-update-failed remote-sessions")
+            logger.warning("""
+            gc: could not apply remote-session retention \
+            (\(error.localizedDescription, privacy: .public))
+            """)
+        }
+    }
+
+    /// The plan lines for one retention outcome: one per rule that changed,
+    /// or would change, a row.
+    private static func planRemoteSessionRetention(
+        _ outcome: RemoteSessionRetentionOutcome, planned: inout [String]
+    ) {
+        if outcome.deleted > 0 { planned.append("REAP remote-sessions \(outcome.deleted)") }
+        if outcome.dismissed > 0 { planned.append("DISMISS remote-sessions \(outcome.dismissed)") }
     }
 
     // MARK: - Checkout templates

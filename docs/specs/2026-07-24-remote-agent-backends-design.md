@@ -189,7 +189,7 @@ Single integer major. TBD calls `describe`, intersects `contract_versions` with 
 
 - Provider mints ids: opaque, unique within that provider, durable across box reboots (derived from stored state, not PID/tmux index). TBD keys everything by `(provider_name, session_id)`.
 - The provider (via `list`/`snapshot`) is the source of truth; TBD's DB is a mirror, never authoritative.
-- Session absent from **two consecutive** successful snapshots → TBD marks it `gone` — a distinct visible state, not silent deletion; tombstoned after user dismissal or 7 days. One absence is not enough; transports flake.
+- Session absent from **two consecutive** successful snapshots → TBD marks it `gone` — a distinct visible state, not silent deletion. The user can dismiss it, and TBD deletes the row 7 days after it was last seen ([retention rules](2026-12-03-remote-session-auto-clear-design.md)). One absence is not enough; transports flake.
 - Unknown session appears → TBD adopts it into the sidebar (sessions created from another laptop or by hand are real).
 - Provider unreachable → mirror is stale-but-shown with a staleness indicator; never treat "unreachable" as "sessions dead".
 
