@@ -162,8 +162,10 @@ final class FontSet {
 
     /// True when `style` is a fake bold: its face is not a bold face, so `GlyphRasterizer` draws
     /// each of its glyphs twice, the second time `fakeBoldShift` device pixels to the right. It
-    /// holds for every glyph drawn in the style, one from a fallback font included, except colour
-    /// glyphs, which are bitmaps and are drawn once.
+    /// holds for every glyph drawn in the style, one from a fallback font included, with two
+    /// exceptions, each drawn once: colour glyphs, which are bitmaps; and box-drawing characters,
+    /// block elements and the Powerline separators, which `BoxSprites` draws to fit the cell in
+    /// place of the font's glyphs, one sprite for every style, so they never reach the rasterizer.
     func drawsFakeBold(_ style: FontStyle) -> Bool {
         fakeBoldStyles.contains(style)
     }
