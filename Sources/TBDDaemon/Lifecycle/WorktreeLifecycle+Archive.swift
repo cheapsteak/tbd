@@ -137,9 +137,11 @@ extension WorktreeLifecycle {
     ///     the active-children check and, once the uncommitted-changes check
     ///     has passed, move the direct nested worktrees into this row's place
     ///     (`moveNestedIntoPlace(of:)`) before anything else changes. A
-    ///     refused archive therefore moves nothing. The move commits on its
-    ///     own: if a later step fails, the nested worktrees stay moved and
-    ///     the row stays active.
+    ///     refusal from a guard that runs before the move, the
+    ///     uncommitted-changes check among them, therefore moves nothing. The
+    ///     move commits on its own: a failure after it, such as a Closed
+    ///     Terminals mark `closeLeftoverTmuxRow` cannot write, leaves the
+    ///     nested worktrees moved and the row active.
     public func beginArchiveWorktree(
         worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool = false,
         moveNestedUp: Bool = false
@@ -187,9 +189,10 @@ extension WorktreeLifecycle {
             throw WorktreeArchiveError.uncommittedChanges(refusal)
         }
 
-        // Every guard that can refuse the archive has passed, so the nested
-        // worktrees can leave the row now without moving for an archive that
-        // never happens.
+        // Every guard that refuses the archive before it changes anything has
+        // passed, so the nested worktrees leave the row only for an archive
+        // that got past them. A failure further on leaves them moved and the
+        // row active.
         if moveNestedUp {
             try await moveNestedIntoPlace(of: worktreeID)
         }
@@ -532,9 +535,18 @@ extension WorktreeLifecycle {
     /// next poll. The archive with `moveNestedUp` calls it after its last
     /// guard: `beginArchiveWorktree` for a local worktree, the router's remote
     /// lane path for a remote one.
+    ///
+    /// A parent that gains the moved rows has active children, so it is not
+    /// auto-archivable: its auto-archive-on-merge is turned off
+    /// (`disarmAutoArchive(parentID:)`), as `worktree.moveMany` and a nested
+    /// create do. A move to the top level disarms nothing.
     public func moveNestedIntoPlace(of worktreeID: UUID) async throws {
         let outcomes = try await db.worktrees.moveNestedIntoPlace(of: worktreeID)
         for outcome in outcomes {
+            // Every entry of a group carries the group's parent.
+            if outcome.reparented, let newParentID = outcome.entries.first?.parentWorktreeID {
+                await disarmAutoArchive(parentID: newParentID)
+            }
             subscriptions?.broadcast(delta: .worktreeSiblingsReordered(WorktreeSiblingsReorderedDelta(
                 moveID: UUID(), entries: outcome.entries)))
         }

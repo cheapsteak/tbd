@@ -198,6 +198,17 @@ extension AppState {
     /// outcome always reads the same. A row that has left the state by its
     /// turn is not attempted and not counted.
     ///
+    /// `heldRowID` is a row the caller archives itself once the run ends:
+    /// "Archive with Nested Worktrees" passes the row the user acted on. The
+    /// run sends no call for it, but owns it from start to end, so the
+    /// single-row archives refuse it while the run goes
+    /// (`refuseArchiveOwnedBySelectionRun`), and it is released when the
+    /// run returns, before the caller sends its own call. A run another one
+    /// refused never owns it. When anything is not archived, the summary
+    /// lists the held row last, as not archived because of the first row it
+    /// lists before it (`SelectionArchive.nestedNotArchivedReason`), and
+    /// counts it.
+    ///
     /// Returns whether every target is gone: true when the run went and
     /// each target was archived or had left the state by its turn, false
     /// when anything failed, was skipped or was not attempted, and false
@@ -206,6 +217,7 @@ extension AppState {
     @discardableResult
     func archiveInBulk(
         _ targetIDs: [UUID],
+        heldRowID: UUID? = nil,
         archive: @escaping @Sendable @MainActor (Worktree) async throws -> Void
     ) async -> Bool {
         guard !selectionArchiveInFlight else {
@@ -215,10 +227,12 @@ extension AppState {
         }
         selectionArchiveInFlight = true
         selectionArchivePendingIDs.formUnion(targetIDs)
+        if let heldRowID { selectionArchivePendingIDs.insert(heldRowID) }
         defer {
             selectionArchiveInFlight = false
-            // Whatever the run did not settle row by row.
+            // Whatever the run did not settle row by row, and the held row.
             selectionArchivePendingIDs.subtract(targetIDs)
+            if let heldRowID { selectionArchivePendingIDs.remove(heldRowID) }
         }
 
         var schedule = SelectionArchive.BulkSchedule(targetIDs.map { id in
@@ -301,8 +315,16 @@ extension AppState {
         if archivedScratch && !lostConnection {
             await refreshArchivedScratch()
         }
-        let failuresInRunOrder = schedule.order.compactMap { failures[$0] }
-        guard !failuresInRunOrder.isEmpty else { return notAttempted == 0 }
+        var failuresInRunOrder = schedule.order.compactMap { failures[$0] }
+        guard let firstFailure = failuresInRunOrder.first else { return notAttempted == 0 }
+        // The held row goes last, as it would have run, and stays for the
+        // same reason a parent the run skips stays.
+        if let heldRowID, let held = findWorktree(id: heldRowID) {
+            failuresInRunOrder.append(SelectionArchive.Failure(
+                name: held.displayName,
+                reason: SelectionArchive.nestedNotArchivedReason(firstFailure.name)))
+            total += 1
+        }
         showAlert(
             SelectionArchive.summary(
                 archived: archived, total: total, failures: failuresInRunOrder, notAttempted: notAttempted),
@@ -353,14 +375,17 @@ extension AppState {
     /// and no per-row prompt), then the row itself through
     /// `archiveWorktree(id:)`, with the prompts the plain Archive gives.
     ///
-    /// The row is attempted only when every nested row is gone. A nested row
-    /// the daemon refuses stays, holds back every row above it, and appears
-    /// in the run's summary; the row itself is not sent. A second gesture
-    /// while a bulk run goes is refused by `archiveInBulk` with
-    /// `refusalBeep`, and the row is not sent either. While a nested row can
-    /// never be archived (`nestedArchiveBlocker`), nothing runs and
-    /// `refusalBeep` sounds: the menu item is disabled then, so only a
-    /// subtree that changed under an open menu reaches this.
+    /// The run holds the row itself (`archiveInBulk`'s `heldRowID`), so no
+    /// other gesture archives or moves it while its nested rows go. The row
+    /// is attempted only when every nested row is gone. A nested row the
+    /// daemon refuses stays, holds back every row above it, and appears in
+    /// the run's summary, which lists the row itself as not archived too;
+    /// the row is not sent. A second gesture while a bulk run goes is
+    /// refused by `archiveInBulk` with `refusalBeep`, and the row is not
+    /// sent either. While a nested row can never be archived
+    /// (`nestedArchiveBlocker`), nothing runs and `refusalBeep` sounds: the
+    /// menu item is disabled then, so only a subtree that changed under an
+    /// open menu reaches this.
     func archiveWithNested(id: UUID) async {
         if let blocker = nestedArchiveBlocker(of: id) {
             logger.info(
@@ -368,7 +393,7 @@ extension AppState {
             refusalBeep()
             return
         }
-        let allGone = await archiveInBulk(nestedArchiveRunOrder(of: id)) { worktree in
+        let allGone = await archiveInBulk(nestedArchiveRunOrder(of: id), heldRowID: id) { worktree in
             try await self.worktreeArchiver(worktree.id, false, false, false)
         }
         guard allGone else {
@@ -395,9 +420,60 @@ extension AppState {
         let deeperCount = Set(nestedArchiveRunOrder(of: id)).subtracting(directIDs).count
         return NestedArchive.alert(
             rowName: row.displayName,
-            rowIsNested: row.parentWorktreeID != nil,
+            rowIsNested: nestingParentID(of: row) != nil,
             direct: direct.map { NestedArchive.NestedRow(name: $0.displayName, isRemote: !$0.location.isLocal) },
             deeperCount: deeperCount,
             blocker: nestedArchiveBlocker(of: id))
+    }
+
+    /// The row `row`'s nested worktrees move under when it is archived with
+    /// `moveNestedUp`: its parent when that resolves (`findWorktree(id:)`)
+    /// to a row that is not archived, and nil, the top level, otherwise.
+    /// The daemon (`WorktreeStore.moveNestedIntoPlace(of:)`) takes a row
+    /// whose parent is missing or archived to the top level, so the move
+    /// item's label, the chooser's button and `moveNestedIntoPlaceLocally`
+    /// follow the same rule.
+    func nestingParentID(of row: Worktree) -> UUID? {
+        guard let parentID = row.parentWorktreeID,
+              let parent = findWorktree(id: parentID),
+              parent.status != .archived else { return nil }
+        return parentID
+    }
+
+    /// After an archive with `moveNestedUp` succeeded, and before the row
+    /// leaves the state, puts row `id`'s direct nested worktrees where the
+    /// daemon moved them, with the drop's placement (`applyingMoves`): under
+    /// `nestingParentID(of:)` just before the row, or at the top level, where
+    /// a row from another repo goes to the end of its own repo's top level,
+    /// as does every row when the row itself is not top level. Otherwise
+    /// they would point at a row the app no longer lists, and leave the
+    /// sidebar until the daemon's `worktreeSiblingsReordered` delta, which
+    /// travels on another socket, lands and sets the daemon's numbers. A
+    /// delta that came first has already moved them, and this moves nothing.
+    func moveNestedIntoPlaceLocally(of id: UUID) {
+        guard let row = findWorktree(id: id) else { return }
+        let nested = children(of: id)
+        guard !nested.isEmpty else { return }
+        // Each destination group's rows, in their order: one group under a
+        // parent, one per repo at the top level.
+        let parentID = nestingParentID(of: row)
+        var groups: [(repoID: UUID?, ids: [UUID])] = []
+        for child in nested {
+            let repoID = parentID == nil ? child.repoID : row.repoID
+            if let index = groups.firstIndex(where: { $0.repoID == repoID }) {
+                groups[index].ids.append(child.id)
+            } else {
+                groups.append((repoID: repoID, ids: [child.id]))
+            }
+        }
+        // The row's place in the destination group, if it has one there.
+        let place = parentID != nil || row.parentWorktreeID == nil ? id : nil
+        let moves = groups.map { group in
+            PendingWorktreeMove(
+                moveID: UUID(), worktreeIDs: group.ids, newParentID: parentID,
+                before: group.repoID == row.repoID ? place : nil,
+                fence: nil, rpcSucceeded: false, deltaApplied: false)
+        }
+        assignWorktreeLists(Self.applyingMoves(moves, worktrees: worktrees, scratch: scratchWorktrees))
     }
 }

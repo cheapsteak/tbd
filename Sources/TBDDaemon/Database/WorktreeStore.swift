@@ -1390,6 +1390,11 @@ public struct WorktreeStore: Sendable {
     ///   repo, keeping their order: those from the row's own repo go before
     ///   it, and those from each other repo go to the end of that repo's top
     ///   level, where the row's place does not exist.
+    /// - **A row whose parent is missing or archived** – they go to the top
+    ///   level, as for a top-level row, since `moveMany` refuses an archived
+    ///   parent and a missing one. The row is not in the top-level group, so
+    ///   its place does not exist there either: every group goes to the end
+    ///   of its repo's top level.
     ///
     /// Archived nested rows keep their parent link; `nullOrphanedParents`
     /// moves one to the top level if it is revived later. Rows below the
@@ -1409,11 +1414,15 @@ public struct WorktreeStore: Sendable {
                 .fetchAll(db)
             guard !nested.isEmpty else { return [] }
 
-            if let parentID = row.parentWorktreeID.flatMap(UUID.init(uuidString:)) {
+            if let parentID = row.parentWorktreeID.flatMap(UUID.init(uuidString:)),
+               let parent = try WorktreeRecord.fetchOne(db, key: parentID.uuidString),
+               parent.status != WorktreeStatus.archived.rawValue {
                 return [try Self.moveMany(
                     in: db, worktreeIDs: nested.compactMap { UUID(uuidString: $0.id) },
                     newParentID: parentID, before: worktreeID)]
             }
+            // The row's place in the top-level group, if it has one there.
+            let place = row.parentWorktreeID == nil ? worktreeID : nil
 
             // Split by repo, in first-seen order, each keeping its rows' order.
             var groups: [(repoID: String?, ids: [UUID])] = []
@@ -1428,7 +1437,7 @@ public struct WorktreeStore: Sendable {
             return try groups.map { group in
                 try Self.moveMany(
                     in: db, worktreeIDs: group.ids, newParentID: nil,
-                    before: group.repoID == row.repoID ? worktreeID : nil)
+                    before: group.repoID == row.repoID ? place : nil)
             }
         }
     }

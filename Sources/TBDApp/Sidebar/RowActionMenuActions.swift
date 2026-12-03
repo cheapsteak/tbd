@@ -160,7 +160,9 @@ struct RowActionMenuActions {
             },
             autoHibernateEnabled: appState.autoHibernateEnabled,
             hasActiveChildren: hasActiveChildren,
-            isNested: worktree.parentWorktreeID != nil,
+            // A parent that is missing or archived counts as none, as the
+            // daemon's move treats it (`AppState.nestingParentID(of:)`).
+            isNested: appState.nestingParentID(of: worktree) != nil,
             nestedArchiveBlocker: nestedArchiveBlocker,
             pathIsEmpty: localWorktree == nil,
             hasRepoID: worktree.repoID != nil,

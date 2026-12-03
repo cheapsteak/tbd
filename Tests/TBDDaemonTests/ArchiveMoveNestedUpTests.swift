@@ -209,6 +209,75 @@ struct ArchiveMoveNestedUpTests {
         #expect(moved.remoteParentAssigned)
     }
 
+    /// `moveMany` refuses an archived parent, so a row whose parent was
+    /// archived out from under it moves its nested worktrees to the top
+    /// level, as a top-level row does. The row itself is not in the top-level
+    /// group, so its place does not exist there, and they go to the end of
+    /// it. The archived parent is renumbered with the group but not listed.
+    @Test func archivedParentFallsBackToTopLevel() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let t1 = try await makeWT(db, repo: repo, name: "t1")
+        let a = try await makeWT(db, repo: repo, name: "a")
+        let p = try await makeWT(db, repo: repo, name: "p", parent: a.id)
+        let c1 = try await makeWT(db, repo: repo, name: "c1", parent: p.id)
+        let c2 = try await makeWT(db, repo: repo, name: "c2", parent: p.id)
+        try await db.worktrees.updateStatus(id: a.id, status: .archived)
+
+        let outcomes = try await db.worktrees.moveNestedIntoPlace(of: p.id)
+
+        #expect(try await parentID(db, of: c1.id) == nil)
+        #expect(try await parentID(db, of: c2.id) == nil)
+        #expect(try await parentID(db, of: p.id) == a.id, "the row itself is left to the archive")
+        #expect(try await topLevel(db, repo: repo) == [t1.id, a.id, c1.id, c2.id])
+        #expect(outcomes.count == 1)
+        let listed = outcomes.first?.entries.map(\.worktreeID)
+        #expect(listed == [t1.id, c1.id, c2.id])
+        #expect(outcomes.first?.reparented == true)
+    }
+
+    // MARK: - Auto-archive on the new parent
+
+    /// The lifecycle's move, with no subscriber: these tests read the
+    /// database only.
+    private func makeLifecycle(_ db: TBDDatabase) -> WorktreeLifecycle {
+        WorktreeLifecycle(db: db, git: GitManager(), hooks: HookResolver(), leftoverTmuxProbe: .absent)
+    }
+
+    private func autoArchive(_ db: TBDDatabase, of id: UUID) async throws -> Bool? {
+        try #require(try await db.worktrees.get(id: id)).autoArchiveOnMerge
+    }
+
+    /// A parent that gains nested worktrees is not auto-archivable, so the
+    /// move turns its auto-archive on merge off, as `worktree.moveMany` and
+    /// a nested create do.
+    @Test func upOneLevelMoveDisarmsArmedGrandparent() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let a = try await makeWT(db, repo: repo, name: "a")
+        let p = try await makeWT(db, repo: repo, name: "p", parent: a.id)
+        _ = try await makeWT(db, repo: repo, name: "c", parent: p.id)
+        try await db.worktrees.setAutoArchiveOnMerge(id: a.id, value: true)
+
+        try await makeLifecycle(db).moveNestedIntoPlace(of: p.id)
+
+        #expect(try await autoArchive(db, of: a.id) == false)
+    }
+
+    /// No row joins the parent when the row has no nested worktree to move,
+    /// so a parent the user armed stays armed.
+    @Test func moveWithNothingToMoveLeavesTheParentArmed() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let a = try await makeWT(db, repo: repo, name: "a")
+        let p = try await makeWT(db, repo: repo, name: "p", parent: a.id)
+        try await db.worktrees.setAutoArchiveOnMerge(id: a.id, value: true)
+
+        try await makeLifecycle(db).moveNestedIntoPlace(of: p.id)
+
+        #expect(try await autoArchive(db, of: a.id) == true)
+    }
+
     // MARK: - Local worktree fixture
 
     /// A real worktree `parent` of a throwaway repository, with one nested

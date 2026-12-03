@@ -158,7 +158,11 @@ private final class ArchiveGate {
     }
 
     func archive(_ worktree: Worktree) async throws {
-        let id = worktree.id
+        try await archive(id: worktree.id)
+    }
+
+    /// `archive(_:)` by row ID, for a fake installed as `worktreeArchiver`.
+    func archive(id: UUID) async throws {
         if isOpen {
             events.append(.start(id))
         } else {
@@ -2071,7 +2075,9 @@ struct NestedArchiveCallSiteTests {
         #expect(h.state.findWorktree(id: h.parent.id) != nil)
     }
 
-    @Test("a nested row that is not archived leaves the row unattempted, and the summary says why")
+    /// The summary lists the row the user acted on as well, last, naming the
+    /// first nested row it lists, and counts it in the total.
+    @Test("a nested row that is not archived leaves the row unattempted, and the summary names both")
     func archiveWithNestedLeavesRowWhenNestedFails() async {
         let h = makeHarness()
         defer { h.tearDown() }
@@ -2084,10 +2090,59 @@ struct NestedArchiveCallSiteTests {
         #expect(h.state.findWorktree(id: h.parent.id) != nil)
         #expect(h.state.findWorktree(id: h.child.id) != nil)
         #expect(h.state.findWorktree(id: h.grandchild.id) == nil)
-        #expect(h.state.alertMessage == "Archived 1 of 2 worktrees.\n\nacme-child: Its agent is still working.")
+        let summary = """
+            Archived 1 of 3 worktrees.
+
+            acme-child: Its agent is still working.
+            acme-parent: Not archived, because its nested worktree "acme-child" was not archived.
+            """
+        #expect(h.state.alertMessage == summary)
+        #expect(h.state.selectionArchivePendingIDs.isEmpty)
     }
 
-    @Test("a gesture while a bulk run goes archives nothing, not even the row, and beeps")
+    /// The run owns the row the user acted on from its start: neither the
+    /// plain Archive nor the move choice can send it while the nested rows
+    /// go, and the run archives it once, after them. The row's own call is
+    /// never held, so a refusal that did not happen shows as a call rather
+    /// than hanging the test.
+    @Test("while the nested rows go, the row's own Archive and move choice send nothing, and the row goes once after")
+    func archiveWithNestedHoldsTheRow() async throws {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let state = h.state
+        let recorder = h.recorder
+        let parentID = h.parent.id
+        let gate = ArchiveGate()
+        defer { gate.open() }
+        state.worktreeArchiver = { id, _, _, moveNestedUp in
+            recorder.worktreeCalls.append(id)
+            recorder.moveNestedUpSent.append(moveNestedUp)
+            guard id != parentID else { return }
+            try await gate.archive(id: id)
+        }
+
+        let run = Task { await state.archiveWithNested(id: parentID) }
+        guard try await gate.waitForStarts(1) else { return }
+        #expect(state.selectionArchivePendingIDs.contains(parentID))
+        await state.archiveWorktree(id: parentID)
+        await state.archiveWorktree(id: parentID, moveNestedUp: true)
+        let duringRun = [h.grandchild.id]
+        #expect(recorder.worktreeCalls == duringRun)
+        #expect(recorder.beeps == 2)
+        #expect(state.findWorktree(id: parentID) != nil)
+
+        gate.open()
+        await run.value
+        let expected = [h.grandchild.id, h.child.id, parentID]
+        #expect(recorder.worktreeCalls == expected)
+        let flags = [false, false, false]
+        #expect(recorder.moveNestedUpSent == flags)
+        #expect(state.findWorktree(id: parentID) == nil)
+        #expect(state.selectionArchivePendingIDs.isEmpty)
+        #expect(state.alertMessage == nil)
+    }
+
+    @Test("a gesture while a bulk run goes archives nothing, not even the row, beeps, and holds nothing")
     func archiveWithNestedSkipsRowWhenBulkRunRefused() async {
         let h = makeHarness()
         defer { h.tearDown() }
@@ -2098,6 +2153,7 @@ struct NestedArchiveCallSiteTests {
         #expect(h.recorder.beeps == 1)
         #expect(h.state.findWorktree(id: h.parent.id) != nil)
         #expect(h.state.selectionArchiveInFlight)
+        #expect(h.state.selectionArchivePendingIDs.isEmpty)
     }
 
     @Test("Archive with Nested Worktrees archives nothing, and beeps, while a nested row is still being created")
@@ -2131,6 +2187,59 @@ struct NestedArchiveCallSiteTests {
         #expect(h.recorder.moveNestedUpSent == flags)
     }
 
+    /// The daemon's `worktreeSiblingsReordered` delta travels on another
+    /// socket, so the app moves the nested rows itself before the row leaves
+    /// its lists; otherwise they would point at a row it no longer lists.
+    @Test("a successful move choice puts the nested rows in the row's place before the row leaves the state")
+    func moveNestedUpMovesNestedRowsLocally() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+
+        // A nested row: its nested row goes under its own parent.
+        await h.state.archiveWorktree(id: h.child.id, moveNestedUp: true)
+        #expect(h.state.findWorktree(id: h.child.id) == nil)
+        #expect(h.state.findWorktree(id: h.grandchild.id)?.parentWorktreeID == h.parent.id)
+
+        // A top-level row: its nested row takes its place at the top level.
+        await h.state.archiveWorktree(id: h.parent.id, moveNestedUp: true)
+        #expect(h.state.findWorktree(id: h.parent.id) == nil)
+        let grandchild = h.state.findWorktree(id: h.grandchild.id)
+        #expect(grandchild != nil)
+        #expect(grandchild?.parentWorktreeID == nil)
+        let topLevel = AppState.topLevelWorktrees(h.state.worktrees[h.repo.id] ?? []).map(\.id)
+        let expected = [h.grandchild.id, h.sibling.id]
+        #expect(topLevel == expected)
+    }
+
+    /// The daemon takes a row whose parent is missing or archived to the top
+    /// level, so the move item and the chooser's button say so.
+    @Test("a row whose parent is not listed, or is archived, offers the move to the top level")
+    func rowWithUnlistedOrArchivedParentMovesToTopLevel() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let orphan = row("acme-orphan", repoID: h.repo.id, parent: UUID(), order: 2)
+        let underOrphan = row("acme-under-orphan", repoID: h.repo.id, parent: orphan.id)
+        let archivedParent = row("acme-archived-parent", repoID: h.repo.id, order: 3, status: .archived)
+        let underArchived = row("acme-under-archived", repoID: h.repo.id, parent: archivedParent.id)
+        let belowThat = row("acme-below", repoID: h.repo.id, parent: underArchived.id)
+        h.state.worktrees[h.repo.id, default: []] += [orphan, underOrphan, archivedParent, underArchived, belowThat]
+
+        for subject in [orphan, underArchived] {
+            let actions = RowActionMenuActions(appState: h.state, worktree: subject, onRename: {})
+            let context = actions.context()
+            #expect(!context.isNested, "\(subject.displayName) reads as nested")
+            let titles = actions.items().compactMap { item -> String? in
+                guard case let .action(action) = item, action.kind == .archiveMovingNestedUp else { return nil }
+                return action.title
+            }
+            let expectedTitles = ["Archive, Move Nested to Top Level"]
+            #expect(titles == expectedTitles, "\(subject.displayName)'s move item")
+            let prompt = h.state.nestedArchivePrompt(for: subject.id)
+            #expect(prompt?.rowIsNested == false, "\(subject.displayName)'s chooser")
+            #expect(prompt?.buttonTitle(.moveNestedUp) == "Archive, Move Nested to Top Level")
+        }
+    }
+
     // MARK: The archive shortcut
 
     @Test("the shortcut asks first on a row with nested worktrees: Cancel sends nothing, the move choice sends the field")
@@ -2159,6 +2268,35 @@ struct NestedArchiveCallSiteTests {
         let flags = [true]
         #expect(h.recorder.moveNestedUpSent == flags)
         #expect(h.chooser.asked.count == 2)
+    }
+
+    /// No modal opens over a running archive: the run owns the row, or would
+    /// refuse Archive with Nested Worktrees.
+    @Test("the shortcut shows no chooser, and beeps, on a row a run owns or while a run goes")
+    func shortcutShowsNoChooserDuringARun() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        h.state.selectedWorktreeIDs = [h.parent.id]
+        h.chooser.answer = .moveNestedUp
+
+        h.state.selectionArchivePendingIDs = [h.parent.id]
+        h.state.archiveSelectedWorktree()
+        #expect(h.chooser.asked.isEmpty)
+        #expect(h.recorder.beeps == 1)
+
+        h.state.selectionArchivePendingIDs = []
+        h.state.selectionArchiveInFlight = true
+        h.state.archiveSelectedWorktree()
+        #expect(h.chooser.asked.isEmpty)
+        #expect(h.recorder.beeps == 2)
+        #expect(h.recorder.worktreeCalls.isEmpty)
+
+        // Once the run is over, the chooser shows again.
+        h.state.selectionArchiveInFlight = false
+        h.chooser.answer = .cancel
+        h.state.archiveSelectedWorktree()
+        #expect(h.chooser.asked.count == 1)
+        #expect(h.recorder.beeps == 2)
     }
 
     @Test("the shortcut's Archive with Nested Worktrees archives the subtree, then the row")

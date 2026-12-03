@@ -1869,12 +1869,18 @@ public struct WorktreeArchiveParams: Codable, Sendable {
     /// passed (a local worktree's uncommitted-changes check, a remote lane's
     /// guards), it moves those nested worktrees into the row's place – under
     /// the row's own parent, at the row's position, in their current order;
-    /// a nested worktree from another repo bound for the top level goes to
-    /// the end of its own repo's top level – and then archives the row. So a
-    /// refused archive moves nothing. Ignored on a scratch space, which still
-    /// refuses while it has nested worktrees. Optional so a payload from a
-    /// client that predates it still decodes, and `nil` reads as `false`:
-    /// today's refusal ("Archive nested worktrees first.").
+    /// to the top level when that parent is missing or archived; a nested
+    /// worktree from another repo bound for the top level goes to the end of
+    /// its own repo's top level – and then archives the row. A refusal from a
+    /// guard that runs before the move (the active-children check a scratch
+    /// space still gets, the uncommitted-changes check, a remote lane's
+    /// guards) moves nothing. The move commits on its own, so a failure after
+    /// it (a Closed Terminals mark `closeLeftoverTmuxRow` cannot write, the
+    /// provider's `archive` verb failing) leaves the nested worktrees moved
+    /// and the row active. Ignored on a scratch space, which still refuses
+    /// while it has nested worktrees. Optional so a payload from a client that
+    /// predates it still decodes, and `nil` reads as `false`: today's refusal
+    /// ("Archive nested worktrees first.").
     public let moveNestedUp: Bool?
     public init(
         worktreeID: UUID, force: Bool = false, discardUncommittedChanges: Bool? = nil,

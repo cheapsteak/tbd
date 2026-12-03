@@ -429,7 +429,11 @@ extension RPCRouter {
     /// `moveNestedUp` it moves the lane's direct nested worktrees into the
     /// lane's place (`WorktreeLifecycle.moveNestedIntoPlace(of:)`) once
     /// `archiveDecision` returns `.proceed` and before `performArchive` runs
-    /// the provider's verb or files the row, so every refusal moves nothing.
+    /// the provider's verb or files the row. So every refusal above, the
+    /// gates' and the guards', moves nothing. The move commits on its own:
+    /// when `performArchive` fails after it, as when the provider's
+    /// `archive` verb fails, the nested worktrees stay moved and the lane
+    /// stays active.
     private func archiveRemoteLane(
         _ worktree: Worktree, force: Bool, moveNestedUp: Bool, actor: ActuationActor?
     ) async throws -> RPCResponse {

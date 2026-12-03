@@ -152,8 +152,9 @@ enum RowActionMenu {
         /// then offers the two nested-archive items in place of Archive; a
         /// scratch space's Archive is disabled.
         var hasActiveChildren: Bool
-        /// The row has a parent, so the move item reads "Up One Level"
-        /// rather than "to Top Level" (`NestedArchive.moveLabel`).
+        /// The row has a parent that is listed and not archived
+        /// (`AppState.nestingParentID(of:)`), so the move item reads "Up One
+        /// Level" rather than "to Top Level" (`NestedArchive.moveLabel`).
         var isNested: Bool
         /// The first nested row "Archive with Nested Worktrees" could never
         /// archive (`AppState.nestedArchiveBlocker(of:)`), which disables that

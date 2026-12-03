@@ -98,7 +98,15 @@ the selection) and shows no alert. So does a scratch space (see
   sentence that names the row and the reason.
 - **Ownership.** The run takes part in the bulk run's ownership rules: one run
   at a time, a second gesture plays `refusalBeep`, and a row the run owns
-  refuses the single-row archive until its own call ends.
+  refuses the single-row archive until its own call ends. The run also owns
+  the row the user acted on, from its start until the row's own archive is
+  sent, so neither the plain Archive nor the move choice can archive or move
+  that row while its nested rows go. The archive shortcut on a row the run
+  owns, or on any row while a run goes, plays `refusalBeep` and shows no
+  alert.
+- **The summary names the row.** When a nested row is not archived, the
+  summary also lists the row the user acted on, as not archived because of the
+  first nested row the summary lists, and counts it in the total.
 
 ### Archive, Move Nested to Top Level
 
@@ -112,10 +120,21 @@ the selection) and shows no alert. So does a scratch space (see
   order. A nested worktree from another repo whose destination is the top
   level goes to the end of its own repo's top level instead, because the row's
   place is in a group it cannot join.
-- **When they move.** The daemon moves them inside the archive call, after
-  every guard that can refuse the row and before anything else changes (see
-  [The RPC field](#the-rpc-field)). So when the row is refused, or the user
-  cancels the discard-uncommitted-changes confirm, nothing moves.
+- **A parent that is missing or archived.** A row whose parent row is missing
+  or archived is treated as a top-level row: its nested worktrees go to the
+  top level, since no row can be nested under an archived parent. The row
+  itself is not in the top-level group, so its place does not exist there,
+  and they go to the end of their repo's top level. The menu item and the
+  shortcut's button read "to Top Level" for such a row.
+- **Auto-archive on the new parent.** A parent that gains the moved rows has
+  active nested worktrees, so its auto-archive on merge is turned off, as a
+  drop under it or a nested create does. A move to the top level turns off
+  nothing.
+- **When they move.** The daemon moves them inside the archive call, once the
+  guards that refuse a row before it changes anything have passed, and before
+  anything else changes (see [The RPC field](#the-rpc-field)). So when one of
+  those guards refuses the row, or the user cancels the
+  discard-uncommitted-changes confirm, nothing moves.
 - **Prompts.** It is the single-row archive with the new field set, so it keeps
   every prompt the plain Archive has. A retry after a prompt sends the field
   again.
@@ -134,10 +153,10 @@ a row and takes the plain single-row route.
 `WorktreeArchiveParams` gains one optional field:
 
 - **`moveNestedUp: Bool?`** – when `true`, the daemon does not refuse the row
-  for active or creating direct nested worktrees. After every guard that can
-  refuse the row has passed, it moves those nested worktrees into the row's
-  place, then archives the row. `nil` reads as `false`, so a client that
-  predates the field gets today's refusal.
+  for active or creating direct nested worktrees. Once the guards that refuse
+  the row before it changes anything have passed, it moves those nested
+  worktrees into the row's place, then archives the row. `nil` reads as
+  `false`, so a client that predates the field gets today's refusal.
 
 Behavior by row kind:
 
@@ -150,7 +169,8 @@ Behavior by row kind:
   itself as `before`, which places them where the row stands. When the
   destination is the top level, rows from another repo are carried in a
   separate placement with no `before`, to the end of their own repo's top
-  level.
+  level. When the row's parent is missing or archived, the destination is the
+  top level and no placement has a `before`.
 - **A remote lane.** `archiveRemoteLane` moves the nested rows the same way,
   once `RemoteLaneLifecycle.archiveDecision` returns `.proceed` and before
   `performArchive` invokes the provider's `archive` verb or files the row. The
@@ -179,8 +199,8 @@ Only the daemon runs the uncommitted-changes check and the remote lane guards.
 If the app moved the nested rows first and then sent the archive, a refusal or
 a cancelled confirm would leave them moved for an archive that never happened,
 and moving them back would need the app to restore sort orders that another
-writer may have changed. Done in the daemon, the move comes after the last
-refusal, so a refused archive changes nothing.
+writer may have changed. Done in the daemon, the move comes after those
+guards, so an archive they refuse changes nothing.
 
 Archive with Nested Worktrees needs no daemon change. It is a sequence of
 ordinary `worktree.archive` calls, which the app's bulk run already makes.
@@ -195,8 +215,12 @@ action the user could take before goes away. Archive Selection shipped without
 a flag on the same grounds.
 
 An app paired with a daemon that predates `moveNestedUp` gets the daemon's
-existing refusal ("Archive nested worktrees first.") from the move choice, and
-works again once the daemon restarts on the new build.
+existing refusal ("Archive nested worktrees first.") from the move choice on a
+local worktree, and works again once the daemon restarts on the new build. On
+a remote lane such a daemon ignores the field and archives the lane, since its
+remote path never refused a lane for nested worktrees. The nested rows then
+stay under an archived row until the next reconcile moves them to the top
+level (`WorktreeStore.nullOrphanedParents`).
 
 ## Scope
 
@@ -238,7 +262,12 @@ works again once the daemon restarts on the new build.
   selection takes the bulk route with no alert.
 - **Run behavior (`AppState`, stubbed archiver).** The row itself is archived
   through the single-row path only after every nested row succeeds. A nested
-  failure leaves the row unattempted and appears in the summary.
+  failure leaves the row unattempted and appears in the summary, which lists
+  the row too. While the nested rows go, the plain Archive and the move choice
+  on the row send nothing, and the row is archived once after the run. The
+  shortcut on a row a run owns shows no alert.
+- **Parent resolution (`AppState`).** A row whose parent is not listed or is
+  archived offers "Archive, Move Nested to Top Level".
 - **Daemon.**
   - `WorktreeArchiveParams` without the field decodes with `moveNestedUp` nil,
     and the archive is still refused for active nested worktrees.
@@ -248,3 +277,9 @@ works again once the daemon restarts on the new build.
   - With the field, an uncommitted-changes refusal moves nothing.
   - With the field, a remote lane's guard refusal moves nothing, and a lane
     that passes its guards has its nested rows moved before the row is filed.
+  - A row whose parent is archived has its nested rows moved to the top
+    level.
+  - A move under a parent turns off that parent's auto-archive on merge; a
+    move with nothing to move leaves it on.
+  - With the field, a scratch space with nested worktrees is still refused,
+    and nothing moves.
