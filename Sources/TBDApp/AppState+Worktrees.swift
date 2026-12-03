@@ -715,12 +715,19 @@ extension AppState {
     ///
     /// Every other failure gets the plain alert.
     ///
+    /// `moveNestedUp` is the row menu's "Archive, Move Nested to Top Level"
+    /// (or "Up One Level") and the shortcut chooser's matching button: the
+    /// daemon moves the row's direct nested worktrees into its place after
+    /// every guard has passed, so a refusal moves nothing. A retry after
+    /// either offer sends it again. A scratch space ignores it, as the
+    /// scratch archive does.
+    ///
     /// A row a selection's bulk run still owns is refused with
     /// `refusalBeep`, and nothing is sent
     /// (`refuseArchiveOwnedBySelectionRun`): the run archives it, or says
     /// why not, in its own turn.
     func archiveWorktree(
-        id: UUID, force: Bool = false, discardUncommittedChanges: Bool = false
+        id: UUID, force: Bool = false, discardUncommittedChanges: Bool = false, moveNestedUp: Bool = false
     ) async {
         if refuseArchiveOwnedBySelectionRun(id) { return }
         let worktree = findWorktree(id: id)
@@ -730,7 +737,7 @@ extension AppState {
         }
         let worktreeName = worktree?.displayName ?? "worktree"
         do {
-            try await worktreeArchiver(id, force, discardUncommittedChanges)
+            try await worktreeArchiver(id, force, discardUncommittedChanges, moveNestedUp)
             removeArchivedWorktreeFromState(id: id)
             logger.info("Archived \(worktreeName)")
         } catch {
@@ -751,7 +758,8 @@ extension AppState {
                     if confirmed, let flags = Self.archiveRetryFlags(after: surface, force: force) {
                         await archiveWorktree(
                             id: id, force: flags.force,
-                            discardUncommittedChanges: flags.discardUncommittedChanges)
+                            discardUncommittedChanges: flags.discardUncommittedChanges,
+                            moveNestedUp: moveNestedUp)
                     }
                     return
                 }
@@ -1830,8 +1838,10 @@ extension AppState {
     ///   (those refuse the archive shortcut; scratch rows always proceed —
     ///   the daemon creates them `.active`, never `.main`/`.creating`).
     ///
-    /// Everything else proceeds, and the daemon judges it: a row with active
-    /// children, say, comes back as `archiveWorktree(id:)`'s alert.
+    /// Everything else proceeds, and the daemon judges it: a lane whose
+    /// provider cannot archive it, say, comes back as `archiveWorktree(id:)`'s
+    /// alert. A row with nested worktrees is asked about them first
+    /// (`archiveSelectedWorktree()`).
     nonisolated static func archiveShortcutTarget(
         selectedWorktree: Worktree?
     ) -> UUID? {
@@ -1866,8 +1876,28 @@ extension AppState {
     /// menu's Archive does, several as its Archive Selection does, and a
     /// selection with nothing archivable in it plays `refusalBeep`
     /// (`startArchive`).
+    ///
+    /// One row with active or creating nested worktrees
+    /// (`nestedArchivePrompt(for:)`) first asks `nestedArchiveChooser`, and
+    /// takes the choice the row menu's item of the same name takes: the move
+    /// choice is the single-row archive with `moveNestedUp`, Archive with
+    /// Nested Worktrees is `archiveWithNested(id:)`, and Cancel sends
+    /// nothing. A scratch space, and a remote lane whose provider cannot
+    /// archive it, get no chooser and take the single-row route.
     func archiveSelectedWorktree() {
-        startArchive(archiveShortcutRoute())
+        let route = archiveShortcutRoute()
+        if case .single(let id) = route, let prompt = nestedArchivePrompt(for: id) {
+            switch nestedArchiveChooser(prompt) {
+            case .moveNestedUp:
+                Task { await archiveWorktree(id: id, moveNestedUp: true) }
+            case .archiveWithNested:
+                Task { await archiveWithNested(id: id) }
+            case .cancel:
+                break
+            }
+            return
+        }
+        startArchive(route)
     }
 
     /// Select a worktree by its index in the sidebar order (⌘1–9).

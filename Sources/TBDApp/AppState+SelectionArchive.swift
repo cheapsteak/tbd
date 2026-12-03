@@ -136,7 +136,7 @@ extension AppState {
                 // One call serves every row: the daemon takes a scratch row's
                 // `worktree.archive` to the same body as `scratch.archive`
                 // (see `archiveWorktree(id:)`).
-                try await self.worktreeArchiver(worktree.id, false, false)
+                try await self.worktreeArchiver(worktree.id, false, false, false)
             }
         }
     }
@@ -197,14 +197,21 @@ extension AppState {
     /// in run order rather than the order the calls ended in, so the same
     /// outcome always reads the same. A row that has left the state by its
     /// turn is not attempted and not counted.
+    ///
+    /// Returns whether every target is gone: true when the run went and
+    /// each target was archived or had left the state by its turn, false
+    /// when anything failed, was skipped or was not attempted, and false
+    /// when another run refused this one. `archiveWithNested(id:)` archives
+    /// its row only on true.
+    @discardableResult
     func archiveInBulk(
         _ targetIDs: [UUID],
         archive: @escaping @Sendable @MainActor (Worktree) async throws -> Void
-    ) async {
+    ) async -> Bool {
         guard !selectionArchiveInFlight else {
             logger.info("Refused a selection archive while another is running")
             refusalBeep()
-            return
+            return false
         }
         selectionArchiveInFlight = true
         selectionArchivePendingIDs.formUnion(targetIDs)
@@ -295,10 +302,102 @@ extension AppState {
             await refreshArchivedScratch()
         }
         let failuresInRunOrder = schedule.order.compactMap { failures[$0] }
-        guard !failuresInRunOrder.isEmpty else { return }
+        guard !failuresInRunOrder.isEmpty else { return notAttempted == 0 }
         showAlert(
             SelectionArchive.summary(
                 archived: archived, total: total, failures: failuresInRunOrder, notAttempted: notAttempted),
             isError: true)
+        return false
+    }
+
+    // MARK: - Archiving a row with its nested worktrees
+
+    /// The active and creating worktrees below `id`, at every depth, in the
+    /// order "Archive with Nested Worktrees" runs them: the sidebar's own
+    /// subtree walk (`appendSubtree`), children first, so each row comes
+    /// after its nested worktrees. The row itself is left out: it goes last,
+    /// through the single-row archive. Archived rows are not in the walk.
+    /// Empty when `id` resolves to no row.
+    func nestedArchiveRunOrder(of id: UUID) -> [UUID] {
+        nestedArchiveRows(of: id).map(\.id)
+    }
+
+    /// `nestedArchiveRunOrder(of:)`'s rows.
+    private func nestedArchiveRows(of id: UUID) -> [Worktree] {
+        guard let row = findWorktree(id: id) else { return [] }
+        var subtree: [Worktree] = []
+        appendSubtree(row, depth: 0, order: .childrenFirst, into: &subtree)
+        // Drops the row itself, which the walk lists last, and any repeat of
+        // it that a parent chain looping back to the row would add.
+        return subtree.filter { $0.id != id }
+    }
+
+    /// The first row below `id`, in run order, that "Archive with Nested
+    /// Worktrees" could never archive, or nil when every one can go
+    /// (`NestedArchive.blocker`). Each row's facts come from
+    /// `RowActionMenuActions.archiveCandidate()`, the derivation its own menu
+    /// and Archive Selection read. It walks the row's subtree, so the row
+    /// menu reads it only for a row with nested worktrees.
+    func nestedArchiveBlocker(of id: UUID) -> NestedArchive.Blocker? {
+        let rows = nestedArchiveRows(of: id)
+        let candidates = rows.map {
+            RowActionMenuActions(appState: self, worktree: $0, onRename: {}).archiveCandidate()
+        }
+        let names = Dictionary(rows.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        return NestedArchive.blocker(nested: candidates, names: names)
+    }
+
+    /// "Archive with Nested Worktrees", from the row menu or the shortcut's
+    /// chooser: archive every active or creating worktree below `id` as a
+    /// bulk run (`archiveInBulk`, children first, with its one summary alert
+    /// and no per-row prompt), then the row itself through
+    /// `archiveWorktree(id:)`, with the prompts the plain Archive gives.
+    ///
+    /// The row is attempted only when every nested row is gone. A nested row
+    /// the daemon refuses stays, holds back every row above it, and appears
+    /// in the run's summary; the row itself is not sent. A second gesture
+    /// while a bulk run goes is refused by `archiveInBulk` with
+    /// `refusalBeep`, and the row is not sent either. While a nested row can
+    /// never be archived (`nestedArchiveBlocker`), nothing runs and
+    /// `refusalBeep` sounds: the menu item is disabled then, so only a
+    /// subtree that changed under an open menu reaches this.
+    func archiveWithNested(id: UUID) async {
+        if let blocker = nestedArchiveBlocker(of: id) {
+            logger.info(
+                "Refused archiving \(id, privacy: .public) with its nested worktrees: \(blocker.sentence, privacy: .public)")
+            refusalBeep()
+            return
+        }
+        let allGone = await archiveInBulk(nestedArchiveRunOrder(of: id)) { worktree in
+            try await self.worktreeArchiver(worktree.id, false, false, false)
+        }
+        guard allGone else {
+            logger.info("Left \(id, privacy: .public) unarchived: not every nested worktree was archived")
+            return
+        }
+        await archiveWorktree(id: id)
+    }
+
+    /// The chooser the archive shortcut shows for row `id`, or nil when it
+    /// shows none and takes the single-row route: the row is gone, is a
+    /// scratch space (whose archive leaves nested worktrees alone), has no
+    /// active or creating nested worktree (`children(of:)`), or cannot be
+    /// archived on its own facts (`SelectionArchive.canArchiveItself`), as a
+    /// remote lane whose provider cannot archive it, since neither choice
+    /// gets past that.
+    func nestedArchivePrompt(for id: UUID) -> NestedArchive.Alert? {
+        guard let row = findWorktree(id: id), !row.isScratch else { return nil }
+        let direct = children(of: id)
+        guard !direct.isEmpty else { return nil }
+        let candidate = RowActionMenuActions(appState: self, worktree: row, onRename: {}).archiveCandidate()
+        guard SelectionArchive.canArchiveItself(candidate) else { return nil }
+        let directIDs = Set(direct.map(\.id))
+        let deeperCount = Set(nestedArchiveRunOrder(of: id)).subtracting(directIDs).count
+        return NestedArchive.alert(
+            rowName: row.displayName,
+            rowIsNested: row.parentWorktreeID != nil,
+            direct: direct.map { NestedArchive.NestedRow(name: $0.displayName, isRemote: !$0.location.isLocal) },
+            deeperCount: deeperCount,
+            blocker: nestedArchiveBlocker(of: id))
     }
 }

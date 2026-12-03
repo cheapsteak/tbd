@@ -142,6 +142,11 @@ struct RowActionMenuActions {
             return RowActionMenu.Context(
                 selection: RowActionMenu.Selection(hasArchivableRow: appState.selectionHasArchivableRow()))
         }
+        let hasActiveChildren = !appState.children(of: worktree.id).isEmpty
+        // Only a regular row with nested worktrees offers "Archive with
+        // Nested Worktrees", so only it walks its subtree for a blocker.
+        let nestedArchiveBlocker = hasActiveChildren && !worktree.isScratch
+            ? appState.nestedArchiveBlocker(of: worktree.id) : nil
         return RowActionMenu.Context(
             hasHibernatableClaude: !manuallyParkableTerminals.isEmpty,
             // "Wake" acts on any PARKED session (authoritative hibernatedAt OR
@@ -154,7 +159,9 @@ struct RowActionMenuActions {
                 $0.isClaudeResumable && $0.keepWarm
             },
             autoHibernateEnabled: appState.autoHibernateEnabled,
-            hasActiveChildren: !appState.children(of: worktree.id).isEmpty,
+            hasActiveChildren: hasActiveChildren,
+            isNested: worktree.parentWorktreeID != nil,
+            nestedArchiveBlocker: nestedArchiveBlocker,
             pathIsEmpty: localWorktree == nil,
             hasRepoID: worktree.repoID != nil,
             isScratch: worktree.isScratch,
@@ -277,6 +284,14 @@ struct RowActionMenuActions {
         case .archive:
             let wtID = worktree.id
             Task { await appState.archiveWorktree(id: wtID) }
+
+        case .archiveWithNested:
+            let wtID = worktree.id
+            Task { await appState.archiveWithNested(id: wtID) }
+
+        case .archiveMovingNestedUp:
+            let wtID = worktree.id
+            Task { await appState.archiveWorktree(id: wtID, moveNestedUp: true) }
 
         case .archiveSelection:
             // Resolved from the live selection now, when the item is picked.

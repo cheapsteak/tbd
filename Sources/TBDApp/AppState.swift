@@ -2813,15 +2813,35 @@ final class AppState {
     /// How `archiveWorktree(id:)` and a selection's bulk run send
     /// `worktree.archive` — injectable for the same reason as
     /// `worktreeMoveManySender`, so tests can count archive calls and script
-    /// refusals without a daemon.
+    /// refusals without a daemon. `moveNestedUp` asks the daemon to move the
+    /// row's direct nested worktrees into its place once every guard has
+    /// passed; only the single-row archive ever sets it.
     @ObservationIgnored
     lazy var worktreeArchiver: @MainActor (
-        _ id: UUID, _ force: Bool, _ discardUncommittedChanges: Bool
+        _ id: UUID, _ force: Bool, _ discardUncommittedChanges: Bool, _ moveNestedUp: Bool
     ) async throws -> Void =
-        { [daemonClient] id, force, discardUncommittedChanges in
+        { [daemonClient] id, force, discardUncommittedChanges, moveNestedUp in
             try await daemonClient.archiveWorktree(
-                id: id, force: force, discardUncommittedChanges: discardUncommittedChanges)
+                id: id, force: force, discardUncommittedChanges: discardUncommittedChanges,
+                moveNestedUp: moveNestedUp)
         }
+    /// How the archive shortcut asks what to do with a row's nested
+    /// worktrees (`archiveSelectedWorktree()`) — injectable so a test picks
+    /// the answer without a modal. Production runs an `NSAlert` with one
+    /// button per choice, in order: the first takes Return, and AppKit gives
+    /// the button titled "Cancel" Escape.
+    @ObservationIgnored
+    lazy var nestedArchiveChooser: @MainActor (NestedArchive.Alert) -> NestedArchive.Choice = { prompt in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = prompt.title
+        alert.informativeText = prompt.body
+        for choice in prompt.choices {
+            alert.addButton(withTitle: prompt.buttonTitle(choice))
+        }
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return prompt.choices.indices.contains(index) ? prompt.choices[index] : .cancel
+    }
     /// How `archiveScratch(id:)` sends `scratch.archive` — injectable for the
     /// same reason as `worktreeArchiver`.
     @ObservationIgnored lazy var scratchArchiver: @MainActor (UUID) async throws -> Void =

@@ -53,6 +53,8 @@ private func archiveSelectionMenu(enabled: Bool) -> [RowActionMenu.Item] {
 private final class ArchiveRecorder {
     /// `worktree.archive` calls, through `worktreeArchiver`.
     var worktreeCalls: [UUID] = []
+    /// The `moveNestedUp` each `worktree.archive` call sent, in call order.
+    var moveNestedUpSent: [Bool] = []
     /// `scratch.archive` calls, through `scratchArchiver`.
     var scratchCalls: [UUID] = []
     /// Archived-scratch list calls, through `archivedScratchFetcher`.
@@ -62,8 +64,9 @@ private final class ArchiveRecorder {
     var failures: [UUID: any Error] = [:]
 
     func install(on state: AppState) {
-        state.worktreeArchiver = { [self] id, _, _ in
+        state.worktreeArchiver = { [self] id, _, _, moveNestedUp in
             worktreeCalls.append(id)
+            moveNestedUpSent.append(moveNestedUp)
             if let error = failures[id] { throw error }
         }
         state.scratchArchiver = { [self] id in scratchCalls.append(id) }
@@ -84,6 +87,19 @@ private final class ArchiveRecorder {
         Issue.record(
             BoundedWaitTimeout(
                 what: "\(count) worktree.archive call(s)", observed: "\(worktreeCalls.count) made",
+                deadline: TestDeadlines.saturatedPass),
+            sourceLocation: sourceLocation)
+    }
+
+    /// Waits until `count` `scratch.archive` calls have been made.
+    func waitForScratchCalls(_ count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        let outcome = await pollUntilTrue(timeout: TestDeadlines.saturatedPass) { @Sendable in
+            await MainActor.run { self.scratchCalls.count >= count }
+        }
+        guard outcome == .timedOut else { return }
+        Issue.record(
+            BoundedWaitTimeout(
+                what: "\(count) scratch.archive call(s)", observed: "\(scratchCalls.count) made",
                 deadline: TestDeadlines.saturatedPass),
             sourceLocation: sourceLocation)
     }
@@ -1481,7 +1497,7 @@ struct ArchiveSelectionBulkRunTests {
         #expect(Array(gate.events.dropFirst(6)) == afterFourth)
 
         gate.open()
-        await run.value
+        _ = await run.value
         #expect(gate.peakInFlight == SelectionArchive.maxConcurrentArchives)
         let remaining = rows.filter { state.findWorktree(id: $0.id) != nil }
         #expect(remaining.isEmpty)
@@ -1525,7 +1541,7 @@ struct ArchiveSelectionBulkRunTests {
         #expect(Array(gate.events.dropFirst(6)) == afterSecond)
 
         gate.open()
-        await run.value
+        _ = await run.value
         #expect(state.alertMessage == nil)
         #expect(state.findWorktree(id: parent.id) == nil)
     }
@@ -1558,7 +1574,7 @@ struct ArchiveSelectionBulkRunTests {
         #expect(state.selectionArchivePendingIDs == stillOwned)
 
         gate.release(sibling.id)
-        await run.value
+        _ = await run.value
         #expect(Set(gate.started) == sent)
         #expect(gate.started.count == sent.count)
         let summary = """
@@ -1607,7 +1623,7 @@ struct ArchiveSelectionBulkRunTests {
         for id in [ids[0], ids[2], ids[3]] {
             gate.release(id)
         }
-        await run.value
+        _ = await run.value
         #expect(Set(gate.started) == inFlight)
         #expect(gate.started.count == 4)
         let summary = """
@@ -1653,7 +1669,7 @@ struct ArchiveSelectionBulkRunTests {
         for id in ids[1..<4] {
             gate.release(id)
         }
-        await run.value
+        _ = await run.value
         let summary = """
             Archived 3 of 5 worktrees.
 
@@ -1683,7 +1699,7 @@ struct ArchiveSelectionBulkRunTests {
             gate.release(row.id)
             guard try await waitUntilSettled(row.id, row.displayName, in: state) else { return }
         }
-        await run.value
+        _ = await run.value
 
         let endedInReverse = [ids[2], ids[1], ids[0]]
         #expect(gate.ended == endedInReverse)
@@ -1783,7 +1799,7 @@ struct ArchiveSelectionBulkRunTests {
         #expect(recorder.beeps == 2)
 
         gate.open()
-        await run.value
+        _ = await run.value
         #expect(Set(gate.started) == Set(ids))
         #expect(gate.started.count == ids.count)
         // The single-row archives sent nothing.
@@ -1905,5 +1921,351 @@ struct ArchiveSelectionBulkRunTests {
         #expect(recorder.worktreeCalls.isEmpty)
         #expect(recorder.scratchCalls.isEmpty)
         #expect(recorder.beeps == 0)
+    }
+}
+
+// MARK: - Archive with nested worktrees
+
+/// Archiving one row with its nested worktrees, wired to live state
+/// (docs/specs/2026-12-03-archive-with-nested-worktrees-design.md): the run
+/// that archives the subtree and then the row, the move field, the row
+/// menu's context, and the archive shortcut's chooser. Every daemon call
+/// lands in `ArchiveRecorder` and the chooser is `ChooserStub`, so no test
+/// reaches a daemon, plays a sound or shows a modal.
+@MainActor
+@Suite("Archive with nested worktrees — built from live AppState", .fastPassBounded)
+struct NestedArchiveCallSiteTests {
+    /// Answers the archive shortcut's chooser, and records each alert it was
+    /// shown.
+    @MainActor
+    final class ChooserStub {
+        var answer: NestedArchive.Choice = .cancel
+        var asked: [NestedArchive.Alert] = []
+
+        func install(on state: AppState) {
+            state.nestedArchiveChooser = { [self] alert in
+                asked.append(alert)
+                return answer
+            }
+        }
+    }
+
+    /// One repo: `parent` → `child` → `grandchild`, and a `sibling` with no
+    /// nested worktree.
+    private struct Harness {
+        let state: AppState
+        let recorder: ArchiveRecorder
+        let chooser: ChooserStub
+        let repo: Repo
+        let parent: Worktree
+        let child: Worktree
+        let grandchild: Worktree
+        let sibling: Worktree
+        let tearDown: () -> Void
+    }
+
+    private func makeHarness() -> Harness {
+        let suite = TestDefaultsSuite("TBDAppTests.NestedArchive")
+        let state = AppState(userDefaults: suite.defaults)
+        let recorder = ArchiveRecorder()
+        recorder.install(on: state)
+        let chooser = ChooserStub()
+        chooser.install(on: state)
+        let repo = Repo(path: "/tmp/acme", displayName: "acme")
+        let parent = row("acme-parent", repoID: repo.id, order: 0)
+        let child = row("acme-child", repoID: repo.id, parent: parent.id)
+        let grandchild = row("acme-grandchild", repoID: repo.id, parent: child.id)
+        let sibling = row("acme-sibling", repoID: repo.id, order: 1)
+        state.repos = [repo]
+        state.worktrees = [repo.id: [parent, child, grandchild, sibling]]
+        return Harness(
+            state: state, recorder: recorder, chooser: chooser, repo: repo,
+            parent: parent, child: child, grandchild: grandchild, sibling: sibling,
+            tearDown: { suite.tearDown() })
+    }
+
+    // MARK: The run order and the blocker
+
+    @Test("the run order lists every active row below, children first, without archived rows or the row itself")
+    func nestedArchiveRunOrderIsChildrenFirst() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let second = row("acme-second", repoID: h.repo.id, parent: h.parent.id, order: 1)
+        let archived = row("acme-archived", repoID: h.repo.id, parent: h.parent.id, order: 2, status: .archived)
+        h.state.worktrees[h.repo.id, default: []] += [second, archived]
+
+        let order = h.state.nestedArchiveRunOrder(of: h.parent.id)
+        let expected = [h.grandchild.id, h.child.id, second.id]
+        #expect(order == expected)
+        let none = h.state.nestedArchiveRunOrder(of: h.sibling.id)
+        #expect(none.isEmpty)
+        let unknown = h.state.nestedArchiveRunOrder(of: UUID())
+        #expect(unknown.isEmpty)
+    }
+
+    /// The menu reads its nesting and its blocker through
+    /// `RowActionMenuActions.context()`, the one place a `Context` is built.
+    @Test("the row menu's context carries the row's nesting and the nested row that blocks the run")
+    func menuContextCarriesNestingAndBlocker() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let parentContext = RowActionMenuActions(appState: h.state, worktree: h.parent, onRename: {}).context()
+        #expect(parentContext.hasActiveChildren)
+        #expect(!parentContext.isNested)
+        #expect(parentContext.nestedArchiveBlocker == nil)
+        let childContext = RowActionMenuActions(appState: h.state, worktree: h.child, onRename: {}).context()
+        #expect(childContext.isNested)
+
+        let creating = row("acme-creating", repoID: h.repo.id, parent: h.child.id, order: 1, status: .creating)
+        h.state.worktrees[h.repo.id, default: []].append(creating)
+        let blocked = RowActionMenuActions(appState: h.state, worktree: h.parent, onRename: {}).context()
+        let expected = NestedArchive.Blocker(name: "acme-creating", reason: .stillCreating)
+        #expect(blocked.nestedArchiveBlocker == expected)
+        let items = RowActionMenuActions(appState: h.state, worktree: h.parent, onRename: {}).items()
+        let archiveWithNested = items.compactMap { item -> RowActionMenu.Action? in
+            guard case let .action(action) = item, action.kind == .archiveWithNested else { return nil }
+            return action
+        }.first
+        #expect(archiveWithNested?.isEnabled == false)
+        #expect(archiveWithNested?.disabledHelp == "\"acme-creating\" is still being created")
+
+        let siblingContext = RowActionMenuActions(appState: h.state, worktree: h.sibling, onRename: {}).context()
+        #expect(!siblingContext.hasActiveChildren)
+        #expect(siblingContext.nestedArchiveBlocker == nil)
+    }
+
+    // MARK: Archive with Nested Worktrees
+
+    @Test("Archive with Nested Worktrees archives the subtree children first, then the row")
+    func archiveWithNestedArchivesSubtreeThenRow() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        await h.state.archiveWithNested(id: h.parent.id)
+
+        let expected = [h.grandchild.id, h.child.id, h.parent.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [false, false, false]
+        #expect(h.recorder.moveNestedUpSent == flags)
+        #expect(h.state.findWorktree(id: h.parent.id) == nil)
+        #expect(h.state.findWorktree(id: h.child.id) == nil)
+        #expect(h.state.findWorktree(id: h.grandchild.id) == nil)
+        #expect(h.state.findWorktree(id: h.sibling.id) != nil)
+        #expect(h.state.alertMessage == nil)
+        #expect(h.recorder.beeps == 0)
+        #expect(!h.state.selectionArchiveInFlight)
+    }
+
+    /// The row's own call is the single-row archive's: its refusal comes back
+    /// as that path's alert, not as a line of the bulk run's summary.
+    @Test("the row itself goes through the single-row archive, with that path's alert")
+    func archiveWithNestedSendsTheRowThroughTheSingleRowArchive() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        h.recorder.failures[h.parent.id] = DaemonClientError.rpcError("Refused.", code: nil)
+        await h.state.archiveWithNested(id: h.parent.id)
+
+        let expected = [h.grandchild.id, h.child.id, h.parent.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let alert = h.state.alertMessage ?? ""
+        #expect(alert.hasPrefix("Archive failed:"))
+        #expect(h.state.findWorktree(id: h.parent.id) != nil)
+    }
+
+    @Test("a nested row that is not archived leaves the row unattempted, and the summary says why")
+    func archiveWithNestedLeavesRowWhenNestedFails() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        h.recorder.failures[h.child.id] = DaemonClientError.rpcError(
+            "Its agent is still working.", code: RPCErrorCode.remoteLaneArchiveGuarded.rawValue)
+        await h.state.archiveWithNested(id: h.parent.id)
+
+        let expected = [h.grandchild.id, h.child.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        #expect(h.state.findWorktree(id: h.parent.id) != nil)
+        #expect(h.state.findWorktree(id: h.child.id) != nil)
+        #expect(h.state.findWorktree(id: h.grandchild.id) == nil)
+        #expect(h.state.alertMessage == "Archived 1 of 2 worktrees.\n\nacme-child: Its agent is still working.")
+    }
+
+    @Test("a gesture while a bulk run goes archives nothing, not even the row, and beeps")
+    func archiveWithNestedSkipsRowWhenBulkRunRefused() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        h.state.selectionArchiveInFlight = true
+        await h.state.archiveWithNested(id: h.parent.id)
+
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        #expect(h.recorder.beeps == 1)
+        #expect(h.state.findWorktree(id: h.parent.id) != nil)
+        #expect(h.state.selectionArchiveInFlight)
+    }
+
+    @Test("Archive with Nested Worktrees archives nothing, and beeps, while a nested row is still being created")
+    func archiveWithNestedRefusesABlockedSubtree() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let creating = row("acme-creating", repoID: h.repo.id, parent: h.child.id, order: 1, status: .creating)
+        h.state.worktrees[h.repo.id, default: []].append(creating)
+        await h.state.archiveWithNested(id: h.parent.id)
+
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        #expect(h.recorder.beeps == 1)
+        #expect(!h.state.selectionArchiveInFlight)
+    }
+
+    // MARK: The move choice
+
+    @Test("the move choice sends moveNestedUp with the single-row archive, and the plain Archive does not")
+    func moveNestedUpSendsField() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        await h.state.archiveWorktree(id: h.parent.id, moveNestedUp: true)
+        let moved = [h.parent.id]
+        #expect(h.recorder.worktreeCalls == moved)
+        let movedFlags = [true]
+        #expect(h.recorder.moveNestedUpSent == movedFlags)
+        #expect(h.state.findWorktree(id: h.parent.id) == nil)
+
+        await h.state.archiveWorktree(id: h.sibling.id)
+        let flags = [true, false]
+        #expect(h.recorder.moveNestedUpSent == flags)
+    }
+
+    // MARK: The archive shortcut
+
+    @Test("the shortcut asks first on a row with nested worktrees: Cancel sends nothing, the move choice sends the field")
+    func shortcutOnRowWithNestedAsksChooser() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        h.state.selectedWorktreeIDs = [h.parent.id]
+        h.chooser.answer = .cancel
+        h.state.archiveSelectedWorktree()
+
+        let expectedAlert = NestedArchive.Alert(
+            title: "Archive \"acme-parent\"?",
+            body: "It has 1 nested worktree: acme-child. \"acme-child\" has 1 more nested worktree below it.",
+            choices: [.moveNestedUp, .archiveWithNested, .cancel],
+            rowIsNested: false)
+        let asked = [expectedAlert]
+        #expect(h.chooser.asked == asked)
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        #expect(h.recorder.beeps == 0)
+
+        h.chooser.answer = .moveNestedUp
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(1)
+        let expected = [h.parent.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [true]
+        #expect(h.recorder.moveNestedUpSent == flags)
+        #expect(h.chooser.asked.count == 2)
+    }
+
+    @Test("the shortcut's Archive with Nested Worktrees archives the subtree, then the row")
+    func shortcutChooserArchiveWithNestedRunsTheSubtree() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        h.state.selectedWorktreeIDs = [h.parent.id]
+        h.chooser.answer = .archiveWithNested
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(3)
+
+        let expected = [h.grandchild.id, h.child.id, h.parent.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [false, false, false]
+        #expect(h.recorder.moveNestedUpSent == flags)
+    }
+
+    /// The chooser reads the live sidebar: each direct nested row with a lane
+    /// marked "(remote)", the count below them, and a blocker that leaves the
+    /// archive-with-nested button out. A nested row's move choice says "Up
+    /// One Level".
+    @Test("the chooser names each direct nested worktree, marks a lane, counts the rows below, and names a blocker")
+    func nestedArchivePromptReadsLiveState() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, parent: h.parent.id, order: 1, remote: "s1")
+        h.state.worktrees[h.repo.id, default: []].append(lane)
+        h.state.remoteProviders = [acmeProvider()]
+
+        let prompt = h.state.nestedArchivePrompt(for: h.parent.id)
+        let expectedBody = "It has 2 nested worktrees: acme-child, acme-lane (remote). "
+            + "They have 1 more nested worktree below them. "
+            + "Archive with Nested Worktrees is unavailable: "
+            + "\"acme-lane\"'s provider hasn't implemented the archive capability yet."
+        let expected = NestedArchive.Alert(
+            title: "Archive \"acme-parent\"?", body: expectedBody, choices: [.moveNestedUp, .cancel],
+            rowIsNested: false)
+        #expect(prompt == expected)
+
+        let childPrompt = h.state.nestedArchivePrompt(for: h.child.id)
+        #expect(childPrompt?.rowIsNested == true)
+        #expect(childPrompt?.buttonTitle(.moveNestedUp) == "Archive, Move Nested Up One Level")
+        #expect(childPrompt?.body == "It has 1 nested worktree: acme-grandchild.")
+    }
+
+    @Test("the shortcut takes the single-row archive with no chooser for a row without nested worktrees or a selection")
+    func shortcutOnRowWithoutNestedSkipsChooser() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        #expect(h.state.nestedArchivePrompt(for: h.sibling.id) == nil)
+        h.state.selectedWorktreeIDs = [h.sibling.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(1)
+        let single = [h.sibling.id]
+        #expect(h.recorder.worktreeCalls == single)
+        let singleFlags = [false]
+        #expect(h.recorder.moveNestedUpSent == singleFlags)
+
+        // A selection of several rows keeps the bulk run, with no chooser.
+        h.state.selectedWorktreeIDs = [h.parent.id, h.child.id, h.grandchild.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(4)
+        let all = [h.sibling.id, h.grandchild.id, h.child.id, h.parent.id]
+        #expect(h.recorder.worktreeCalls == all)
+        #expect(h.chooser.asked.isEmpty)
+    }
+
+    @Test("the shortcut on a scratch space with nested worktrees takes the scratch archive with no chooser")
+    func shortcutOnScratchWithNestedSkipsChooser() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let scratch = row("acme-scratch", repoID: nil)
+        h.state.scratchWorktrees = [scratch]
+        let underScratch = row("acme-under-scratch", repoID: h.repo.id, parent: scratch.id, order: 2)
+        h.state.worktrees[h.repo.id, default: []].append(underScratch)
+        let scratchChildren = h.state.children(of: scratch.id)
+        #expect(!scratchChildren.isEmpty)
+        #expect(h.state.nestedArchivePrompt(for: scratch.id) == nil)
+
+        h.state.selectedWorktreeIDs = [scratch.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForScratchCalls(1)
+        let expected = [scratch.id]
+        #expect(h.recorder.scratchCalls == expected)
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        #expect(h.chooser.asked.isEmpty)
+    }
+
+    /// Neither choice gets past a missing `archive` verb, so a lane whose
+    /// provider cannot archive it takes the single-row route, as before.
+    @Test("the shortcut on a lane its provider cannot archive takes the single-row archive with no chooser")
+    func shortcutOnLaneProviderCannotArchiveSkipsChooser() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, order: 2, remote: "s1")
+        let underLane = row("acme-under-lane", repoID: h.repo.id, parent: lane.id)
+        h.state.worktrees[h.repo.id, default: []] += [lane, underLane]
+        h.state.remoteProviders = [acmeProvider()]
+        #expect(h.state.nestedArchivePrompt(for: lane.id) == nil)
+
+        h.state.selectedWorktreeIDs = [lane.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(1)
+        let expected = [lane.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [false]
+        #expect(h.recorder.moveNestedUpSent == flags)
+        #expect(h.chooser.asked.isEmpty)
     }
 }

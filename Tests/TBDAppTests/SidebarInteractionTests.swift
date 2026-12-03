@@ -40,14 +40,19 @@ struct SidebarInteractionTests {
         let shown = Self.titles(of: menu)
         #expect(shown == expected)
         // The fixture reaches the sections the comparison is about.
-        #expect(expected.contains(RowActionMenu.archiveHasChildrenLabel))
+        #expect(expected.contains(NestedArchive.archiveWithNestedLabel))
+        #expect(expected.contains(NestedArchive.moveNestedToTopLevelLabel))
+        #expect(!expected.contains(RowActionMenu.archiveHasChildrenLabel))
         #expect(expected.contains("Create Nested Worktree"))
 
-        // Enabled state follows the model: the parent of an active row cannot
-        // be archived.
-        let archiveItem = menu.items.first { $0.title == RowActionMenu.archiveHasChildrenLabel }
+        // Enabled state follows the model: the parent of an active row offers
+        // both nested-archive items, enabled.
+        let archiveItem = menu.items.first { $0.title == NestedArchive.archiveWithNestedLabel }
         let archive = try #require(archiveItem)
-        #expect(!archive.isEnabled)
+        #expect(archive.isEnabled)
+        let moveItem = menu.items.first { $0.title == NestedArchive.moveNestedToTopLevelLabel }
+        let move = try #require(moveItem)
+        #expect(move.isEnabled)
         let copyPathItem = menu.items.first { $0.title == "Copy Path" }
         let copyPath = try #require(copyPathItem)
         #expect(copyPath.isEnabled)
