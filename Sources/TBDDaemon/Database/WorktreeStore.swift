@@ -713,16 +713,22 @@ public struct WorktreeStore: Sendable {
     /// reference — `OrphanGC`'s remote-transcript leg reclaims whatever is NOT
     /// referenced, and a dropped row must never read as "nothing refers to it".
     public func remoteSessionReferences() async throws -> [RemoteSessionReference] {
-        try await writer.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT providerName, providerSessionID FROM worktree
-                WHERE providerName IS NOT NULL AND providerSessionID IS NOT NULL
-                  AND status != ?
-                """, arguments: [WorktreeStatus.archived.rawValue])
-            return rows.map { row in
-                RemoteSessionReference(
-                    provider: row["providerName"], sessionID: row["providerSessionID"])
-            }
+        try await writer.read { db in try Self.remoteSessionReferences(in: db) }
+    }
+
+    /// `remoteSessionReferences()` read through a caller's own database
+    /// access, so a write transaction that acts on the references — the
+    /// remote-session retention sweep, which exempts every row with an open
+    /// lane — decides from exactly the rows it read.
+    static func remoteSessionReferences(in db: Database) throws -> [RemoteSessionReference] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT providerName, providerSessionID FROM worktree
+            WHERE providerName IS NOT NULL AND providerSessionID IS NOT NULL
+              AND status != ?
+            """, arguments: [WorktreeStatus.archived.rawValue])
+        return rows.map { row in
+            RemoteSessionReference(
+                provider: row["providerName"], sessionID: row["providerSessionID"])
         }
     }
 

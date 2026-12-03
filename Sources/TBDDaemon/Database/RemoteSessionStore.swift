@@ -46,6 +46,20 @@ public struct RemoteSessionRow: Codable, FetchableRecord, PersistableRecord, Sen
     }
 }
 
+/// What `RemoteSessionStore.applyRetention` changed, or what
+/// `countRetention` found it would change.
+public struct RemoteSessionRetentionOutcome: Sendable, Equatable {
+    /// Gone rows deleted.
+    public let deleted: Int
+    /// Still-listed exited rows dismissed.
+    public let dismissed: Int
+
+    public init(deleted: Int, dismissed: Int) {
+        self.deleted = deleted
+        self.dismissed = dismissed
+    }
+}
+
 public struct SnapshotOutcome: Sendable {
     public let changed: Bool
     /// Sessions whose stored agentState differed and whose new value is
@@ -534,6 +548,100 @@ public struct RemoteSessionStore: Sendable {
                 arguments: [provider, sessionID])
             return db.changesCount > 0
         }
+    }
+
+    // MARK: - Retention
+
+    /// Applies both retention rules in one write transaction
+    /// (`docs/specs/2026-12-03-remote-session-auto-clear-design.md`):
+    ///
+    ///   1. **Deletes a gone row** whose `lastSeen` is more than `retention`
+    ///      before `now`, dismissed or not, so every row the provider has
+    ///      dropped eventually leaves the table.
+    ///   2. **Dismisses a still-listed exited row** — not gone, not dismissed,
+    ///      `state = 'exited'` — whose `exitedAt` is at least `retention`
+    ///      before its `lastSeen`. Measured to the last sighting, not to `now`:
+    ///      `lastSeen` advances only when the provider reports the session, so
+    ///      an unreachable provider's rows are not dismissed on a status nobody
+    ///      has confirmed since. Dismissed rather than deleted, because TBD
+    ///      adopts any listed session it has no row for; once the provider
+    ///      drops it, rule 1 deletes it.
+    ///
+    /// Both rules skip a pinned row and a row with an open lane — a `worktree`
+    /// row naming the same provider session whose status is not `archived` —
+    /// because each records a choice the user made.
+    ///
+    /// The dismissal is `dismiss`'s own UPDATE, `pinnedAt` included, though no
+    /// pinned row ever reaches it. Never calls a provider verb: everything it
+    /// changes is TBD's own mirror.
+    ///
+    /// Returns what changed, so the caller broadcasts only when a row did.
+    public func applyRetention(
+        now: Date, retention: TimeInterval
+    ) async throws -> RemoteSessionRetentionOutcome {
+        try await writer.write { db in
+            let plan = try Self.retentionPlan(db, now: now, retention: retention)
+            var deleted = 0
+            for row in plan.delete {
+                try db.execute(
+                    sql: "DELETE FROM remote_session WHERE provider = ? AND sessionID = ?",
+                    arguments: [row.provider, row.sessionID])
+                deleted += db.changesCount
+            }
+            var dismissed = 0
+            for row in plan.dismiss {
+                try db.execute(
+                    sql: """
+                        UPDATE remote_session SET dismissed = 1, pinnedAt = NULL
+                        WHERE provider = ? AND sessionID = ? AND dismissed = 0
+                        """,
+                    arguments: [row.provider, row.sessionID])
+                dismissed += db.changesCount
+            }
+            return RemoteSessionRetentionOutcome(deleted: deleted, dismissed: dismissed)
+        }
+    }
+
+    /// What `applyRetention` would change, counted from the same plan and
+    /// changing nothing — the dry run's half.
+    public func countRetention(
+        now: Date, retention: TimeInterval
+    ) async throws -> RemoteSessionRetentionOutcome {
+        try await writer.read { db in
+            let plan = try Self.retentionPlan(db, now: now, retention: retention)
+            return RemoteSessionRetentionOutcome(
+                deleted: plan.delete.count, dismissed: plan.dismiss.count)
+        }
+    }
+
+    /// The rows each retention rule selects. The table is small, so the date
+    /// comparisons run in Swift on decoded rows rather than as SQL arithmetic
+    /// over GRDB's text `DATETIME` encoding.
+    private static func retentionPlan(
+        _ db: Database, now: Date, retention: TimeInterval
+    ) throws -> RetentionPlan {
+        let openLanes = try Set(WorktreeStore.remoteSessionReferences(in: db))
+        var plan = RetentionPlan()
+        for row in try RemoteSessionRow.fetchAll(db) {
+            if row.pinnedAt != nil { continue }
+            if openLanes.contains(RemoteSessionReference(provider: row.provider, sessionID: row.sessionID)) {
+                continue
+            }
+            if row.gone {
+                if now.timeIntervalSince(row.lastSeen) > retention { plan.delete.append(row) }
+            } else if !row.dismissed,
+                      row.state == RemoteProcessState.exited.rawValue,
+                      let exitedAt = row.exitedAt,
+                      row.lastSeen.timeIntervalSince(exitedAt) >= retention {
+                plan.dismiss.append(row)
+            }
+        }
+        return plan
+    }
+
+    private struct RetentionPlan {
+        var delete: [RemoteSessionRow] = []
+        var dismiss: [RemoteSessionRow] = []
     }
 
     /// Pin or unpin one mirror row for the sidebar dock. `pinnedAt` is
