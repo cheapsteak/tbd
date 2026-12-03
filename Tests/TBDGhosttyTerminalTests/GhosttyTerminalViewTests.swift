@@ -170,12 +170,12 @@ private func strokeSample(_ cache: GlyphCache, letter: Character = "m") throws -
     let thin = GlyphRasterizer(fontSet: cache.fontSet, metrics: cache.metrics, thicken: false)
     let thick = GlyphRasterizer(fontSet: cache.fontSet, metrics: cache.metrics, thicken: true)
     let shaped = cache.shaper.shape(letter)
-    let drawn = try #require(cache.rasterizer.rasterize(shaped), "the glyph cache drew no \(letter)")
+    let drawn = try #require(cache.rasterizer.rasterize(shaped, style: .regular), "the glyph cache drew no \(letter)")
     try #require(!drawn.isColor, "the \(letter) was drawn as a colour glyph")
     return StrokeSample(
         drawn: drawn,
-        thin: try #require(thin.rasterize(shaped), "the unthickened rasterizer drew no \(letter)"),
-        thick: try #require(thick.rasterize(shaped), "the thickened rasterizer drew no \(letter)"))
+        thin: try #require(thin.rasterize(shaped, style: .regular), "the unthickened rasterizer drew no \(letter)"),
+        thick: try #require(thick.rasterize(shaped, style: .regular), "the thickened rasterizer drew no \(letter)"))
 }
 
 /// True when `bytes` is one SGR mouse report for `button`: `ESC [ < button ; … final`.

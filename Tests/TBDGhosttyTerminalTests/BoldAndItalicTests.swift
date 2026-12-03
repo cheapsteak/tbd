@@ -291,6 +291,35 @@ struct BoldAndItalicTests {
         #expect(letter.bold != letter.regular, "Monaco's bold W is its regular glyph, so the emoji shows nothing")
     }
 
+    /// The glyph cache draws each cell in the cell's own style, so a fake bold reaches the atlas: in
+    /// Monaco, whose bold is a fake bold, the bold `W` the cache packs is one pixel wider than its
+    /// regular `W` at 2x, with the same bearing and top, and its pixels are the rasterizer's fake
+    /// bold `W`. The cache has no Metal device here; its atlas keeps the pixels in a CPU buffer.
+    @Test(.enabled(if: monacoInstalled, monacoNotInstalled))
+    func theGlyphCacheDrawsAFakeBoldCellAsAFakeBold() throws {
+        let fontSet = FontSet(font: try #require(NSFont(name: "Monaco", size: 12)), scale: 2)
+        try #require(fontSet.drawsFakeBold(.bold), "Monaco's bold is not a fake bold")
+        let cache = GlyphCache(fontSet: fontSet, device: nil)
+        let letter: Character = "W"
+        let regular = try #require(cache.glyph(for: letter, style: .regular), "the cache drew no \(letter)")
+        let bold = try #require(cache.glyph(for: letter, style: .bold), "the cache drew no bold \(letter)")
+        let boldSize: [Int] = [bold.slot.width, bold.slot.height, bold.bearingX, bold.bearingTop]
+        let wantedSize: [Int] = [regular.slot.width + 1, regular.slot.height, regular.bearingX, regular.bearingTop]
+        #expect(boldSize == wantedSize,
+                "the cached bold \(letter)'s width, height, bearing and top are \(boldSize), not \(wantedSize)")
+
+        let drawn = try #require(cache.rasterizer.rasterize(cache.shaper.shape(letter, style: .bold), style: .bold),
+                                 "the cache's rasterizer drew no bold \(letter)")
+        let slot = bold.slot
+        var packed: [UInt8] = []
+        for y in slot.y..<(slot.y + slot.height) {
+            for x in slot.x..<(slot.x + slot.width) {
+                packed += cache.grayscale.stagedPixel(x: x, y: y)
+            }
+        }
+        #expect(packed == drawn.pixels, "the cached bold \(letter)'s pixels are not the rasterizer's fake bold \(letter)")
+    }
+
     // MARK: - Colour
 
     /// Bold text is drawn in the colour SwiftTerm draws it in. SwiftTerm, with `useBrightColors`

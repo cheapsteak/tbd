@@ -81,9 +81,10 @@ final class GlyphRasterizer {
 
     /// Rasterizes a shaped grapheme in the face it was shaped with. `style` is the style it was
     /// shaped in: where this font set draws that style as a fake bold (`FontSet.drawsFakeBold`), a
-    /// monochrome glyph is drawn twice. Returns `nil` for an empty cluster (space, control, no
-    /// coverage).
-    func rasterize(_ shaped: ShapedGrapheme, style: FontStyle = .regular) -> RasterizedGlyph? {
+    /// monochrome glyph is drawn twice. It has no default, so a caller that drops the style fails
+    /// to compile rather than drawing bold at regular weight. Returns `nil` for an empty cluster
+    /// (space, control, no coverage).
+    func rasterize(_ shaped: ShapedGrapheme, style: FontStyle) -> RasterizedGlyph? {
         guard !shaped.glyphs.isEmpty else { return nil }
 
         let font = shaped.font
