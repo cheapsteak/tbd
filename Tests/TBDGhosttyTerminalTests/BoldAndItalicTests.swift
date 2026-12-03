@@ -14,8 +14,8 @@ private let monacoInstalled = NSFont(name: "Monaco", size: 12) != nil
 private let monacoNotInstalled: Comment = "Monaco is not installed"
 
 /// Bold and italic text: each style in the family's own face for it where the family has one, a
-/// fake bold where it has no bold face, as iTerm2 draws one, italic never faked, and bold text in
-/// the bright palette colour.
+/// fake bold where it has no heavier face for bold, as iTerm2 draws one, italic never faked, and
+/// bold text in the bright palette colour.
 ///
 /// Main actor, because a `FontSet` is built there, as is the `NSFontManager` these tests ask which
 /// faces a family has.
@@ -27,11 +27,12 @@ struct BoldAndItalicTests {
     /// Each style is drawn in the family's own face for it, the font converted by `NSFontManager`
     /// with the style's traits, where the family has one. Bold italic in a family without that
     /// face is drawn in its bold face, upright, else its italic face, else its regular face. Bold is
-    /// a fake bold exactly where the face it is drawn in is not a bold face. Nothing is slanted to
-    /// stand in for a missing italic. Covered: Menlo, which has all four faces; Monaco, TBD's
-    /// default, which has only a regular one; the system monospaced font, whose bold is its
-    /// semibold; Menlo Bold chosen as the regular font, which is bold already; and, where it is
-    /// installed, PT Mono, which has a bold face and no italic.
+    /// a fake bold exactly where the family has no heavier face to draw it in, whether or not the
+    /// face it is drawn in is bold already. Nothing is slanted to stand in for a missing italic.
+    /// Covered: Menlo, which has all four faces; Monaco, TBD's default, which has only a regular
+    /// one; the system monospaced font, whose bold is its semibold; Menlo Bold chosen as the
+    /// regular font, which has nothing heavier, so its bold and bold italic are fake bolds; and,
+    /// where it is installed, PT Mono, which has a bold face and no italic.
     @Test(.enabled(if: monacoAndMenloInstalled, monacoOrMenloNotInstalled))
     func eachStyleIsDrawnInTheFamilysFaceOrAsAFakeBold() throws {
         var fonts: [NSFont] = [NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)]
@@ -71,9 +72,12 @@ struct BoldAndItalicTests {
         #expect(systemFakeBolds == [false, false, false, false],
                 "the system monospaced font's fake bolds are \(systemFakeBolds)")
         let menloBold = FontSet(font: try #require(NSFont(name: "Menlo-Bold", size: 12)), scale: 2)
+        let menloBoldFaces: [String] = FontStyle.allCases.map { menloBold.postScriptName(for: $0) }
+        #expect(menloBoldFaces == ["Menlo-Bold", "Menlo-Bold", "Menlo-BoldItalic", "Menlo-BoldItalic"],
+                "Menlo Bold as the regular font has faces \(menloBoldFaces)")
         let menloBoldFakeBolds: [Bool] = FontStyle.allCases.map { menloBold.drawsFakeBold($0) }
-        #expect(menloBoldFakeBolds == [false, false, false, false],
-                "Menlo Bold as the regular font has fake bolds \(menloBoldFakeBolds)")
+        #expect(menloBoldFakeBolds == [false, true, false, true],
+                "Menlo Bold as the regular font has fake bolds \(menloBoldFakeBolds), regular to bold italic")
         if let ptMonoFont = NSFont(name: "PTMono-Regular", size: 12) {
             let ptMono = FontSet(font: ptMonoFont, scale: 2)
             let ptMonoFaces: [String] = FontStyle.allCases.map { ptMono.postScriptName(for: $0) }

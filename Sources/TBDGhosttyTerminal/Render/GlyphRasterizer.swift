@@ -4,14 +4,15 @@
 // Grayscale glyphs go into an 8-bit alpha bitmap, colour glyphs (Apple Color Emoji) into BGRA with
 // *premultiplied* alpha, matching the two atlas formats. Subpixel positioning is on with
 // quantization off, so a glyph drawn at a fractional pen position looks the same everywhere.
-// Every glyph is filled, never stroked. Bold in a family with a bold face is that face, drawn
-// once. Bold in a family without one is a fake bold, as iTerm2 draws it (see `FontSet`): the glyph
-// run is drawn a second time, `FontSet.fakeBoldShift` device pixels to the right, and the bitmap is
-// that much wider so the second draw's rightmost ink is kept. A colour glyph is a bitmap and is
-// drawn once in any style. A colour or wide glyph that does not fit the grapheme's 1- or 2-cell box
-// is uniformly scaled down until it does — Apple Color Emoji at terminal sizes routinely overflows
-// vertically. Narrow text may overhang its cell instead (`narrowTextOverhang`), and a wide glyph is
-// centred in its two cells.
+// Every glyph is filled, never stroked. Bold with a heavier face in the family is that face, drawn
+// once. Bold with none, in a family with no bold face or in a bold face chosen as the terminal's
+// font, is a fake bold, as iTerm2 draws it (see `FontSet`): the glyph run is drawn a second time,
+// `FontSet.fakeBoldShift` device pixels to the right, and the bitmap is that much wider so the
+// second draw's rightmost ink is kept. A colour glyph is a bitmap and is drawn once in any style.
+// A colour or wide glyph that does not fit the grapheme's 1- or 2-cell box is uniformly scaled
+// down until it does — Apple Color Emoji at terminal sizes routinely overflows vertically. Narrow
+// text may overhang its cell instead (`narrowTextOverhang`), and a wide glyph is centred in its
+// two cells.
 //
 // `thicken` turns on CoreText "font smoothing" for grayscale glyphs. On an alpha-only context that
 // is not LCD filtering but a stem-darkening pass (Ghostty's `font-thicken`): about 17 % more
