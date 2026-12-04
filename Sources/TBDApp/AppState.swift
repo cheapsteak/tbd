@@ -201,9 +201,10 @@ final class AppState {
     /// nothing, so a double click makes one note, not two.
     @ObservationIgnored var notesButtonCreatesInFlight: Set<UUID> = []
     /// Whether a selection's bulk archive is running (`archiveInBulk`). Set
-    /// for the whole run; another bulk trigger meanwhile, from the row menu
-    /// or the archive shortcut, archives nothing and plays `refusalBeep`. No
-    /// view reads it.
+    /// for the whole run, and while "Archive with Nested Worktrees" waits to
+    /// start one (`archiveWithNested(id:)`); another bulk trigger meanwhile,
+    /// from the row menu or the archive shortcut, archives nothing and plays
+    /// `refusalBeep`. No view reads it.
     @ObservationIgnored var selectionArchiveInFlight = false
     /// The rows a running bulk archive still owns (`archiveInBulk`): all of
     /// its targets at the start, each removed once its own call ends, or once
@@ -213,6 +214,13 @@ final class AppState {
     /// with `refusalBeep` and send nothing, so no other path archives a row
     /// the run has yet to finish. No view reads it.
     @ObservationIgnored var selectionArchivePendingIDs: Set<UUID> = []
+    /// For each row in `selectionArchivePendingIDs`, its parent in the app's
+    /// lists the last time a change that can take rows out of them came
+    /// (`noteBulkArchiveParents`), nil inside for a top-level row. The run
+    /// remembers a row it archived by this, so a row whose archive's delta
+    /// took it out of the lists before its call's reply still counts where
+    /// it last stood. Emptied when a run starts and ends.
+    @ObservationIgnored var bulkArchiveLastParents: [UUID: UUID?] = [:]
     var focusedTabCloseContext: TabCloseContext?
     /// Unread notification summaries keyed by worktree ID. The cmd-K jump
     /// menu sorts by `mostRecentAt`; the sidebar consumes `.type` for the
@@ -4683,6 +4691,11 @@ final class AppState {
             // `.inFlight` until the daemon reports the row `.active` — this
             // periodic refresh is where that flip is observed.
             promoteRevivedWorktrees(observing: allWts)
+
+            // The result can take out a row a bulk archive owns, as one whose
+            // call archived it before the reply came, so where each stands
+            // is noted before the lists are assigned.
+            if !listsAreFenced { noteBulkArchiveParents() }
 
             // A fenced fetch leaves both lists as the app holds them.
             var listsChanged = false

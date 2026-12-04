@@ -47,8 +47,11 @@ extension AppState {
     /// Remove an archived worktree from all state: insert tombstone, remove from
     /// all repos' worktree lists, drop from selection, and clean up terminals.
     /// This is the single place archive cleanup lives so both `archiveWorktree`
-    /// and delta-handler paths stay in sync when cleanup is extended.
+    /// and delta-handler paths stay in sync when cleanup is extended. Where
+    /// each row a running bulk archive owns stands is noted first
+    /// (`noteBulkArchiveParents`).
     func removeArchivedWorktreeFromState(id: UUID) {
+        noteBulkArchiveParents()
         recentlyArchivedWorktreeIDs[id] = Date()
         for repoID in worktrees.keys {
             worktrees[repoID]?.removeAll { $0.id == id }
