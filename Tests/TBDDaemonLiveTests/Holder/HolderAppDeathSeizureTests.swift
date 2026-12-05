@@ -361,7 +361,7 @@ struct HolderAppDeathSeizureTests {
         let viewer = try await fixture.attachAViewer()
         let suspended = try #require(await registry.reader(for: terminalID))
         let generation = viewer.generation
-        let preamble = viewer.terminal.snapshot()
+        let preamble = try viewer.terminal.snapshot()
         // The tab closes: the app leaves the pty, then says so.
         viewer.close()
 

@@ -1,12 +1,13 @@
 import Foundation
-import SwiftTerm
 import Testing
+
+@testable import TBDDaemonLib
 
 /// The screen a headless emulator paints must not depend on where the reader's
 /// `read()` boundaries happened to fall.
 ///
 /// `HolderReader` drains a pty in chunks of up to 64 KB and feeds each chunk to
-/// one long-lived `Terminal`. Nothing about a pty guarantees where those chunks
+/// one long-lived emulator. Nothing about a pty guarantees where those chunks
 /// split: the same output can arrive as one 8 KB read or as two hundred small
 /// ones, and the split points move from redraw to redraw. So the emulator owes
 /// the caller a property — **the painted screen is a function of the byte
@@ -20,12 +21,10 @@ import Testing
 /// lines after a redraw — the signature of a chunk-boundary artefact rather
 /// than of anything the program actually drew.
 ///
-/// Rendering walks the buffer one row at a time, the way
-/// `HolderReader.renderScreen` does, so a difference here is a difference a
-/// user would have seen. What the subject is, though, is the *cells* — whether
-/// a byte landed in the grid at all — which is why the walk here stays the
-/// plain one and does not need to track the projection production applies on
-/// top of it.
+/// Each render builds a libghostty holder emulator the way a reader builds
+/// one, feeds it through `feed`, the call the drain loop makes, and reads it
+/// back through `renderScreen`, which is what `HolderReader.renderScreen`
+/// returns. So a difference here is a difference a user would have seen.
 @Suite struct EmulatorFeedChunkingTests {
 
     private static let columns = 100
@@ -44,9 +43,9 @@ import Testing
     /// holding half a token. The plain runs between them are not cut singly
     /// here; `aStreamFedInFixedSizeRunsPaintsTheSameScreen(stride: 1)` cuts
     /// at every one of them in a single render.
-    @Test func aSingleSplitAnywhereInTheStreamPaintsTheSameScreen() {
+    @Test func aSingleSplitAnywhereInTheStreamPaintsTheSameScreen() throws {
         let stream = Self.claudeShapedStream()
-        let reference = Self.render(chunks: [stream[...]])
+        let reference = try Self.render(chunks: [stream[...]])
 
         let offsets = Self.interestingSplitOffsets(in: stream)
         // Guards the sampler itself: a bug that dropped a class of cut would
@@ -61,7 +60,7 @@ import Testing
 
         var firstFailure: (index: Int, screen: String)?
         for k in offsets {
-            let painted = Self.render(chunks: [stream[..<k], stream[k...]])
+            let painted = try Self.render(chunks: [stream[..<k], stream[k...]])
             if painted != reference {
                 firstFailure = (k, painted)
                 break
@@ -83,10 +82,10 @@ import Testing
     /// contended pty actually produces. Every stride, including 1, must land on
     /// the same screen as one whole feed.
     @Test(arguments: [1, 2, 3, 7, 13, 64, 511, 1024])
-    func aStreamFedInFixedSizeRunsPaintsTheSameScreen(stride: Int) {
+    func aStreamFedInFixedSizeRunsPaintsTheSameScreen(stride: Int) throws {
         let stream = Self.claudeShapedStream()
-        let reference = Self.render(chunks: [stream[...]])
-        let painted = Self.render(chunks: Self.fixedRuns(of: stream, stride: stride))
+        let reference = try Self.render(chunks: [stream[...]])
+        let painted = try Self.render(chunks: Self.fixedRuns(of: stream, stride: stride))
         #expect(
             painted == reference,
             """
@@ -98,10 +97,10 @@ import Testing
     /// Redrawing the identical stream over an emulator that already painted it
     /// must be a no-op. A TUI repaints constantly; if the second pass differs
     /// the holes would appear to move on their own.
-    @Test func feedingTheSameStreamTwicePaintsTheSameScreen() {
+    @Test func feedingTheSameStreamTwicePaintsTheSameScreen() throws {
         let stream = Self.claudeShapedStream()
-        let once = Self.render(chunks: [stream[...]])
-        let twice = Self.render(chunks: [stream[...], stream[...]])
+        let once = try Self.render(chunks: [stream[...]])
+        let twice = try Self.render(chunks: [stream[...], stream[...]])
         #expect(
             once == twice,
             "A redraw of the identical stream changed the screen.\n\(Self.diff(reference: once, actual: twice))")
@@ -115,13 +114,13 @@ import Testing
     /// every multi-byte character here is one of the offsets the sampler keeps,
     /// and the plain cuts between them are covered by
     /// `theWideCharacterStreamFedInFixedSizeRunsPaintsTheSameScreen` below.
-    @Test func wideAndCombiningCharactersSurviveEverySplit() {
+    @Test func wideAndCombiningCharactersSurviveEverySplit() throws {
         let stream = Self.wideCharacterStream()
-        let reference = Self.render(chunks: [stream[...]])
+        let reference = try Self.render(chunks: [stream[...]])
 
         var firstFailure: (index: Int, screen: String)?
         for k in Self.interestingSplitOffsets(in: stream) {
-            let painted = Self.render(chunks: [stream[..<k], stream[k...]])
+            let painted = try Self.render(chunks: [stream[..<k], stream[k...]])
             if painted != reference {
                 firstFailure = (k, painted)
                 break
@@ -144,10 +143,10 @@ import Testing
     /// runs also cut at every plain byte, including the one just before each
     /// wide glyph that has to wrap at the right margin.
     @Test(arguments: [1, 2, 3])
-    func theWideCharacterStreamFedInFixedSizeRunsPaintsTheSameScreen(stride: Int) {
+    func theWideCharacterStreamFedInFixedSizeRunsPaintsTheSameScreen(stride: Int) throws {
         let stream = Self.wideCharacterStream()
-        let reference = Self.render(chunks: [stream[...]])
-        let painted = Self.render(chunks: Self.fixedRuns(of: stream, stride: stride))
+        let reference = try Self.render(chunks: [stream[...]])
+        let painted = try Self.render(chunks: Self.fixedRuns(of: stream, stride: stride))
         #expect(
             painted == reference,
             """
@@ -169,7 +168,7 @@ import Testing
     /// A chunk larger than the drain thread's 64 KB read buffer, to rule out a
     /// cap or a truncation inside a single feed. Fed whole, it must match the
     /// same bytes fed in 64 KB pieces — which is what the reader would deliver.
-    @Test func aChunkLargerThanTheDrainBufferIsNotTruncated() {
+    @Test func aChunkLargerThanTheDrainBufferIsNotTruncated() throws {
         var stream: [UInt8] = []
         var copies = 0
         while stream.count < 200_000 {
@@ -178,7 +177,7 @@ import Testing
         }
         #expect(copies > 1)
 
-        let whole = Self.render(chunks: [stream[...]])
+        let whole = try Self.render(chunks: [stream[...]])
 
         var chunks: [ArraySlice<UInt8>] = []
         var start = 0
@@ -187,7 +186,7 @@ import Testing
             chunks.append(stream[start..<end])
             start = end
         }
-        let inReads = Self.render(chunks: chunks)
+        let inReads = try Self.render(chunks: chunks)
 
         #expect(
             whole == inReads,
@@ -203,10 +202,10 @@ import Testing
     /// lands on the right margin, on the cell before it, and on the cell after
     /// it. Nothing here may swallow a letter.
     ///
-    /// Padding is `.` rather than a space so that `trimRight: true` cannot hide
-    /// a hole at the end of a row.
+    /// Padding is `.` rather than a space so that the render's trim of trailing
+    /// blanks cannot hide a hole at the end of a row.
     @Test(arguments: [false, true])
-    func styleChangesBetweenLettersNeverSwallowOne(byteAtATime: Bool) {
+    func styleChangesBetweenLettersNeverSwallowOne(byteAtATime: Bool) throws {
         let letters = "abcdefghij"
         for offset in 0..<(Self.columns + 4) {
             var out = "\(Self.esc)[2J\(Self.esc)[H"
@@ -223,7 +222,7 @@ import Testing
             } else {
                 chunks = [bytes[...]]
             }
-            let painted = Self.render(chunks: chunks).components(separatedBy: "\n").joined()
+            let painted = try Self.render(chunks: chunks).components(separatedBy: "\n").joined()
             let expected = String(repeating: ".", count: offset) + letters
             #expect(
                 painted == expected,
@@ -235,7 +234,7 @@ import Testing
     /// print path off its ASCII fast path for everything that follows, which is
     /// the other side of the branch the previous test covers.
     @Test(arguments: [false, true])
-    func aNonASCIIGlyphMidRunNeverSwallowsANeighbour(byteAtATime: Bool) {
+    func aNonASCIIGlyphMidRunNeverSwallowsANeighbour(byteAtATime: Bool) throws {
         for offset in 0..<(Self.columns + 4) {
             var out = "\(Self.esc)[2J\(Self.esc)[H"
             out += String(repeating: ".", count: offset)
@@ -248,7 +247,7 @@ import Testing
             } else {
                 chunks = [bytes[...]]
             }
-            let painted = Self.render(chunks: chunks).components(separatedBy: "\n").joined()
+            let painted = try Self.render(chunks: chunks).components(separatedBy: "\n").joined()
             let expected = String(repeating: ".", count: offset) + "abcd✻efgh"
             #expect(
                 painted == expected,
@@ -258,23 +257,18 @@ import Testing
 
     // MARK: - Rendering, the way the daemon does it
 
-    private static func render(chunks: [ArraySlice<UInt8>]) -> String {
-        let delegate = SilentDelegate()
-        let terminal = SwiftTerm.Terminal(
-            delegate: delegate,
-            options: TerminalOptions(cols: columns, rows: rows, scrollback: 500))
+    /// A fresh libghostty holder emulator, fed `chunks` in order, one `feed`
+    /// each, as the drain loop feeds its reads; then its viewport, one line per
+    /// row with trailing blank rows dropped.
+    private static func render(chunks: [ArraySlice<UInt8>]) throws -> String {
+        let emulator = try HolderEmulatorKind.ghostty.makeEmulator(
+            sessionID: UUID(), columns: columns, rows: rows, scrollback: 500,
+            observedChildFromStart: true, monotonicNow: { ContinuousClock.now },
+            programStatus: nil, reply: { _ in })
         for chunk in chunks {
-            terminal.terminalLock.withLock { terminal.feed(buffer: chunk) }
+            emulator.feed(chunk)
         }
-        return terminal.terminalLock.withLock {
-            var lines: [String] = []
-            lines.reserveCapacity(terminal.rows)
-            for row in 0..<terminal.rows {
-                lines.append(terminal.getLine(row: row)?.translateToString(trimRight: true) ?? "")
-            }
-            while let last = lines.last, last.isEmpty { lines.removeLast() }
-            return lines.joined(separator: "\n")
-        }
+        return emulator.renderScreen()
     }
 
     // MARK: - The stream
@@ -438,8 +432,4 @@ import Testing
         if report.isEmpty { return "(rows identical; the strings differ elsewhere)" }
         return report.prefix(8).joined(separator: "\n")
     }
-}
-
-private final class SilentDelegate: TerminalDelegate {
-    func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {}
 }

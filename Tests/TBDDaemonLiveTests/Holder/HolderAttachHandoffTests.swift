@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
-import SwiftTerm
+// Scoped: a headless viewer to replay a preamble into.
+import class TBDGhosttyCore.GhosttyTerminal
+import struct TBDGhosttyCore.GhosttyTerminalCallbacks
 import Testing
 @testable import TBDDaemonLib
 @testable import TBDShared
@@ -84,8 +86,8 @@ struct HolderAttachHandoffTests {
         // Replayed into a terminal that has never seen this session, which is
         // the only honest test of a preamble: it asserts on what a viewer would
         // paint, not on the bytes that were emitted.
-        let replay = HeadlessReplay(columns: 80, rows: 24)
-        replay.feed(vend.snapshotPreamble)
+        let replay = try HeadlessReplay(columns: 80, rows: 24)
+        replay.ingestSnapshot(vend.snapshotPreamble)
         let painted = replay.screenText()
         #expect(
             painted.contains("GOT:BEFORE-ATTACH"),
@@ -127,8 +129,8 @@ struct HolderAttachHandoffTests {
 
         let second = try await fixture.reader.suspendDraining()
         close(second)
-        let replay = HeadlessReplay(columns: 80, rows: 24)
-        replay.feed(await fixture.reader.snapshotPreamble())
+        let replay = try HeadlessReplay(columns: 80, rows: 24)
+        replay.ingestSnapshot(await fixture.reader.snapshotPreamble())
         let painted = replay.screenText()
         #expect(
             painted.contains("GOT:STRANDED"),
@@ -765,38 +767,32 @@ private actor ReentryBarrier {
 
 // MARK: - Replaying a preamble
 
-/// A terminal that has never seen the session, for replaying a preamble into.
-///
-/// The delegate is retained here because `Terminal.tdel` is weak, and it
-/// answers nothing: a replay must never write back.
+/// A headless libghostty terminal that has never seen the session, for
+/// replaying a preamble into. It has no callbacks, so it answers nothing: a
+/// replay must never write back.
 private final class HeadlessReplay {
-    private let terminal: SwiftTerm.Terminal
-    private let delegate = SilentDelegate()
+    private let terminal: GhosttyTerminal
 
-    init(columns: Int, rows: Int) {
-        terminal = SwiftTerm.Terminal(
-            delegate: delegate, options: TerminalOptions(cols: columns, rows: rows))
+    init(columns: Int, rows: Int) throws {
+        terminal = try GhosttyTerminal(
+            cols: columns, rows: rows, scrollbackLines: 500, callbacks: GhosttyTerminalCallbacks())
     }
 
-    func feed(_ data: Data) {
-        terminal.terminalLock.withLock { terminal.feed(byteArray: [UInt8](data)) }
+    /// The preamble, fed muted, as the app's engine ingests a snapshot.
+    func ingestSnapshot(_ data: Data) {
+        terminal.isMuted = true
+        terminal.feed([UInt8](data)[...])
+        terminal.isMuted = false
     }
 
     /// The viewport as text, one line per row, trailing blank rows dropped —
     /// the same shape `HolderReader.renderScreen` produces, so the two are
     /// comparable.
     func screenText() -> String {
-        terminal.terminalLock.withLock {
-            var lines: [String] = []
-            for row in 0..<terminal.rows {
-                lines.append(terminal.getLine(row: row)?.translateToString(trimRight: true) ?? "")
-            }
+        terminal.withLocked { state in
+            var lines = (0..<state.rows).map { state.lineText($0) }
             while let last = lines.last, last.isEmpty { lines.removeLast() }
             return lines.joined(separator: "\n")
         }
     }
-}
-
-private final class SilentDelegate: TerminalDelegate {
-    func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {}
 }
