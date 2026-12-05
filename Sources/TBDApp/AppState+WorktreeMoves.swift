@@ -80,7 +80,9 @@ extension AppState {
             "worktree.moveMany \(moveID, privacy: .public): \(ids.count, privacy: .public) row(s) under \(newParentID?.uuidString ?? "top level", privacy: .public) before \(before?.uuidString ?? "end", privacy: .public)")
         let params = WorktreeMoveManyParams(
             moveID: moveID, worktreeIDs: ids, newParentID: newParentID, beforeWorktreeID: before)
-        Task { [weak self] in
+        // Stored before the task can run: it starts only once this turn of
+        // the main actor ends.
+        worktreeMoveTasks[moveID] = Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.worktreeMoveManySender(params)
@@ -88,8 +90,27 @@ extension AppState {
             } catch {
                 await self.worktreeMoveFailed(moveID, snapshot: snapshot, name: name, error: error)
             }
+            self.worktreeMoveTasks[moveID] = nil
         }
         return moveID
+    }
+
+    /// Waits until no `worktree.moveMany` of this app is in flight
+    /// (`worktreeMoveTasks`): each move's task has ended, the daemon having
+    /// committed the move, or the move having failed, its rows gone back,
+    /// and the refresh that follows a failure returned. A move sent during
+    /// the wait is waited for too, as one the user drops while another
+    /// fails and the app puts back the rows of the one that failed, so the
+    /// wait ends once the user has stopped dragging long enough for every
+    /// move to end. Each turn awaits a task it has not awaited yet, so it
+    /// never spins. Returns at once when none is in flight.
+    func waitForWorktreeMovesInFlight() async {
+        var awaited = Set<UUID>()
+        while let entry = worktreeMoveTasks.first(where: { !awaited.contains($0.key) }) {
+            awaited.insert(entry.key)
+            let task = entry.value
+            await task.value
+        }
     }
 
     /// The RPC replied, so the daemon has committed the move. Fetches sent

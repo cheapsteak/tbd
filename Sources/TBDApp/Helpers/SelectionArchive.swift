@@ -201,7 +201,12 @@ enum SelectionArchive {
     ///
     /// The driver answers every turn: `begin` for a start, `record` for a
     /// skip or a vanished row, and `record` again when a started call ends.
-    /// A turn left unanswered is offered again.
+    /// It may answer a skip with `begin` instead, while a slot is free, when
+    /// the children that held the row back have left it in the app's lists
+    /// since, so the daemon would no longer refuse it, and a start with a
+    /// skip's `record`, when a row nested under it has come back in the
+    /// app's lists, so the daemon would refuse it. A turn left unanswered is
+    /// offered again.
     struct BulkSchedule {
         /// One target: its ID and its parent's, if it has one.
         struct Target: Equatable, Sendable {
