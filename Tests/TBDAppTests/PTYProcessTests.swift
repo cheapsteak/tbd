@@ -275,6 +275,30 @@ struct PTYProcessTests {
         #expect(child.recorder.exits == [4 << 8], "\(child.summary)")
     }
 
+    /// The reader takes `A` and then sleeps in `dataReceived` for 2 s, while
+    /// the shell prints `B` and exits 0.3 s later, so the child exits with `B`
+    /// unread. Unless the session holds its own reference to the terminal
+    /// (see **Exit** in `PTYProcess`), the exit discards `B` 600 ms later,
+    /// inside the reader's sleep, and the reader then finds end of file.
+    /// Probed in C, that lost `B` in 5 runs of 5 without the reference and in
+    /// none with it.
+    ///
+    /// dash, because `/bin/sh` is bash, and bash opens `/dev/tty` itself,
+    /// which would keep `B` whatever `PTYProcess` did. A reader that reads
+    /// `AB` at once, because it ran late, passes as well: the test can only
+    /// fail when output is lost. Each call sleeps, so it takes about 4 s.
+    @Test("keeps the output a child wrote just before it exited, however late the reader reads it")
+    func keepsOutputTheReaderReadsLate() async throws {
+        let recorder = PTYRecorder(dataDelay: 2_000_000)
+        let child = try PTYChild.start(
+            "/bin/dash", ["-c", "printf A; /bin/sleep 0.3; printf B"], recorder: recorder)
+        defer { child.dispose() }
+        try await child.waitUntilFinished()
+
+        #expect(child.recorder.exits == [0], "\(child.summary)")
+        #expect(child.recorder.text == "AB", "\(child.summary)")
+    }
+
     // MARK: - Write
 
     /// Sent in two parts, so the second queues behind the first.

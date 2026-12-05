@@ -38,10 +38,10 @@ protocol PTYProcessDelegate: AnyObject {
 /// and asks the delegate for the window size, then calls `forkpty`, which
 /// gives the child a new session with the pty as its controlling terminal.
 /// The child empties its signal mask, closes every descriptor above stdio,
-/// runs `execve` and, if that fails, `_exit(127)`, and nothing else: between
-/// `fork` and `exec` only async-signal-safe calls are allowed, so no
-/// allocation and no locks. The environment is passed verbatim, with nothing
-/// added, not even `TERM`.
+/// opens and closes `/dev/tty` (see **Exit**), runs `execve` and, if that
+/// fails, `_exit(127)`, and nothing else: between `fork` and `exec` only
+/// async-signal-safe calls are allowed, so no allocation and no locks. The
+/// environment is passed verbatim, with nothing added, not even `TERM`.
 ///
 /// The mask reset is needed because a signal mask survives `fork` and
 /// `execve`, and the threads of libdispatch and Swift concurrency block
@@ -71,13 +71,43 @@ protocol PTYProcessDelegate: AnyObject {
 /// the source and reports the raw status. That handler is the only `waitpid`
 /// here.
 ///
-/// By the time the handler reaps the child, the master has none of the
-/// child's output left to read. The child leads its session, so its exit
-/// waits for the master to read what it wrote, then discards the rest. Probed
-/// on macOS 27, a child whose 10 or 500 bytes nobody read became reapable
-/// after about 600 ms, and a read after that found end of file. The reader
-/// hands on everything it reads, stop or not, so the `terminate()` that an
-/// exit report prompts loses no output.
+/// By the time the handler reaps the child, the reader has read all of the
+/// child's output. The child leads its session, and XNU's `proc_exit`
+/// (`bsd/kern/kern_exit.c`) waits in `ttywait` for its controlling terminal
+/// to drain before it revokes the terminal. That wait uses the terminal's own
+/// drain timeout, which is unlimited by default, but it is reached only while
+/// something besides the child's descriptors holds the terminal open. When
+/// they are the last, the exit closes them before it gets there, and the last
+/// close runs `ptsclose` (`bsd/kern/tty_dev.c`), which drains with a deadline
+/// of its own, 60 ticks or 600 ms, and then discards what is left. Probed on
+/// macOS 27, a child that wrote 10 bytes and exited at once became reapable
+/// 600 ms later with nobody reading, and a read after that found end of file.
+/// `/usr/bin/env` and `/usr/bin/printf` fared the same. A reader that a busy
+/// machine does not schedule within 600 ms of an exit would then miss the
+/// child's last output, such as the line a failed `execve` writes.
+///
+/// So the child opens and closes `/dev/tty` before `execve`. The session then
+/// holds a reference to its controlling terminal until the revoke that ends
+/// the exit (`cttyopen` in `bsd/kern/tty_tty.c`), so the exit always takes
+/// the unlimited wait. A child that is bash takes it already, because bash
+/// opens `/dev/tty` itself. Probed with the open, the same child's 10 bytes
+/// were all read after 300 ms, 1 s and 3 s, the child became reapable as soon
+/// as they were, and the next read found end of file. The open is
+/// non-blocking because a terminal whose master has closed holds a blocking
+/// open until a master returns: probed, a child that opened `/dev/tty` after
+/// its master closed had not exited 3 s later, and with `O_NONBLOCK` it
+/// exited within 4 ms.
+///
+/// The wait has no deadline, but it lasts no longer than the master. Closing
+/// the master ends it: probed, a child whose output nobody read had not
+/// finished exiting 5 s later, and was reapable within 3 ms of the master's
+/// close. The reader reads the master for as long as it is open, and
+/// `terminate()` and `deinit` close it, so a child waits only for the reader
+/// to catch up. No bound can be set instead: `TIOCSDRAINWAIT`, the call that
+/// sets the drain timeout, needs root (`EPERM` in the probe).
+///
+/// The reader hands on everything it reads, stop or not, so the
+/// `terminate()` that an exit report prompts loses no output.
 ///
 /// **Read and write.** One thread does all of the master's I/O. It polls the
 /// master and a wake pipe, hands output to `dataReceived` on that thread, and
@@ -194,6 +224,11 @@ final class PTYProcess: @unchecked Sendable {
         // here because the child may call only async-signal-safe functions.
         let failure = ExecFailureMessage(executable: executable)
         defer { failure.deallocate() }
+        // The path the child opens to keep its terminal open through its exit
+        // (see **Exit** above): a C string in the binary's constant data, so
+        // the child allocates nothing to pass it.
+        let controllingTerminal = UnsafeRawPointer(("/dev/tty" as StaticString).utf8Start)
+            .assumingMemoryBound(to: CChar.self)
 
         var primaryFD: Int32 = -1
         let pid = forkpty(&primaryFD, nil, nil, &size)
@@ -208,6 +243,14 @@ final class PTYProcess: @unchecked Sendable {
             while descriptor < descriptorCeiling {
                 close(descriptor)
                 descriptor += 1
+            }
+            // Gives the session its reference to the terminal, so the exit
+            // waits for the reader instead of discarding unread output after
+            // 600 ms. Non-blocking, or a master that `terminate()` has already
+            // closed would hold the open forever. See **Exit** above.
+            let terminal = open(controllingTerminal, O_RDWR | O_NOCTTY | O_NONBLOCK)
+            if terminal >= 0 {
+                close(terminal)
             }
             _ = execve(path, argv.pointers, envp.pointers)
             // `execve` failed, so `errno` says why. Without this the user
