@@ -12,7 +12,9 @@ import os
 /// and has no reader for any of them, so nothing drains their pty masters —
 /// which is not merely "no screen to show". A job cannot finish exiting while
 /// anything it wrote is still queued on its terminal (XNU's `proc_exit` calls
-/// `ttywait` before revoking it), so an undrained session silently piles up
+/// `ttywait` before revoking it, with no deadline because the holder's child
+/// keeps the terminal open through its exit: the `/dev/tty` note in
+/// `Holder.spawnChild`), so an undrained session silently piles up
 /// half-exited jobs. Re-adoption is therefore a liveness obligation of startup,
 /// not a convenience for rendering.
 ///

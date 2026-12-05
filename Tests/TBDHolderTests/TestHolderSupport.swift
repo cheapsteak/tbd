@@ -214,7 +214,9 @@ func processIsWaitingInterruptibly(_ pid: Int32) -> Bool {
 /// exiting.** The job is the pty's session leader, and XNU's `proc_exit` calls
 /// `ttywait` on the controlling terminal before revoking it: the process stays
 /// in `P_WEXIT` — `ps` shows state `?Es` and parenthesises the command — until
-/// the tty's output queue is empty. Only a reader on the master empties it.
+/// the tty's output queue is empty, with no deadline, because the job's session
+/// holds its terminal through its exit (the `/dev/tty` note in
+/// `Holder.spawnChild`). Only a reader on the master empties it.
 ///
 /// The holder cannot be that reader; never reading the master is its central
 /// invariant, because a byte it consumed is a byte no reader can ever see

@@ -325,6 +325,24 @@ distributed protocol.
   drains. A few bytes of ordinary echo are enough. `waitpid` then correctly
   reports nothing, so the holder observes no status and has none to send.
 
+  The wait has no deadline only because the holder arranges it. XNU's
+  `proc_exit` closes the job's descriptors before it reaches the session
+  leader's `ttywait`, and when those are the last descriptors open on the
+  terminal, the last close (`ptsclose`) waits just 600 ms for a reader and
+  then discards the rest. So the holder's child opens and closes `/dev/tty`
+  before it execs the job, giving the session a reference to its terminal
+  that only the revoke releases; the job's descriptors are then never the
+  last. Bash opens `/dev/tty` itself, so holder tests that run `/bin/sh`
+  (bash on macOS) see the wait either way; zsh, dash and a program exec'd
+  directly do not. Probed on macOS 27 with `zsh -f -i -l -c` printing 10
+  bytes and a reader arriving 1 s after the exit: without the open the reader
+  got nothing and the job had been reapable since about 610 ms; with it the
+  reader got all 10 and the job became reapable as soon as they were read.
+  The open is non-blocking, because once the master has closed a blocking
+  open of the terminal never returns. The wait ends whenever every
+  descriptor on the master closes, so it can delay a job's exit but never
+  outlast the pty master.
+
   The consequence for the design is that **the daemon's drain is a liveness
   requirement, not a convenience**. It is what lets detached jobs die at all,
   not merely what keeps their screens current. Two things follow. Through a

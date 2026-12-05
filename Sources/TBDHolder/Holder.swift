@@ -247,6 +247,12 @@ final class Holder {
         // done before the fork.
         var emptyMask = sigset_t()
         sigemptyset(&emptyMask)
+        // The path the child opens so that its session holds its terminal
+        // through its exit (see the `/dev/tty` note in the child below): a C
+        // string in the binary's constant data, so passing it allocates
+        // nothing.
+        let controllingTerminal = UnsafeRawPointer(("/dev/tty" as StaticString).utf8Start)
+            .assumingMemoryBound(to: CChar.self)
 
         let pid = forkpty(&primaryFD, nameBuffer, nil, &size)
         if pid == 0 {
@@ -306,6 +312,46 @@ final class Holder {
             }
 
             if chdir(workingDirectory) != 0 { _exit(chdirFailure) }
+
+            // **The job's exit waits for a reader, however late it comes.**
+            // The holder never reads the master, and there are windows when
+            // nothing else does either: a daemon restart, an attach or detach
+            // hand-over, a reader thread a busy machine does not schedule.
+            // XNU's `proc_exit` (`bsd/kern/kern_exit.c`) closes the job's
+            // descriptors first. If they are the last ones open on the
+            // terminal, the last close runs `ptsclose` (`bsd/kern/tty_dev.c`),
+            // which waits only 60 ticks, 600 ms, for a reader and then
+            // discards what is left; the session-leader step after it, which
+            // waits in `ttywait` with no deadline, then finds nothing to wait
+            // for.
+            //
+            // Opening `/dev/tty` once gives the session its own reference to
+            // the terminal (`cttyopen`, `bsd/kern/tty_tty.c`), released only
+            // when that session-leader step revokes it. The job's descriptors
+            // are then never the last, so its exit waits in `ttywait` until a
+            // reader has taken everything it wrote. Bash opens `/dev/tty`
+            // itself; zsh, dash and a program run directly do not. Probed on
+            // macOS 27 with `/bin/zsh -f -i -l -c 'printf 0123456789'`, a
+            // spawn's argv for a zsh user without the startup files: read 1 s
+            // after the exit, the master gave 0 bytes and the job had been
+            // reapable since about 610 ms. With this open it gave all 10, and
+            // the job became reapable as soon as they were read.
+            //
+            // The wait has no deadline, and nothing here can turn it into a
+            // hang. The holder reaps with a non-blocking `waitpid` between
+            // polls and goes on serving `handOverPTY` and `forget` while the
+            // job is half-exited, so a reader that arrives later can still
+            // take the master and let the exit finish. And the wait lasts no
+            // longer than the master: once every descriptor on it has closed,
+            // the job finishes exiting within milliseconds.
+            //
+            // Non-blocking, because once the master has closed a blocking open
+            // of the terminal waits for a master that never returns: probed,
+            // such a child had not exited 3 s later, and with `O_NONBLOCK` it
+            // exited within 4 ms. `open` and `close` are async-signal-safe.
+            let terminal = open(controllingTerminal, O_RDWR | O_NOCTTY | O_NONBLOCK)
+            if terminal >= 0 { close(terminal) }
+
             execve(executablePath, argv, envp)
             _exit(execFailure)
         }
@@ -484,14 +530,18 @@ final class Holder {
                             // pretending the transfer happened.
                             //
                             // A holder whose child has **exited** still hands
-                            // the master over, deliberately. The holder never
-                            // read it, so everything the job wrote and nobody
-                            // collected is still queued there and dies with the
-                            // holder — and the description riding the same
-                            // frame carries the terminal status, so no reader
-                            // can mistake the child for alive. Answering
-                            // `.described` instead would be a coherent reply
-                            // too, but it would throw those bytes away.
+                            // the master over, deliberately, so a client gets
+                            // one answer for a finished job and a live one; the
+                            // description riding the same frame carries the
+                            // terminal status, so no reader can mistake the
+                            // child for alive. Nothing the job wrote is left on
+                            // the master by then: its exit waited until a
+                            // reader had taken all of it (see the `/dev/tty`
+                            // note in `spawnChild`), so a read finds end of
+                            // file at once. A job that has written and exited
+                            // with nobody reading is still `.alive` here,
+                            // half-exited, and it is the hand-over that lets a
+                            // reader take its output and the exit finish.
                             let delivered = ptyFD >= 0
                                 ? handOver(ptyFD, description: describe(), to: clientFD)
                                 : send(.described(describe()), to: clientFD)

@@ -11,7 +11,11 @@ import os
 /// controlling terminal before revoking it: a job that exits with anything at
 /// all still queued on the terminal stops half-exited in `P_WEXIT`, and the
 /// holder's `waitpid` correctly reports nothing, because nothing has happened
-/// yet. A few bytes of ordinary echo are enough. So whoever holds the master
+/// yet. A few bytes of ordinary echo are enough. That wait has no deadline
+/// because the holder's child opens `/dev/tty` before it runs the job, which
+/// keeps the terminal open past the job's own descriptors; without that open,
+/// their last close would discard the output after 600 ms instead (the
+/// `/dev/tty` note in `Holder.spawnChild`). So whoever holds the master
 /// **must read it unconditionally** — not lazily, not only while somebody wants
 /// a screen, not only while a session is idle. A reader that stops reading is
 /// not falling behind; it is holding jobs open.

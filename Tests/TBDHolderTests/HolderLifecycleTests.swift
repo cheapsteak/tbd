@@ -442,6 +442,101 @@ struct HolderLifecycleTests {
         #expect(final.status == .exitedStatusUnknown)
     }
 
+    // MARK: 10 — a late reader still gets the job's last output
+
+    /// How long the test below holds the master unread after the job has
+    /// written. Past the 600 ms the kernel gives a reader before it discards
+    /// the output of a job whose descriptors were the terminal's last, with
+    /// room for a slow runner to have started that job's exit inside it.
+    private static let lateReadHold: Duration = .seconds(2)
+
+    /// A job that writes and then exits while nobody reads its pty keeps that
+    /// output until a reader comes, however late.
+    ///
+    /// The test takes the master, releases the job, and once the job has
+    /// written (the marker it writes next says so), holds the master unread
+    /// for `lateReadHold` before reading it. Unless the job's session holds
+    /// its own reference to its terminal (the `/dev/tty` note in
+    /// `Holder.spawnChild`), the exit closes the terminal's last descriptors,
+    /// the kernel discards the unread output 600 ms later, the holder reaps
+    /// the job, and the read finds nothing. Probed in C in this shape, a
+    /// forked dash lost the output in 5 runs of 5 without the reference and
+    /// kept it in 5 of 5 with it.
+    ///
+    /// dash, because `/bin/sh` is bash on macOS, and bash opens `/dev/tty`
+    /// itself, which would keep the output whatever the holder did.
+    ///
+    /// It cannot fail on a slow runner: a job whose exit had not yet begun
+    /// when the read came leaves its output there too. The exit status is the
+    /// positive control that the exit did finish once the output was read, so
+    /// the wait the reference buys is not a hang.
+    @Test func keepsTheJobsLastOutputForALateReader() async throws {
+        let home = HolderFixture.scratchHome()
+        let script = [
+            "i=0",
+            "while [ ! -e '\(home)/go' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
+            "printf LATE-OUTPUT",
+            ": > '\(home)/wrote.marker'",
+            "exit 3",
+        ].joined(separator: "; ")
+        let launch = HolderLaunchRequest(
+            executable: "/bin/dash",
+            arguments: ["-c", script],
+            workingDirectory: "/tmp",
+            environment: Self.rcFreeEnvironment,
+            columns: 80,
+            rows: 24)
+        let fixture = try await HolderFixture.start(launch: launch, home: home)
+        defer { fixture.tearDown() }
+        await fixture.waitForSocket()
+
+        let client = try await fixture.connect(receiveTimeout: 15.0)
+        defer { client.close() }
+        let (response, fds) = try client.requestWithFDs(.handOverPTY)
+        defer { fds.forEach { close($0) } }
+        guard case .handedOverPTY(let description) = response else {
+            Issue.record("expected .handedOverPTY, got \(response)\n\(fixture.diagnostics())")
+            return
+        }
+        let jobPID = description.childPID
+        fixture.trackChild(jobPID)
+        let pty = try #require(fds.first)
+
+        FileManager.default.createFile(atPath: home + "/go", contents: nil)
+        let wrote = await waitUntil("the job to write its output\n\(fixture.diagnostics())") {
+            FileManager.default.fileExists(atPath: home + "/wrote.marker")
+        }
+        try #require(wrote)
+
+        // The hold. It ends early only if the job has finished exiting, which
+        // it can do with nobody reading only by having its output discarded.
+        let heldSince = ContinuousClock.now
+        await waitUntil("the late reader's hold to pass") {
+            ContinuousClock.now - heldSince >= Self.lateReadHold || !processIsAlive(jobPID)
+        }
+        let goneBeforeTheRead = !processIsAlive(jobPID)
+
+        // Read until the output arrives or the job is gone. While the job's
+        // exit is waiting on this output it cannot be gone, so the loop ends
+        // on the output; a job gone without it has had it discarded.
+        var seen = Data()
+        await waitUntil("the job's output, or the job gone without it") {
+            drainPTY(pty, into: &seen)
+            return String(decoding: seen, as: UTF8.self).contains("LATE-OUTPUT") || !processIsAlive(jobPID)
+        }
+        #expect(
+            String(decoding: seen, as: UTF8.self).contains("LATE-OUTPUT"),
+            """
+            the job's output was gone when the reader came \(Self.lateReadHold) after it was \
+            written (read \(seen.count) bytes; job reaped before the read: \(goneBeforeTheRead))
+            \(fixture.diagnostics())
+            """)
+
+        let final = try client.awaitTerminalStatus()
+        #expect(final.status == .exited(code: 3))
+        #expect(final.childPID == jobPID)
+    }
+
     // MARK: 11 — the client that arrives after the child is already gone
 
     /// A job that publishes its own pid, waits to be released, and exits with
