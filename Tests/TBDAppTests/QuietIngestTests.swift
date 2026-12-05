@@ -167,8 +167,15 @@ struct QuietIngestTests {
         await harness.settle()
         #expect(!harness.coordinator.isIngestingSnapshot)
         harness.feedLive("\u{1b}[6n")
-        let answered = await harness.waitUntil { !harness.sentBytes.isEmpty }
-        #expect(answered, "live queries must still be answered")
+        // A timeout records what the pty held and the flag's state, as an
+        // error, so the reason reaches the CI summary's primary line.
+        await EngineTestSupport.waitUntil(
+            "the live DSR reply to reach the session's pty",
+            observed: {
+                "pty bytes \(EngineTestSupport.describe(harness.sentBytes)), "
+                    + "ingest flag \(harness.coordinator.isIngestingSnapshot)"
+            },
+            { !harness.sentBytes.isEmpty })
     }
 }
 
@@ -275,24 +282,26 @@ final class QuietIngestHarness {
         for _ in 0..<5 { await hop() }
     }
 
-    /// Polls `condition` until it holds or the deadline passes. Used only by
-    /// positive controls, where `false` is a real failure and not a wait.
-    /// The default deadline is only ever *spent* by a failing control, and it
-    /// is the shared saturated-pass budget rather than a number chosen here:
-    /// this suite runs in the fast parallel pass, where a test doing 1.5 s of
-    /// work has been measured taking 106 s of wall time. A caller that passes
-    /// its own, shorter window is bounding one attempt of a retry loop, not
-    /// guarding a hang.
-    func waitUntil(
-        _ condition: () -> Bool,
-        deadline: TimeInterval = TestDeadlines.saturatedPassSeconds
-    ) async -> Bool {
-        let end = Date().addingTimeInterval(deadline)
-        while Date() < end {
-            if condition() { return true }
-            await hop()
+    /// Polls `condition` until it holds, through `pollUntilTrue`, within the
+    /// shared saturated-pass budget. Used only by positive controls, where
+    /// `false` is a real failure and not a wait; the budget is only ever
+    /// *spent* by a failing control. It is the shared one rather than a
+    /// number chosen here: this suite runs in the fast parallel pass, where a
+    /// test doing 1.5 s of work has been measured taking 106 s of wall time.
+    ///
+    /// Each read is one main-actor hop from the poller, so a read never waits
+    /// behind a main-queue timer of its own. A cancelled wait — the suite's
+    /// time limit firing — returns `false` at once instead of polling out the
+    /// rest of its budget, and callers say what they observed, so a red
+    /// control names the state it found.
+    func waitUntil(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
+        let check = UncheckedMainCondition(condition)
+        let outcome = await pollUntilTrue(
+            timeout: TestDeadlines.saturatedPass, pollInterval: .milliseconds(20)
+        ) { @Sendable in
+            await MainActor.run { check.read() }
         }
-        return condition()
+        return outcome == .satisfied
     }
 
     private func hop() async {
@@ -405,6 +414,16 @@ private struct QuietIngestStubAttach: HolderAttaching {
         worktreeID: UUID, paneID: String, terminalID: UUID, generation: UInt64,
         snapshotPreamble: Data
     ) async throws {}
+}
+
+/// Carries a main-actor condition into `pollUntilTrue`'s `@Sendable` read.
+/// Sound because the only call is `read()`, and it runs on the main actor.
+private struct UncheckedMainCondition: @unchecked Sendable {
+    let body: @MainActor () -> Bool
+
+    init(_ body: @escaping @MainActor () -> Bool) { self.body = body }
+
+    @MainActor func read() -> Bool { body() }
 }
 
 /// Main-thread counter for the coordinator's bell and notification hooks.
