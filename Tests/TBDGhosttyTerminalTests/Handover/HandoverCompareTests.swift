@@ -1,7 +1,7 @@
 import Testing
 import TestSupport
 
-/// `handoverCompare` itself, on snaps built by hand. Neither engine leaves a compared mode
+/// `handoverCompare` itself, on snaps built by hand. libghostty never leaves a compared mode
 /// unanswered in the corpus, so only these reach the branches that count a missing answer, and
 /// they hold that two snaps that both lack one do not pass as two that agree.
 @Suite(.fastPassBounded)
