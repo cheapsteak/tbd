@@ -519,6 +519,9 @@ final class AppState {
     /// readers already depend on `remoteSessions` itself — see "THE WARM-CACHE
     /// DEPENDENCY TRAP".
     @ObservationIgnored private(set) var remoteSessionsRevision: UInt64 = 0
+    /// Bumped as each `refreshRemote()` starts its off-main derivation, so an
+    /// older refresh that finishes late can tell it was superseded.
+    @ObservationIgnored var remoteRefreshGeneration: UInt64 = 0
     @ObservationIgnored private static var remoteSessionsRevisionCounter: UInt64 = 0
     private static func mintRemoteSessionsRevision() -> UInt64 {
         remoteSessionsRevisionCounter += 1

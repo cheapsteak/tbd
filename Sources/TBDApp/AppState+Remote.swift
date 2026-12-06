@@ -48,8 +48,13 @@ extension AppState {
             // is the daemon's whole mirror and a refresh used to build it
             // twice and compare it elementwise on main.
             let revisionAtStart = remoteSessionsRevision
+            remoteRefreshGeneration &+= 1
+            let generation = remoteRefreshGeneration
             let derived = await AppState.deriveRemoteMirror(
                 previous: remoteSessions, incoming: sessions.sessions)
+            // A newer refresh began while this one derived off-main. Its
+            // answer is fresher; publishing this one could overwrite it.
+            guard generation == remoteRefreshGeneration else { return }
             remoteProviders = providers.providers
             // Skip an identical assignment so views reading `remoteSessions`
             // are not invalidated by a no-op refresh. If another writer
