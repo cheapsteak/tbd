@@ -508,7 +508,22 @@ final class AppState {
     var remoteProviders: [RemoteProviderStatus] = []
     /// The daemon's remote-session mirror across all providers, fetched by
     /// `refreshRemote()`. See `AppState+Remote.swift`.
-    var remoteSessions: [RemoteSessionInfo] = []
+    var remoteSessions: [RemoteSessionInfo] = [] {
+        didSet { remoteSessionsRevision = AppState.mintRemoteSessionsRevision() }
+    }
+    /// Process-unique stamp of the last `remoteSessions` write, so a memo can
+    /// tell "unchanged" with an integer compare instead of comparing the whole
+    /// mirror elementwise on the main actor. Unique across `AppState`
+    /// instances (a per-instance counter would collide in a memo shared by
+    /// several). `@ObservationIgnored`: it is a cache key, never rendered, and
+    /// readers already depend on `remoteSessions` itself — see "THE WARM-CACHE
+    /// DEPENDENCY TRAP".
+    @ObservationIgnored private(set) var remoteSessionsRevision: UInt64 = 0
+    @ObservationIgnored private static var remoteSessionsRevisionCounter: UInt64 = 0
+    private static func mintRemoteSessionsRevision() -> UInt64 {
+        remoteSessionsRevisionCounter += 1
+        return remoteSessionsRevisionCounter
+    }
     /// Every retain/import receipt the daemon holds, fetched by
     /// `refreshRemote()`.
     ///

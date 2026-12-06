@@ -71,6 +71,39 @@ struct RemoteAppStateTests {
         }
     }
 
+    @Test func refreshRemote_identicalMirrorKeepsRevision_changedMirrorBumpsIt() async {
+        await withStateAsync { state in
+            func session(_ id: String, _ s: RemoteProcessState) -> RemoteSessionInfo {
+                RemoteSessionInfo(
+                    provider: "acme", payload: RemoteSessionPayload(id: id, state: s),
+                    gone: false, dismissed: false, lastSeen: Date(timeIntervalSince1970: 1_000))
+            }
+            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session("a", .running)]) }
+            await state.refreshRemote()
+            let first = state.remoteSessionsRevision
+
+            await state.refreshRemote()
+            #expect(state.remoteSessionsRevision == first)
+
+            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session("a", .exited)]) }
+            await state.refreshRemote()
+            #expect(state.remoteSessionsRevision != first)
+            #expect(state.remoteSessions.first?.payload.state == .exited)
+        }
+    }
+
+    @Test func remoteSessionIdentitySets_coverEverySession() {
+        let sessions = ["a", "b"].map {
+            RemoteSessionInfo(
+                provider: "acme", payload: RemoteSessionPayload(id: $0, state: .running),
+                gone: false, dismissed: false, lastSeen: Date())
+        }
+        let identity = AppState.remoteSessionIdentitySets(sessions)
+        #expect(identity.selections.count == 2)
+        #expect(identity.keys == Set(["a", "b"].map { AppState.remoteSessionKey(provider: "acme", sessionID: $0) }))
+    }
+
     @Test func refreshRemote_disabledRefusal_clearsArraysWithoutError() async {
         await withStateAsync { state in
             // Seed stale data as if a previous successful fetch happened

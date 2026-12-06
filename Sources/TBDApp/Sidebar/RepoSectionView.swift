@@ -90,21 +90,22 @@ struct RepoSectionView: View {
     /// flushes the SwiftUI graph continuously, and each evaluation would
     /// otherwise re-run the filter and the date-parsing sort.
     ///
-    /// The two comparisons are not equally cheap. `AppState` guards its
+    /// The two key comparisons are not equally cheap. `AppState` guards its
     /// `worktrees` writes on inequality, so a refresh that changed nothing
     /// hands back the same buffer, which `Array`'s `==` is implemented to
     /// short-circuit on — an optimization, not a guaranteed contract, and
     /// correctness here does not rest on it: without the short-circuit the
-    /// comparison is merely elementwise. `remoteSessions` is assigned
-    /// unconditionally on every `refreshRemote()`, so it is elementwise —
-    /// still far cheaper than the sort it replaces, and `refreshRemote()` is
-    /// driven by change events rather than a timer, so it mostly runs when a
-    /// recompute was due anyway.
+    /// comparison is merely elementwise. `remoteSessions` is the whole mirror,
+    /// so it is keyed by `AppState.remoteSessionsRevision`, an integer stamped
+    /// on every write, instead of being compared elementwise on the main
+    /// actor; `refreshRemote()` also skips assigning an identical mirror, so
+    /// a no-op refresh leaves the revision, and this memo, untouched.
     var matchedRemoteSessions: [RemoteSessionInfo] {
         let sessions = appState.remoteSessions
+        let revision = appState.remoteSessionsRevision
         let sectionWorktrees = appState.worktrees[repo.id] ?? []
         if let cached = RepoSectionView.matchedRemoteSessionsCache[repo.id],
-           cached.sessions == sessions,
+           cached.revision == revision,
            cached.worktrees == sectionWorktrees {
             return cached.result
         }
@@ -114,7 +115,7 @@ struct RepoSectionView: View {
             worktrees: sectionWorktrees
         )
         RepoSectionView.matchedRemoteSessionsCache[repo.id] =
-            (sessions: sessions, worktrees: sectionWorktrees, result: result)
+            (revision: revision, worktrees: sectionWorktrees, result: result)
         return result
     }
 
@@ -122,9 +123,8 @@ struct RepoSectionView: View {
     /// that has rendered, replaced in place. Entries are never evicted, so the
     /// bound is repos rendered over the life of the process, not repos
     /// currently registered — removing a repo from the list leaves an inert
-    /// entry behind, holding the two source arrays as they stood at that
-    /// render — including a snapshot of the whole `remoteSessions` list, which
-    /// `AppState` may since have replaced — plus the derived result, which is
+    /// entry behind, holding the section's worktrees as they stood at that
+    /// render and the mirror revision it was derived from, plus the derived result, which is
     /// this cache's own. That is deliberate: repos are low-cardinality and
     /// user-created, and a removed repo whose section renders again wants the
     /// entry anyway.
@@ -144,7 +144,7 @@ struct RepoSectionView: View {
     /// deliberately never touch it, which keeps them callable — and pure —
     /// from a plain test context.
     @MainActor private static var matchedRemoteSessionsCache:
-        [UUID: (sessions: [RemoteSessionInfo], worktrees: [Worktree], result: [RemoteSessionInfo])] = [:]
+        [UUID: (revision: UInt64, worktrees: [Worktree], result: [RemoteSessionInfo])] = [:]
 
     private var activeWorktreeCount: Int {
         (appState.worktrees[repo.id] ?? [])

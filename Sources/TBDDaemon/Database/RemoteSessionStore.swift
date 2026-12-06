@@ -354,6 +354,40 @@ public struct RemoteSessionStore: Sendable {
         }
     }
 
+    /// The mirror rows the app should be handed: `list()` minus rows that aged
+    /// out of relevance. Read-side only; no row is deleted.
+    ///
+    /// A row is omitted only when ALL of these hold: it is `exited`, its
+    /// `lastSeen` is strictly older than `exitedLastSeenBefore`, and nothing
+    /// still needs it. Something needs it when it is pinned, the provider
+    /// reports it `archived` (archived sessions stay in the inventory by
+    /// contract), a worktree row binds it (adopted or landed lane), or a
+    /// retained-transcript receipt names it. Any other `state` (running,
+    /// starting, unknown, or a value this build has never seen) is never
+    /// omitted. The filter runs in SQL so omitted rows' payload JSON is never
+    /// fetched or decoded.
+    public func list(exitedLastSeenBefore cutoff: Date) async throws -> [RemoteSessionRow] {
+        try await writer.read { db in
+            try RemoteSessionRow.fetchAll(db, sql: """
+                SELECT r.* FROM remote_session r
+                WHERE NOT (
+                    r.state = 'exited'
+                    AND r.lastSeen < ?
+                    AND r.pinnedAt IS NULL
+                    AND COALESCE(CASE WHEN json_valid(r.payload)
+                                      THEN json_extract(r.payload, '$.archived') END, 0) != 1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM worktree w
+                        WHERE w.providerName = r.provider AND w.providerSessionID = r.sessionID)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM retained_transcript t
+                        WHERE t.provider = r.provider AND t.source_session_id = r.sessionID)
+                )
+                ORDER BY r.firstSeen DESC
+                """, arguments: [cutoff])
+        }
+    }
+
     /// Exact persisted time of the provider's last complete inventory. This
     /// is intentionally separate from row `lastSeen`, which can advance from
     /// the independent events stream.

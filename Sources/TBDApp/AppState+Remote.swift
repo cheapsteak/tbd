@@ -43,13 +43,26 @@ extension AppState {
         do {
             let providers = try await remoteProvidersFetcher()
             let sessions = try await remoteSessionsFetcher()
+            // The O(N) work on the mirror (identity sets for pruning, the
+            // changed-or-not comparison) runs off the main actor: this list
+            // is the daemon's whole mirror and a refresh used to build it
+            // twice and compare it elementwise on main.
+            let revisionAtStart = remoteSessionsRevision
+            let derived = await AppState.deriveRemoteMirror(
+                previous: remoteSessions, incoming: sessions.sessions)
             remoteProviders = providers.providers
-            remoteSessions = sessions.sessions
+            // Skip an identical assignment so views reading `remoteSessions`
+            // are not invalidated by a no-op refresh. If another writer
+            // touched the array while the derivation ran, the comparison
+            // answered a question about stale state, so assign regardless.
+            if derived.changed || remoteSessionsRevision != revisionAtStart {
+                remoteSessions = sessions.sessions
+            }
             if let selectedRemoteProvider,
                !providers.providers.contains(where: { $0.config.name == selectedRemoteProvider }) {
                 self.selectedRemoteProvider = nil
             }
-            pruneRemoteSessionState(toKnownSessions: sessions.sessions)
+            pruneRemoteSessionState(selections: derived.selections, keys: derived.keys)
             // Best-effort and last, deliberately. The receipts only decide
             // whether an archived lane's Revive means reseeding, so a failure
             // here must not clear the roster and the mirror that did arrive —
@@ -94,8 +107,37 @@ extension AppState {
     /// on the `.unavailable` branch there for why the disabled path must NOT
     /// prune.
     func pruneRemoteSessionState(toKnownSessions sessions: [RemoteSessionInfo]) {
-        let selections = Set(sessions.map { RemoteSessionSelection(provider: $0.provider, sessionID: $0.payload.id) })
-        let keys = Set(sessions.map { AppState.remoteSessionKey(provider: $0.provider, sessionID: $0.payload.id) })
+        let identity = AppState.remoteSessionIdentitySets(sessions)
+        pruneRemoteSessionState(selections: identity.selections, keys: identity.keys)
+    }
+
+    /// The pure part of the mirror refresh, safe to run off the main actor:
+    /// the identity sets `pruneRemoteSessionState` needs and whether the
+    /// incoming mirror differs from what the app already holds.
+    nonisolated static func deriveRemoteMirror(
+        previous: [RemoteSessionInfo], incoming: [RemoteSessionInfo]
+    ) async -> (selections: Set<RemoteSessionSelection>, keys: Set<String>, changed: Bool) {
+        await Task.detached(priority: .userInitiated) {
+            let identity = remoteSessionIdentitySets(incoming)
+            return (identity.selections, identity.keys, previous != incoming)
+        }.value
+    }
+
+    nonisolated static func remoteSessionIdentitySets(
+        _ sessions: [RemoteSessionInfo]
+    ) -> (selections: Set<RemoteSessionSelection>, keys: Set<String>) {
+        var selections = Set<RemoteSessionSelection>()
+        var keys = Set<String>()
+        selections.reserveCapacity(sessions.count)
+        keys.reserveCapacity(sessions.count)
+        for session in sessions {
+            selections.insert(RemoteSessionSelection(provider: session.provider, sessionID: session.payload.id))
+            keys.insert(remoteSessionKey(provider: session.provider, sessionID: session.payload.id))
+        }
+        return (selections, keys)
+    }
+
+    func pruneRemoteSessionState(selections: Set<RemoteSessionSelection>, keys: Set<String>) {
         unreadByRemoteSession = unreadByRemoteSession.filter { selections.contains($0.key) }
         remoteSessionDisplayNames = remoteSessionDisplayNames.filter { keys.contains($0.key) }
         pruneRemoteAttachState(toKnownSelections: selections)

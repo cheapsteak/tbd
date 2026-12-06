@@ -190,7 +190,16 @@ extension RPCRouter {
         return try RPCResponse(result: RemoteProvidersResult(providers: await manager.providerStatuses()))
     }
 
-    func handleRemoteSessions() async throws -> RPCResponse {
+    /// How long an `exited` mirror row stays in `remote.sessions` after the
+    /// provider last reported it. Past this, the row is left out of the
+    /// response (never deleted) unless something still needs it; see
+    /// `RemoteSessionStore.list(exitedLastSeenBefore:)`.
+    static let remoteExitedSessionKeepInterval: TimeInterval = 6 * 60 * 60
+
+    func handleRemoteSessions(
+        now: Date = Date(),
+        exitedKeepInterval: TimeInterval = RPCRouter.remoteExitedSessionKeepInterval
+    ) async throws -> RPCResponse {
         guard let manager = try await remoteGate() else {
             return Self.remoteBackendsDisabledResponse
         }
@@ -198,7 +207,8 @@ extension RPCRouter {
             await manager.providerStatuses()
                 .filter(\.hasStaleSnapshot)
                 .map { $0.config.name })
-        let rows = try await db.remoteSessions.list()
+        let rows = try await db.remoteSessions.list(
+            exitedLastSeenBefore: now.addingTimeInterval(-exitedKeepInterval))
         let sessions = rows.compactMap { row -> RemoteSessionInfo? in
             guard var payload = row.decodedPayload else { return nil }
             if staleProviders.contains(row.provider) {
