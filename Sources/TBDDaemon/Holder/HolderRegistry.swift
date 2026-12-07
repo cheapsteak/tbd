@@ -2082,8 +2082,11 @@ actor HolderRegistry {
     ///
     /// The cost is that a foreign holder briefly hands over a descriptor before
     /// being told no. That descriptor is closed here and never read, so nothing
-    /// is stolen from it — see the byte-theft note on the type — and the holder
-    /// and its job are left running.
+    /// is stolen from it — see the byte-theft note on the type. A foreign
+    /// holder whose job is still running, or half-exited and so still reported
+    /// `.alive`, is left running with its job. One whose job has been reaped
+    /// is not: the hand-over's answer carries the terminal status, so that
+    /// holder winds itself down, exactly as it would after a `describe`.
     ///
     /// **A refusal is retried, briefly.** The holder serves one client at a time
     /// and learns the previous one has gone only when its poll loop next reads
