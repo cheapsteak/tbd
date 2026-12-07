@@ -84,10 +84,10 @@ import TBDKernel
             """)
     }
 
-    /// A holder whose job has exited still hands over its master, so the
-    /// output nobody read can be rescued — which makes the remembered status
-    /// the only thing standing between an attach and a reader over a finished
-    /// session.
+    /// A holder whose job has exited still hands over its master, so that a
+    /// finished job and a live one get the same answer — which makes the
+    /// remembered status the only thing standing between an attach and a
+    /// reader over a finished session.
     @Test(arguments: [HolderChildStatus.exited(code: 0), .exitedStatusUnknown])
     func aSessionWhoseJobHasEndedIsNotAdopted(_ ended: HolderChildStatus) async throws {
         let registry = Self.registry()

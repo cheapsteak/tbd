@@ -334,8 +334,8 @@ struct HolderReconcileInventoryTests {
     ///
     /// The reason the arm cannot describe such a row: a holder winds itself
     /// down the moment an answer carrying the terminal status reaches a client,
-    /// so a `describe` before the hand-over would end the holder and take the
-    /// output the job wrote and nobody read with it.
+    /// so a `describe` before the hand-over would end a finished job's holder
+    /// before any adoption could take the master.
     @Test("a connect-only probe reads absence exactly as the describing one does")
     func aConnectProbeReadsAbsenceTheSameWay() async {
         for code in [ENOENT, ECONNREFUSED] {

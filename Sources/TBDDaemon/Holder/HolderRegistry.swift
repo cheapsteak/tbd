@@ -2001,11 +2001,11 @@ actor HolderRegistry {
     /// the child's pid being unrecorded or dead, so a blanket brand would not
     /// reach a job that is still running; what it would put on that path is a
     /// holder that was merely *slow to answer* — a receive timeout, `EMFILE`,
-    /// a hang-up mid-frame — whose child had already exited, losing its row,
-    /// its tab, and the undrained gravestone screen. Ending a genuinely live
-    /// agent session would additionally require the childPID gate to miss —
-    /// a null `childPID`, or a liveness probe reading false — before
-    /// `RowlessHolderCollector` ever gets to describe it.
+    /// a hang-up mid-frame — whose child had already exited, losing its row
+    /// and its tab. Ending a genuinely live agent session would additionally
+    /// require the childPID gate to miss — a null `childPID`, or a liveness
+    /// probe reading false — before `RowlessHolderCollector` ever gets to
+    /// describe it.
     ///
     /// So the classification is `exitProbeOutcome`'s, exactly as the reconcile
     /// probe's is: only `ENOENT` and `ECONNREFUSED` at the rendezvous mean the
@@ -2067,18 +2067,26 @@ actor HolderRegistry {
     /// The one round trip that re-adoption is made of.
     ///
     /// **The owner check happens on the hand-over's own answer, not on a
-    /// `describe` before it, and that ordering is deliberate.** A holder whose
-    /// job has already exited winds itself down the moment an answer carrying
-    /// the terminal status reaches a client — so a separate `describe` would
-    /// collect that status, end the holder, and take everything the job wrote
-    /// and nobody read down with it. `handOverPTY` answers the same question
-    /// *and* rescues the queued output, which is exactly why the holder keeps
-    /// handing the master over after its child is gone.
+    /// `describe` before it.** The hand-over answers for a finished job just as
+    /// for a live one: the master, and a description whose status says which
+    /// it is. So re-adoption is one round trip with one answer shape, and a job
+    /// that ended before this daemon adopted it gets a reader like any other.
+    /// That reader finds end of file at once, and `reclaimIfSessionEnded` ends
+    /// the session on the status the hand-over carried. A `describe` first
+    /// would need a second path for a finished job: a holder whose job has
+    /// already exited winds itself down the moment an answer carrying the
+    /// terminal status reaches a client, so a hand-over asked after the
+    /// `describe` would find the holder gone. No output rides on the choice.
+    /// Once the holder has reaped its job, nothing the job wrote is left on the
+    /// master (the `handOverPTY` note in `Holder.serve`).
     ///
     /// The cost is that a foreign holder briefly hands over a descriptor before
     /// being told no. That descriptor is closed here and never read, so nothing
-    /// is stolen from it — see the byte-theft note on the type — and the holder
-    /// and its job are left running.
+    /// is stolen from it — see the byte-theft note on the type. A foreign
+    /// holder whose job is still running, or half-exited and so still reported
+    /// `.alive`, is left running with its job. One whose job has been reaped
+    /// is not: the hand-over's answer carries the terminal status, so that
+    /// holder winds itself down, exactly as it would after a `describe`.
     ///
     /// **A refusal is retried, briefly.** The holder serves one client at a time
     /// and learns the previous one has gone only when its poll loop next reads
@@ -2417,8 +2425,9 @@ actor HolderRegistry {
     ///   - A holder this registry **told to let go** (`sessionsLetGo`), with
     ///     nothing adopted or spawned for the session since.
     ///   - A job that has **ended** (`statuses`). A holder whose child has
-    ///     exited still hands its master over, to rescue the output nobody
-    ///     read, so an adoption would build a reader over a finished session.
+    ///     exited still hands its master over, so that a finished job and a
+    ///     live one get the same answer, and an adoption would build a reader
+    ///     over a finished session.
     ///
     /// `.exited` is the holder's own report and always refuses, and so does
     /// an `.exitedStatusUnknown` the holder reported: it observed its own
@@ -3854,11 +3863,18 @@ actor HolderRegistry {
     ///
     /// Two conditions, and both are load-bearing:
     ///
-    ///   - **The drain has reached the end of the output.** A holder hands its
-    ///     master over even after its child has exited, precisely so the bytes
-    ///     the job wrote and nobody read can still be drained; releasing on the
-    ///     exit alone would throw away exactly what that rule rescues. The
-    ///     exhausted edge is the proof that nothing is left queued.
+    ///   - **The drain has reached the end of the output.** The drain thread
+    ///     feeds each read to the emulator before it reads again, and marks
+    ///     this edge only after a pass that read on to end of file. So at the
+    ///     edge the emulator holds every byte the reader read, and the master
+    ///     will give no more. The session-ended observer reads that screen
+    ///     before the release throws the emulator away. The exit alone does not
+    ///     prove as much. Once the holder has reaped its job, nothing the job
+    ///     wrote is left on the master, because the exit waited for a reader
+    ///     to take it (the `/dev/tty` note in `Holder.spawnChild`). But the
+    ///     read that takes the last bytes is what lets the exit finish, and the
+    ///     feed into the emulator comes after that read, so the holder can
+    ///     report the exit before the emulator has those bytes.
     ///   - **The holder says the child exited.** End of file means the last
     ///     slave closed, which is nearly always the job exiting — but a job that
     ///     closes its terminal and keeps running is entitled to, and its session
@@ -3957,13 +3973,14 @@ actor HolderRegistry {
     /// registry must keep its reader — a child still running, a holder serving
     /// somebody else, or one that turns out to belong to another installation.
     ///
-    /// **`describe` is safe here and nowhere earlier.** A holder winds itself
-    /// down the moment an answer carrying the terminal status reaches a client,
-    /// which is why adoption asks for the hand-over instead: a `describe` before
-    /// the master had been taken would end the holder and take everything the
-    /// job wrote and nobody read down with it. This runs only past the exhausted
-    /// edge, where there is nothing left to lose — and winding the holder down
-    /// is then the right outcome rather than a cost.
+    /// **`describe` is safe here, after the hand-over, and not before it.** A
+    /// holder winds itself down the moment an answer carrying the terminal
+    /// status reaches a client, which is why adoption asks for the hand-over
+    /// instead: a `describe` before the master had been taken would end a
+    /// finished job's holder before its master could be handed over. This
+    /// runs only past the exhausted edge, where this registry's reader has
+    /// read everything the master will give — and winding the holder down is
+    /// then the right outcome rather than a cost.
     ///
     /// **A failed probe is not an answer.** Only a holder that says so, or a
     /// rendezvous that provably has nobody behind it, establishes that this

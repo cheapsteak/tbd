@@ -133,11 +133,11 @@ actor HolderClient {
 
     /// Establish the connection and ask nothing.
     ///
-    /// **The one probe that cannot destroy what it is probing.** Every other
+    /// **The one probe that cannot end the holder it is probing.** Every other
     /// verb here can carry a terminal status back, and a holder winds itself
     /// down the moment one reaches a client — so a `describe` against a holder
-    /// whose master has not been handed over ends the holder and takes down
-    /// with it everything the job wrote and nobody read.
+    /// whose master has not been handed over ends a finished job's holder
+    /// before any adoption can take the master.
     /// `HolderRegistry.confirmChildExit` states that rule; this verb is what a
     /// caller uses when it is on the wrong side of it and still needs to know
     /// whether anybody is there.
