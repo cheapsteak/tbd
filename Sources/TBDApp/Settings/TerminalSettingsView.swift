@@ -413,27 +413,60 @@ private struct ClaudeEnvSettingRow: View {
     }
 }
 
-/// Bridges NSFontPanel into AppKit. NSFontPanel is a singleton that delivers
-/// font choices via `changeFont(_:)` on the first responder; we route it
-/// through a coordinator so SwiftUI views can opt into the panel.
+/// Lets a SwiftUI view use the macOS font panel. The coordinator makes itself
+/// the font manager's target, so the panel sends every pick to its
+/// `changeFont(_:)`. Each pick goes to the completion until the panel closes.
 @MainActor
 final class FontPickerCoordinator: NSObject {
     static let shared = FontPickerCoordinator()
     private var completion: ((NSFont) -> Void)?
 
     func show(current: NSFont, completion: @escaping (NSFont) -> Void) {
+        begin(current: current, completion: completion)
+        NSFontPanel.shared.makeKeyAndOrderFront(nil)
+    }
+
+    /// Everything `show` does except bringing the panel to the front, so a
+    /// test can run it without showing a window. A second call replaces the
+    /// completion.
+    func begin(current: NSFont, completion: @escaping (NSFont) -> Void) {
         self.completion = completion
-        NSFontManager.shared.setSelectedFont(current, isMultiple: false)
-        NSFontManager.shared.target = self
+        let manager = NSFontManager.shared
+        manager.setSelectedFont(current, isMultiple: false)
+        manager.target = self
+
+        let center = NotificationCenter.default
         let panel = NSFontPanel.shared
-        panel.makeKeyAndOrderFront(nil)
+        // Remove before adding, so repeated calls keep a single observer.
+        center.removeObserver(self, name: NSWindow.willCloseNotification, object: panel)
+        center.addObserver(
+            self, selector: #selector(fontPanelWillClose(_:)),
+            name: NSWindow.willCloseNotification, object: panel)
     }
 
     @objc func changeFont(_ sender: NSFontManager?) {
         guard let sender else { return }
         let current = sender.selectedFont ?? NSFont.systemFont(ofSize: 12)
-        let newFont = sender.convert(current)
-        completion?(newFont)
+        apply(sender.convert(current), using: sender)
+    }
+
+    /// Hands a picked font to the completion and makes it the selected font.
+    /// The panel converts only what the user just changed (family, face or
+    /// size), so the next pick must start from this font. Starting from the
+    /// font the panel opened with would undo the earlier picks.
+    func apply(_ font: NSFont, using manager: NSFontManager) {
+        guard let completion else { return }
+        manager.setSelectedFont(font, isMultiple: false)
+        completion(font)
+    }
+
+    /// The completion must not outlive the panel, and the font manager must
+    /// not keep sending picks here once the panel is gone.
+    @objc private func fontPanelWillClose(_ notification: Notification) {
         completion = nil
+        let manager = NSFontManager.shared
+        if manager.target === self {
+            manager.target = nil
+        }
     }
 }
