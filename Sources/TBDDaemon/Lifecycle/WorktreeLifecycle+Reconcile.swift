@@ -1072,8 +1072,8 @@ extension WorktreeLifecycle {
     /// **A connect establishes absence and nothing else, which is the point.**
     /// A holder winds itself down the moment an answer carrying the terminal
     /// status reaches a client, so describing a session whose master this
-    /// daemon has never taken would end that holder and take the output its job
-    /// wrote and nobody read with it — the rule
+    /// daemon has never taken would end a finished job's holder before any
+    /// adoption could take the master — the rule
     /// `HolderRegistry.confirmChildExit` states, and the reason adoption asks
     /// for the hand-over rather than a description. Connecting asks for nothing
     /// that could be an answer, and the holder's reaping branch pushes only at
@@ -1089,8 +1089,7 @@ extension WorktreeLifecycle {
     /// alive with an exited child reads as `keep` here, where a `describe`
     /// would have carried a real exit code back. That is the right trade — the
     /// row is judged on the next daemon start, whose adoption takes the master
-    /// first and records the status honestly, and until then the screen is
-    /// still there to hand a viewer.
+    /// first and records the status honestly.
     ///
     /// The failure half is `HolderRegistry.exitProbeOutcome(for:)`, exactly as
     /// the describing verdict's is, so absence means the same thing whichever
@@ -1149,10 +1148,10 @@ extension WorktreeLifecycle {
     ///      whether this daemon has ever taken the master.** A row the registry
     ///      remembers as `.alive` was handed over, so a `describe` costs it
     ///      nothing and gives a real exit code. A row it remembers nothing
-    ///      about may still be a holder sitting on output nobody has drained,
-    ///      and describing it would collect the exit, wind the holder down and
-    ///      destroy exactly the screen the handover exists to preserve — so
-    ///      that row gets `holderListenerVerdict`, which asks nothing.
+    ///      about has never been handed over, and describing it would collect
+    ///      a finished job's exit and wind its holder down before an adoption
+    ///      could take the master — so that row gets `holderListenerVerdict`,
+    ///      which asks nothing.
     ///
     /// Every probe is additionally under the pass's `HolderProbeBudget`: gates
     /// 1-4 are dictionary reads and always run, and a pass that has spent its
@@ -1220,11 +1219,11 @@ extension WorktreeLifecycle {
         // below still keeps a row whose job is provably still running, so
         // what that would actually cost is narrower than ending a live
         // session outright: a wedged holder whose child had already exited
-        // would lose its row, its tab, and the undrained gravestone screen,
-        // with the holder reclaimed. Reaching a genuinely live session would
-        // additionally require that gate to miss — a null `childPID`, or a
-        // liveness probe reading false — and the holder to unwedge before
-        // `RowlessHolderCollector` can `describe` it.
+        // would lose its row and its tab, with the holder reclaimed. Reaching
+        // a genuinely live session would additionally require that gate to
+        // miss — a null `childPID`, or a liveness probe reading false — and
+        // the holder to unwedge before `RowlessHolderCollector` can
+        // `describe` it.
         case .exited(let code):
             verdict = .sessionOver(.exited(code: code))
         case .exitedStatusUnknown:

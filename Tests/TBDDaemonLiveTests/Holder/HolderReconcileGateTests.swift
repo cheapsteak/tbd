@@ -7,7 +7,7 @@ import Testing
 import TBDKernel
 
 /// The gates that stop the row sweep judging a session somebody still holds —
-/// and the probe that no longer destroys the screen it exists to preserve.
+/// and the probe that asks an un-adopted holder nothing, so it cannot end it.
 ///
 /// `HolderReconcileInventoryTests` covers the classification with pinned
 /// answers and no holder at all. These four need registry state that only a
@@ -115,8 +115,8 @@ struct HolderReconcileGateTests {
 
     // MARK: - The probe that asks nothing
 
-    /// **The sweep must not ask a question whose answer would destroy the
-    /// screen.** A holder winds itself down the moment an answer carrying the
+    /// **The sweep must not ask a question whose answer would end the
+    /// holder.** A holder winds itself down the moment an answer carrying the
     /// terminal status reaches a client, which is why adoption asks for the
     /// hand-over rather than a description and why
     /// `HolderRegistry.confirmChildExit` may only describe past the exhausted

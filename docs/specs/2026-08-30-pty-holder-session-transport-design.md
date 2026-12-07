@@ -106,7 +106,8 @@ bytes the other reader never sees).
   supervisor and strands every session); the holder does it rather than the
   spawner so the guarantee holds however it was launched. The holder then `forkpty()`s the
   job, making it both the master's owner and the child's parent; it reaps the
-  child via SIGCHLD. When the daemon exits, the holder orphans to launchd and
+  child with a non-blocking `waitpid` between slices of the same poll loop that
+  serves its clients. When the daemon exits, the holder orphans to launchd and
   carries on. SIGHUP and SIGPIPE are ignored.
 - **Lifetime.** The holder exits when its child exits — but only after
   reporting the child's exit status to the daemon, or timing out trying
@@ -908,12 +909,17 @@ and a long-lived daemon on a busy fleet grows without bound.
 
 **Release takes two conditions, and both are load-bearing.**
 
-- **The drain has reached the end of the session's output.** A holder hands its
-  master over even after its child has exited, precisely so the bytes the job
-  wrote and nobody read can still be drained; releasing on the exit alone would
-  throw away exactly what that rule rescues. The exhausted edge — the drain read
-  until the descriptor would block and then classified it as done — is the proof
-  that nothing is left queued.
+- **The drain has reached the end of the session's output.** The drain thread
+  feeds each read to the emulator before it reads again, and marks the exhausted
+  edge only after a pass that read on to end of file. So at that edge the
+  emulator holds every byte the reader read, and the master will give no more.
+  Whatever reads a finished session's last screen, such as a dev server's saved
+  output, reads it then, before the release throws the emulator away. The exit
+  alone does not prove as much. Once the holder has reaped its job, nothing the
+  job wrote is left on the master, because the exit waited for a reader to take
+  it (see "Daemon death" above). But the read that takes the last bytes is what
+  lets the exit finish, and the feed into the emulator comes after that read,
+  so the holder can report the exit before the emulator has those bytes.
 - **The holder says the child exited.** End of file means the last slave closed,
   which is nearly always the job exiting — but a job is entitled to close its
   terminal and keep running, and its session row is still live. So the holder is

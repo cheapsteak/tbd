@@ -18,9 +18,10 @@ import TBDKernel
 /// The two conditions are what these tests pin, and each has a failure of its
 /// own:
 ///
-///   - Releasing on the exit alone would throw away output. A holder hands its
-///     master over even after its child has exited, precisely so that what the
-///     job wrote and nobody read can still be drained;
+///   - Releasing on the exit alone could end the session on a screen that is
+///     missing its last output. The read that takes a job's last bytes is what
+///     lets its exit finish, and the drain feeds them to the emulator only
+///     after that read, so the holder can report the exit first;
 ///     `drainsAFinishedJobsOutputBeforeReleasingIt` asserts the bytes reached
 ///     the emulator before the release did.
 ///   - Releasing on end of file alone would drop a live session. A job may
@@ -97,9 +98,10 @@ struct HolderReclaimTests {
     /// The setup is the wedge this transport exists to survive: the job wrote a
     /// line and exited while nobody was reading, so it is **not** finished — it
     /// is stopped inside `proc_exit`, in `ttywait`, behind its own output. The
-    /// holder hands the master over anyway, precisely so an adopter can rescue
-    /// those bytes, and a reclaimer that let go on the exit alone would throw
-    /// away exactly what that rule rescues.
+    /// holder still reports it alive and hands the master over, and the
+    /// adopter's read takes the line and lets the exit finish. The reclaimer
+    /// lets go only past the exhausted edge, which the drain reaches after it
+    /// has fed that line to the emulator.
     ///
     /// The reader object is held here, so its emulator outlives the release and
     /// the screen can be read afterwards. The order of the assertions is the
@@ -148,8 +150,7 @@ struct HolderReclaimTests {
     /// adoption says `.alive` and nothing ever updates it on its own — the
     /// daemon closes its connection after the hand-over, so the holder has
     /// nobody to push the exit at. The reclaimer asks, over a fresh connection,
-    /// on the one edge where asking is free: past end of file there is no
-    /// queued output left for the holder's wind-down to take with it.
+    /// once its reader has reached end of file.
     ///
     /// The job is ended by closing its stdin (`EOT` on a canonical-mode pty),
     /// so nothing here signals or kills anything: the shell's read loop simply
