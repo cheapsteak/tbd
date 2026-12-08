@@ -19,7 +19,7 @@ Three components communicate over a Unix socket using a JSON RPC protocol:
   session in its own pty holder (`TBDHolder`), a process that outlives the daemon
   and the app
 - **`tbd`** — CLI client for scripting and shell integration
-- **`TBDApp`** — SwiftUI app with embedded terminal views (SwiftTerm)
+- **`TBDApp`** — SwiftUI app with embedded terminal views
 
 ## Requirements
 
