@@ -45,7 +45,7 @@ PACKAGE="$REPO/Package.swift"
 
 # Every library the script can name, in its table's order — the answer to
 # every case that cannot place a change on one library.
-ALL="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport"
+ALL="TBDKernel TBDShared TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport"
 
 FAIL=0
 assert_eq()       { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1: expected [$2] got [$3]"; FAIL=1; fi; }
@@ -79,15 +79,13 @@ mkrepo() {
   local d; d="$(mktmpd)"
   echo "$d" >> "$FIXTURE_LIST"
   mkdir -p "$d/Sources/TBDKernel" "$d/Sources/TBDShared" \
-           "$d/Sources/TBDDaemon/Server" \
-           "$d/Sources/TBDTerminalSerialization" "$d/Sources/TBDGhosttyCore" \
+           "$d/Sources/TBDDaemon/Server" "$d/Sources/TBDGhosttyCore" \
            "$d/Sources/TBDGhosttyTerminal" "$d/Sources/TBDGhosttyShaderTypes/include" \
            "$d/Sources/TBDApp" "$d/Tests/DaemonTestSupport" "$d/Tests/TBDDaemonTests" \
            "$d/scripts"
   echo "public enum Kernel {}"        > "$d/Sources/TBDKernel/Kernel.swift"
   echo "public struct Shared {}"      > "$d/Sources/TBDShared/Shared.swift"
   echo "struct Router {}"             > "$d/Sources/TBDDaemon/Server/Router.swift"
-  echo "struct Frame {}"              > "$d/Sources/TBDTerminalSerialization/Frame.swift"
   echo "final class Terminal {}"      > "$d/Sources/TBDGhosttyCore/Terminal.swift"
   echo "final class TerminalView {}"  > "$d/Sources/TBDGhosttyTerminal/TerminalView.swift"
   echo "struct Uniforms { int x; };"  > "$d/Sources/TBDGhosttyShaderTypes/include/ShaderTypes.h"
@@ -237,8 +235,7 @@ test_removed_compared_path_wipes_every_library() {
 #
 # The expected answers follow the table's dependencies, which section 6 holds
 # against `Package.swift`: TBDKernel under TBDShared; TBDShared under
-# TBDDaemonLib, TBDTerminalSerialization and TBDGhosttyCore;
-# TBDTerminalSerialization and TBDGhosttyCore under TBDDaemonLib;
+# TBDDaemonLib and TBDGhosttyCore; TBDGhosttyCore under TBDDaemonLib;
 # TBDGhosttyCore and TBDGhosttyShaderTypes under TBDGhosttyTerminal;
 # TBDDaemonLib under DaemonTestSupport.
 
@@ -276,7 +273,7 @@ test_daemontestsupport_change_wipes_only_daemontestsupport() {
 test_tbdshared_change_wipes_it_and_its_dependents() {
   decide_after_changes "Sources/TBDShared/Shared.swift"
   assert_eq "a TBDShared change wipes TBDShared and every library above it, not TBDKernel or TBDGhosttyShaderTypes" \
-    "wipe TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
+    "wipe TBDShared TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDShared"
 }
 
@@ -285,15 +282,8 @@ test_tbdshared_change_wipes_it_and_its_dependents() {
 test_tbdkernel_change_wipes_it_and_its_dependents() {
   decide_after_changes "Sources/TBDKernel/Kernel.swift"
   assert_eq "a TBDKernel change wipes every library but TBDGhosttyShaderTypes" \
-    "wipe TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
+    "wipe TBDKernel TBDShared TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal DaemonTestSupport" "$RUN_OUT"
   assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDKernel"
-}
-
-test_tbdterminalserialization_change_wipes_it_and_its_dependents() {
-  decide_after_changes "Sources/TBDTerminalSerialization/Frame.swift"
-  assert_eq "a TBDTerminalSerialization change wipes it, TBDDaemonLib and DaemonTestSupport" \
-    "wipe TBDDaemonLib TBDTerminalSerialization DaemonTestSupport" "$RUN_OUT"
-  assert_contains "the reason names the changed path" "$RUN_ERR" "Sources/TBDTerminalSerialization"
 }
 
 test_tbdghosttycore_change_wipes_it_and_its_dependents() {
@@ -883,7 +873,7 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   # Each reader has to have found what it looks for, or the comparisons below
   # could pass on empty lists agreeing with each other.
   assert_contains "Package.swift reads as TBDDaemonLib at its real directory, with its dependencies" \
-    "$(manifest_targets)" "target TBDDaemonLib Sources/TBDDaemon TBDShared TBDKernel TBDTerminalSerialization TBDGhosttyCore"
+    "$(manifest_targets)" "target TBDDaemonLib Sources/TBDDaemon TBDShared TBDKernel TBDGhosttyCore"
   assert_contains "Package.swift reads DaemonTestSupport as a library under Tests/, with its dependencies" \
     "$(manifest_targets)" "target DaemonTestSupport Tests/DaemonTestSupport TBDDaemonLib TBDShared TBDKernel"
   assert_contains "Package.swift reads TestSupport as a library that is no row" \
@@ -898,17 +888,17 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   d="$(mktmpd)"
   echo "$d" >> "$FIXTURE_LIST"
   # MUTATION: a row dropped from the wipe step.
-  sed '/^ *all_modules="/s/ TBDTerminalSerialization / /' "$WORKFLOW" > "$d/unwiped.yml"
+  sed '/^ *all_modules="/s/ TBDGhosttyCore / /' "$WORKFLOW" > "$d/unwiped.yml"
   assert_eq "mutation: a row the wipe step does not list is caught" \
-    "unwiped TBDTerminalSerialization" "$(table_drift "$d/unwiped.yml")"
+    "unwiped TBDGhosttyCore" "$(table_drift "$d/unwiped.yml")"
   # MUTATION: a library added to the wipe step that is no row.
   sed '/^ *all_modules="/s/TBDDaemonLib /TBDDaemonLib TBDAppIcon /' "$WORKFLOW" > "$d/uncompared.yml"
   assert_eq "mutation: a wipe step entry that is no row is caught" \
     "uncompared TBDAppIcon" "$(table_drift "$d/uncompared.yml")"
   # MUTATION: a dependency between two rows that the table lacks.
-  add_dependency "$PACKAGE" TBDGhosttyTerminal '                "TBDTerminalSerialization",' > "$d/edge.swift"
+  add_dependency "$PACKAGE" TBDGhosttyTerminal '                "TBDShared",' > "$d/edge.swift"
   assert_eq "mutation: a manifest edge the table lacks is caught" \
-    "deps TBDGhosttyTerminal: Package.swift [TBDGhosttyCore TBDGhosttyShaderTypes TBDTerminalSerialization], table [TBDGhosttyCore TBDGhosttyShaderTypes]" \
+    "deps TBDGhosttyTerminal: Package.swift [TBDGhosttyCore TBDGhosttyShaderTypes TBDShared], table [TBDGhosttyCore TBDGhosttyShaderTypes]" \
     "$(table_drift "$WORKFLOW" "$d/edge.swift")"
   # MUTATION: a dependency on a library that is no row, whose changes would
   # never be compared.
@@ -927,14 +917,14 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   # comment — so the manifest seems to declare no such library.
   awk '
     NR > 1 {
-      if ($0 ~ /^[ \t]*name: "TBDTerminalSerialization"/) sub(/\($/, "( // a comment the parser does not expect", held)
+      if ($0 ~ /^[ \t]*name: "TBDGhosttyShaderTypes"/) sub(/\($/, "( // a comment the parser does not expect", held)
       print held
     }
     { held = $0 }
     END { print held }
   ' "$PACKAGE" > "$d/missed.swift"
   assert_eq "mutation: a row the manifest parser misses is caught" \
-    "$(printf 'unread TBDTerminalSerialization\nunmatched TBDTerminalSerialization')" \
+    "$(printf 'unread TBDGhosttyShaderTypes\nunmatched TBDGhosttyShaderTypes')" \
     "$(table_drift "$WORKFLOW" "$d/missed.swift")"
   # MUTATION: the same miss on a library that is no row and sits above one —
   # TestSupport, which declares no dependencies, given a list of its own on
@@ -983,15 +973,15 @@ test_the_table_matches_the_wipe_step_and_the_manifest() {
   # MUTATION: a source file importing a first-party module its declared
   # dependencies do not reach — an edge the manifest itself leaves out.
   mkdir -p "$d/root/Sources/TBDGhosttyCore"
-  printf 'import Foundation\n@preconcurrency import TBDTerminalSerialization\n' > "$d/root/Sources/TBDGhosttyCore/Bad.swift"
+  printf 'import Foundation\n@preconcurrency import TBDGhosttyTerminal\n' > "$d/root/Sources/TBDGhosttyCore/Bad.swift"
   assert_eq "mutation: an import the manifest does not declare is caught" \
-    "undeclared TBDGhosttyCore imports TBDTerminalSerialization" "$(table_drift "$WORKFLOW" "$PACKAGE" "$d/root")"
+    "undeclared TBDGhosttyCore imports TBDGhosttyTerminal" "$(table_drift "$WORKFLOW" "$PACKAGE" "$d/root")"
   # MUTATION: the same, through imports carrying an access-level modifier.
   mkdir -p "$d/access/Sources/TBDShared" "$d/access/Sources/TBDGhosttyCore"
   printf '@preconcurrency internal import TBDDaemonLib\n' > "$d/access/Sources/TBDShared/Bad.swift"
-  printf 'public import TBDTerminalSerialization\n' > "$d/access/Sources/TBDGhosttyCore/Bad.swift"
+  printf 'public import TBDGhosttyTerminal\n' > "$d/access/Sources/TBDGhosttyCore/Bad.swift"
   assert_eq "mutation: an undeclared import with an access-level modifier is caught" \
-    "$(printf 'undeclared TBDShared imports TBDDaemonLib\nundeclared TBDGhosttyCore imports TBDTerminalSerialization')" \
+    "$(printf 'undeclared TBDShared imports TBDDaemonLib\nundeclared TBDGhosttyCore imports TBDGhosttyTerminal')" \
     "$(table_drift "$WORKFLOW" "$PACKAGE" "$d/access")"
   # MUTATION: DaemonTestSupport dropped from the table and the wipe step alike,
   # which no comparison of the rows against each other can see: it is the

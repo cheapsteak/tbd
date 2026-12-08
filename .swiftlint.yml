@@ -374,10 +374,9 @@ custom_rules:
 
   no_daemon_import_in_app_tests:
     name: "No TBDDaemonLib import in TBDAppTests or TestSupport"
-    # SwiftPM's import check in CI's build step holds this boundary for
-    # TestSupport but cannot see TBDAppTests: it skips every target whose
-    # dependency tree holds a build plugin, and TBDAppTests reaches SwiftTerm's
-    # through TBDApp. This rule holds it for both targets.
+    # SwiftPM's import check in CI's build step holds this boundary for both
+    # targets too, but only best-effort: it can skip a target without a
+    # message. This rule also holds it in the lint job and the pre-push hook.
     # included/excluded HERE take REGEX (not glob), matched against file path.
     included:
       - "Tests/(TBDAppTests|TestSupport)/.*\\.swift"

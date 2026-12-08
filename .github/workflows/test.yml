@@ -956,7 +956,7 @@ jobs:
           # directories that compile into nothing — resources and docs
           # elsewhere — stay out of the key, since a change to one neither
           # compiles anything nor moves the marker.
-          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h', 'Sources/**/*.modulemap', 'Tests/**/*.c', 'Tests/**/*.h', 'Tests/**/*.m', 'Sources/TBDKernel/**', 'Sources/TBDShared/**', 'Sources/TBDDaemon/**', 'Sources/TBDTerminalSerialization/**', 'Sources/TBDGhosttyCore/**', 'Sources/TBDGhosttyTerminal/**', 'Sources/TBDGhosttyShaderTypes/**', 'Tests/DaemonTestSupport/**', 'scripts/swift-safe') }}
+          key: spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-src-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h', 'Sources/**/*.modulemap', 'Tests/**/*.c', 'Tests/**/*.h', 'Tests/**/*.m', 'Sources/TBDKernel/**', 'Sources/TBDShared/**', 'Sources/TBDDaemon/**', 'Sources/TBDGhosttyCore/**', 'Sources/TBDGhosttyTerminal/**', 'Sources/TBDGhosttyShaderTypes/**', 'Tests/DaemonTestSupport/**', 'scripts/swift-safe') }}
           restore-keys: |
             spm-build-${{ runner.os }}-${{ env.SWIFT_VERSION }}-deps-${{ hashFiles('Package.resolved') }}-flags-${{ env.CI_SWIFTPM_FLAGS }}-
 
@@ -1029,10 +1029,10 @@ jobs:
       #
       # The libraries this step can remove are the rows of the table in
       # `scripts/ci/first-party-wipe-needed.sh`, whose sources the decision
-      # compares: TBDKernel, TBDShared, TBDDaemonLib, TBDTerminalSerialization,
-      # TBDGhosttyCore, TBDGhosttyTerminal and TBDGhosttyShaderTypes, which
-      # downstream modules link, and DaemonTestSupport, the test-helper library
-      # above TBDDaemonLib. Every library target above a row is a row itself,
+      # compares: TBDKernel, TBDShared, TBDDaemonLib, TBDGhosttyCore,
+      # TBDGhosttyTerminal and TBDGhosttyShaderTypes, which downstream modules
+      # link, and DaemonTestSupport, the test-helper library above
+      # TBDDaemonLib. Every library target above a row is a row itself,
       # because its own cached archive is the one that can go stale when a
       # library below it is re-emitted.
       #
@@ -1040,11 +1040,10 @@ jobs:
       # is not free. Measured over 531 `test` job logs in November 2026: 52% of
       # builds removed libraries, at a median 16 minutes against 12.5 for every
       # build. Builds whose commit changed only `Sources/TBDDaemon` took a
-      # median 7.3 minutes (34 runs) when the step removed TBDKernel, TBDShared,
-      # TBDDaemonLib and TBDTerminalSerialization, and 13.6 minutes (27 runs)
-      # when it also removed the three libghostty libraries, which that change
-      # could not have made stale: removing those recompiles TBDApp and
-      # TBDAppTests, about 960 Swift files between them.
+      # median 7.3 minutes (34 runs) when the step left the three libghostty
+      # libraries in place, and 13.6 minutes (27 runs) when it removed them
+      # too, though that change could not have made them stale: removing them
+      # recompiles TBDApp and TBDAppTests, about 960 Swift files between them.
       #
       # The bug's precondition is that a library's inputs differ from the
       # inputs its cached artifacts were built from, so the wipe is
@@ -1088,7 +1087,7 @@ jobs:
           # fails on either, and runs this step's shell against stub answers.
           # TBDGhosttyShaderTypes is a C target, so it has no `.swiftmodule`
           # and its second listing reads "(absent)" on every run.
-          all_modules="TBDKernel TBDShared TBDDaemonLib TBDTerminalSerialization TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport"
+          all_modules="TBDKernel TBDShared TBDDaemonLib TBDGhosttyCore TBDGhosttyTerminal TBDGhosttyShaderTypes DaemonTestSupport"
           decision="$(bash scripts/ci/first-party-wipe-needed.sh .build/tbd-first-party-fingerprint || echo wipe)"
           rm -f .build/tbd-first-party-fingerprint
           if [ "$decision" = "skip" ]; then
@@ -1222,18 +1221,18 @@ jobs:
       # does not reach. Every module SwiftPM builds lands in one shared search
       # directory, so without the check such an import compiles whenever that
       # module happens to be built first. SwiftPM skips the check for any
-      # target whose dependency tree holds a build plugin, and SwiftTerm's
-      # library uses one, so the check covers TestSupport but not TBDAppTests or
-      # any other target that reaches SwiftTerm. What keeps both TBDAppTests and
-      # TestSupport off TBDDaemonLib is the SwiftLint rule
-      # no_daemon_import_in_app_tests, in the lint job and the pre-push hook;
-      # for TestSupport this check is a second guard. The check also keeps the
-      # holder and the peer helper, their tests and TestSupport off TBDShared
-      # (docs/specs/2026-10-30-helper-kernel-design.md), since none of them
-      # reaches SwiftTerm's plugin. The option changes nothing that is
-      # compiled, so it stays out of CI_SWIFTPM_FLAGS, and so out of the cache
-      # key that carries that value, and the passes, which run with
-      # `--skip-build`, do not spell it. It is best-effort: SwiftPM skips
+      # target whose dependency tree holds a build plugin, and no target here
+      # reaches one (swift-argument-parser's plugins are command plugins, which
+      # no target uses), so the check covers every target. A dependency that
+      # adds a build plugin takes every target above it out of the check
+      # without a message. The check keeps TBDAppTests and TestSupport off
+      # TBDDaemonLib, beside the SwiftLint rule no_daemon_import_in_app_tests
+      # in the lint job and the pre-push hook, and keeps the holder and the
+      # peer helper, their tests and TestSupport off TBDShared
+      # (docs/specs/2026-10-30-helper-kernel-design.md). The option changes
+      # nothing that is compiled, so it stays out of CI_SWIFTPM_FLAGS, and so
+      # out of the cache key that carries that value, and the passes, which run
+      # with `--skip-build`, do not spell it. It is best-effort: SwiftPM skips
       # the check without a message when the compiler offers no import
       # pre-scan, stops checking when one target's pre-scan fails, and visits
       # targets in an order that changes from run to run, so a green build does
@@ -1370,21 +1369,21 @@ jobs:
       #    every source file and `scripts/swift-safe`, so a PR's own entry is
       #    restorable by that same PR's later pushes and by nothing else; it
       #    earns about 1.7 GB of a 10 GB store only when the next push would
-      #    otherwise rebuild nearly everything. Touching TBDKernel, TBDShared,
-      #    TBDDaemonLib or TBDTerminalSerialization is exactly that case — an
-      #    interface change cascades into every downstream module, and this job
-      #    wipes and re-emits that library and every library above it on such a
-      #    run regardless. Touching one of the libghostty engine's libraries
-      #    cascades into TBDApp, the package's largest module, and the tests
-      #    above it, and is wiped the same way. Touching Package.resolved moves
-      #    the dependency set the restore-keys prefix is scoped to, which leaves
-      #    main's entry no longer a fallback this PR can use at all; touching
-      #    Package.swift re-plans the build graph, which cascades the way a
-      #    library change does, and touching `scripts/swift-safe` changes the
-      #    flags every compile command carries, which recompiles every module.
-      #    A PR that touches none of these rebuilds a small delta on top of
-      #    main's entry for about what restoring its own would have cost, so it
-      #    keeps main's entry alive for everyone instead of evicting it.
+      #    otherwise rebuild nearly everything. Touching TBDKernel, TBDShared
+      #    or TBDDaemonLib is exactly that case — an interface change cascades
+      #    into every downstream module, and this job wipes and re-emits that
+      #    library and every library above it on such a run regardless.
+      #    Touching one of the libghostty engine's libraries cascades into
+      #    TBDApp, the package's largest module, and the tests above it, and is
+      #    wiped the same way. Touching Package.resolved moves the dependency
+      #    set the restore-keys prefix is scoped to, which leaves main's entry
+      #    no longer a fallback this PR can use at all; touching Package.swift
+      #    re-plans the build graph, which cascades the way a library change
+      #    does, and touching `scripts/swift-safe` changes the flags every
+      #    compile command carries, which recompiles every module. A PR that
+      #    touches none of these rebuilds a small delta on top of main's entry
+      #    for about what restoring its own would have cost, so it keeps main's
+      #    entry alive for everyone instead of evicting it.
       #
       # A pull request's save happens here too, for one policy in one step and
       # because the PR runs it adds are the ones a next push wants most. A
