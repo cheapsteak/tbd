@@ -25,8 +25,8 @@ design record and as tmux reference.
 ## Architecture: One Linked Window Per Viewer + Direct PTY
 
 Each terminal panel in TBD gets its own tmux client attached to a **private
-session holding exactly one linked window**. The panel's terminal connects to
-the PTY natively — no protocol parsing needed.
+session holding exactly one linked window**. The panel's terminal emulator
+(SwiftTerm, in this design) connects to the PTY natively — no protocol parsing needed.
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -67,8 +67,8 @@ current-window pointer.
    a stray `/tmp` shell alongside the window it wanted. `kill-window -a -t
    <session>:@<id>` — kill everything except the target — is base-index
    independent.
-4. **The panel's terminal** spawns `tmux -u attach -t tbd-view-<uuid>` in a
-   native PTY
+4. **The panel's terminal** (SwiftTerm) spawns `tmux -u attach -t tbd-view-<uuid>`
+   in a native PTY through its `LocalProcess`
 5. **On hide**: `tmux kill-session -t tbd-view-<uuid>` — the viewer session
    dies; the window survives because `main` still holds it, and so does
    `main` itself

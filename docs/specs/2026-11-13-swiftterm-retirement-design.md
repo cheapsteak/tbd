@@ -318,8 +318,12 @@ Three PRs, in order. Each leaves the build green.
     or go.
   - the fork, from `Package.swift` and `Package.resolved` (with its `originHash`), and the
     `Package.swift` comments that explain it
-- **Done test** – `git grep -i swiftterm -- Sources Tests Package.swift` finds only the
-  frozen identity constants and the comment that explains them.
+- **Done test** – `git grep -i swiftterm -- Sources Tests Package.swift` finds only
+  what `scripts/check-swiftterm-gone.sh` allows: the whole of `TerminalDeviceIdentity.swift`
+  (the frozen identity constants and the comment that explains them), the frozen
+  migration, one-line attributions in the fixed form
+  `// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza)`, and lines
+  that cite this spec by its path.
 - **Rollback after D** – the previous app bundle that `tbd update` keeps at
   `~/tbd/updates/previous/TBD.app`, or a revert.
 
