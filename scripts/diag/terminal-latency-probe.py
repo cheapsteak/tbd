@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Drive a paired terminal latency run inside TBDApp and report it.
 
-It has two modes, with one run rule. TRANSPORT MODE (`--tmux-terminal`,
-`--holder-terminal`) compares the two terminal transports. ENGINE MODE
-(`--swiftterm-terminal`, `--ghostty-terminal`) compares the two terminal
-engines on the holder transport. One run is one mode; the flags of the two
-cannot be combined.
+It compares the two terminal transports: a tmux terminal (`--tmux-terminal`)
+against a pty-holder terminal (`--holder-terminal`).
 
 WHAT THIS MEASURES
 ------------------
@@ -22,20 +19,6 @@ both transports, so it is the CHECK on the echo comparison -- if the two arms'
 draw waits disagree, the arms are not being measured the same way and the echo
 comparison is suspect. The report prints both.
 
-ENGINE MODE
------------
-Both arms are holder terminals, one on SwiftTerm and one on libghostty
-(`docs/specs/2026-11-07-libghostty-terminal-engine-design.md`), and the two
-numbers swap roles. The token enters the outbound path after the engine's own
-key handling, and its copy is stamped at the feed seam before the engine
-parses it, so the echo is the same loop on both arms: in this mode it is the
-CHECK. A gap between the arms' echoes means unmatched arms, or an engine that
-keeps the app's main or reader thread busy. The draw wait runs from the feed
-seam, parse included, to the engine's own draw start, so it is where the
-engines' own work shows. A draw line carries no sequence number, so the
-driver records when it issued each request, and the report places each draw
-in a load band by time.
-
 WHAT IT CANNOT SHOW
 -------------------
 - Pixels. The draw endpoint is the start of a draw; nothing here covers the
@@ -46,8 +29,6 @@ WHAT IT CANNOT SHOW
 - The wait before the app's read, except through the echo. Bytes queue in the
   kernel before the reader thread wakes, and that queue is a different object
   on each transport.
-- A draw wait under SwiftTerm's Metal renderer, which emits no draw lines.
-  libghostty always draws with Metal, and does emit draw lines.
 
 THE RUN RULE: A/B/A AND LOAD BANDS
 ----------------------------------
@@ -55,8 +36,7 @@ On this machine a load swing from 7 to 139 once faked a threefold effect that
 vanished under matched load. So this driver INTERLEAVES the arms sample by
 sample -- both arms see the same machine, sample for sample -- and records
 `os.getloadavg()[0]` alongside every request. The report splits echo figures
-into idle and load bands and never pools them; in engine mode it splits the
-draw waits too. Both modes follow this rule.
+into idle and load bands and never pools them.
 
 ONE invocation has to span both bands. The flatness verdict is p90 load over
 p90 idle, computed from the single capture and the single load map this run
@@ -65,71 +45,16 @@ at idle and induce load partway through, or run long enough to cross a load
 change. Nothing heavy may run during the idle stretch, and no build may run at
 any point.
 
-HOW ENGINE MODE CONFIRMS EACH ARM'S ENGINE
-------------------------------------------
-The daemon's terminal rows do not record an engine, and the latency lines do
-not name one. So samples go to an arm by terminal id, and each id's engine is
-read from the app's own log (`com.tbd.app`, category `terminalEngine`), from
-the running TBDApp's launch until now. While the libghostty engine is on, the
-app logs a `.notice` line for every terminal build, naming the engine that
-build got. A switch's rebuild logs one too, and so does a build whose
-libghostty engine could not start, which leaves the terminal on no engine.
-The app also logs a line whenever the engine's flag changes, at launch
-included:
-
-    libghostty engine active for <id>
-    SwiftTerm engine active for <id>
-    libghostty engine unavailable for <id>: <reason>
-    libghostty engine experiment turned on
-    libghostty engine experiment turned off
-
-`TerminalEngineNotice` in `Sources/TBDApp/Terminal/Engine/
-TerminalEngineFactory.swift` holds these words, and its tests pin them.
-
-The latest build line for an id decides its engine. The log store keeps
-`.notice` lines longest and drops its oldest lines first, so the latest line
-it holds is the terminal's last build. Lines from an earlier app process are
-ignored, because a relaunch rebuilds every panel. An app build too old to log
-the SwiftTerm line never confirms a SwiftTerm arm, so the check refuses every
-run against it.
-
-The app always asks for libghostty, so no defaults key picks the engine. A
-build that could not start libghostty logs an "unavailable" line and leaves the
-terminal on no engine, which the check refuses. And no flag line may come after
-an arm's latest build line: an app that logged one changed engines at some
-point since.
-
-The run is refused before any keystroke when no build line names an arm's id,
-the latest one names the other engine, or a flag line follows it. After the run
-the lines are read again, and the report is refused when a flag line landed or
-either arm's latest build line has changed: an arm that was rebuilt during the
-run, even on the same engine, does not hold one panel's samples.
-
-Why the log, and not the caller's word: an A/B that measured one engine twice
-by mistake looks like a flat result, and a flat result decides the engine's
-future. `--trust-engines` skips the log check, for when the app's log cannot
-answer. It prints a banner on stderr and above the report's figures, and the
-caller then vouches for each arm from its tab's engine label. The flag check
-still runs, since a tab shows no engine label while the flag is off.
-
 SETUP THIS DRIVER CANNOT DO FOR YOU
 -----------------------------------
 1. `defaults write com.github.cheapsteak.tbd enableTerminalLatencyDiagnostic
    -bool true`, then relaunch the app with `scripts/restart.sh`. The gate
    resolves once at launch; flipping it under a running app does nothing. An
    unbundled `swift run` build reads the `TBDApp` domain instead.
-2. Two `cat` shell terminals in a scratch worktree.
-   - Transport mode: one on tmux and one on the holder. TBD opens every new
-     session on the holder, so the tmux arm has to be a session that predates
-     that and has not been moved by `tbd terminal migrate`.
-   - Engine mode: two holder terminals, opened while Settings > Terminal >
-     Experimental > "Use the libghostty terminal engine" is on, so the app
-     logs which engine each one got. Both open on libghostty. Focus one and
-     press ⌃⌘E (Terminal > Switch Terminal Engine): it is rebuilt on
-     SwiftTerm, its tab label reads SwiftTerm, and it is the SwiftTerm arm.
-     While the engine is on, that press is how a holder terminal gets onto
-     SwiftTerm. The check reads the rebuild's own line, not the press. Leave
-     the engine on until the run ends.
+2. Two `cat` shell terminals in a scratch worktree: one on tmux and one on
+   the holder. TBD opens every new session on the holder, so the tmux arm has
+   to be a session that predates that and has not been moved by
+   `tbd terminal migrate`.
 3. Pass their ids. This driver verifies each one's transport and kind from the
    daemon before the first sample and refuses anything that is not a plain
    shell -- it types into terminals, and an agent session must never be one of
@@ -141,14 +66,6 @@ USAGE
         --worktree my-scratch \\
         --tmux-terminal <uuid> --holder-terminal <uuid> \\
         --samples 200 --gap-ms 250 --idle-max 8
-
-    scripts/diag/terminal-latency-probe.py \\
-        --worktree my-scratch \\
-        --swiftterm-terminal <uuid> --ghostty-terminal <uuid> \\
-        --samples 200 --gap-ms 250 --idle-max 8
-
-Either engine-mode terminal flag selects engine mode. Without one, `--help`
-lists transport mode's arguments alone; with one, it lists engine mode's.
 """
 
 from __future__ import annotations
@@ -158,16 +75,13 @@ import datetime
 import importlib.util
 import json
 import os
-import re
 import shlex
 import signal
 import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 REPORT_PATH = HERE / "terminal-latency-report.py"
@@ -193,14 +107,6 @@ def load_report_module():
     sys.modules["terminal_latency_report"] = module
     spec.loader.exec_module(module)
     return module
-
-
-# Engine mode's arms, in A/B order, and the one transport both are on, as the
-# report labels its figures and looks the load map up by them. `main` loads
-# the report again for its run, so `report()` writes to the stdout of that run.
-_report_at_import = load_report_module()
-ENGINE_ARMS = _report_at_import.ENGINES
-ENGINE_TRANSPORT = _report_at_import.ENGINE_TRANSPORT
 
 
 def tbd_home() -> Path:
@@ -239,18 +145,12 @@ def terminal_rows(tbd: str, worktree: str) -> list[dict]:
     return json.loads(result.stdout)
 
 
-def verify(
-    rows: list[dict], terminal_id: str, expected_transport: str, arm: str | None = None
-) -> dict:
+def verify(rows: list[dict], terminal_id: str, expected_transport: str) -> dict:
     """Refuse anything that is not a plain shell on the expected transport.
 
     This is the driver's half of the refusal the app also enforces. Both exist:
     the app's is the guarantee, this one is the early, readable failure -- and
     it is what keeps the run from silently measuring the wrong session.
-
-    `arm` names the arm. In transport mode it is the transport itself; it
-    differs only in engine mode, where both arms must be on the holder
-    transport.
     """
     wanted = terminal_id.lower()
     for row in rows:
@@ -264,13 +164,6 @@ def verify(
                 " This probe writes keystrokes; it will not type into an agent session."
             )
         if transport != expected_transport:
-            if arm is not None and arm != expected_transport:
-                raise SystemExit(
-                    f"terminal {terminal_id} is on transport={transport!r},"
-                    f" but was given as the {arm} arm, and an engine comparison runs"
-                    f" both arms on the {expected_transport} transport."
-                    " Every new session opens on the pty holder; a tmux session predates that."
-                )
             raise SystemExit(
                 f"terminal {terminal_id} is on transport={transport!r},"
                 f" but was given as the {expected_transport} arm."
@@ -383,275 +276,6 @@ def capture_log(since: datetime.datetime) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Engine mode: which engine each arm's terminal is on, from the app's log
-# ---------------------------------------------------------------------------
-
-APP_PROCESS_NAME = "TBDApp"
-ENGINE_CATEGORY = "terminalEngine"
-# Taken off the app's age, so a line logged in the launch's first second is
-# still inside the window.
-LAUNCH_SLACK = datetime.timedelta(seconds=5)
-# How long the engine check after the run waits before it reads the app's log
-# again. A flag change or a rebuild logged as the run ended reaches the log
-# store a moment later, and `log show` reads only what has arrived.
-ENGINE_RECHECK_SETTLE_SECONDS = 3.0
-
-# The app's `.notice` build lines, as `TerminalEngineNotice.message`
-# (`Sources/TBDApp/Terminal/Engine/TerminalEngineFactory.swift`) words them,
-# and the arm each one puts its terminal on. A terminal whose libghostty
-# engine could not start shows a placard and runs no engine, so its line puts
-# it on "none", which is neither arm. The ids are UUIDs, so a local PTY's
-# lines ("... for a local PTY") match none.
-ENGINE_LINE_PATTERNS = (
-    (re.compile(r"^libghostty engine active for (?P<terminal>\S+)$"), "libghostty"),
-    (re.compile(r"^SwiftTerm engine active for (?P<terminal>\S+)$"), "swiftterm"),
-    (re.compile(r"^libghostty engine unavailable for (?P<terminal>[^\s:]+): "), "none"),
-)
-# The line the app logs when the flag's value changes, from the same place.
-FLAG_LINE_PATTERN = re.compile(r"^libghostty engine experiment turned (?P<state>on|off)$")
-
-# Each arm's engine as its tab label names it.
-ENGINE_LABELS = {"swiftterm": "SwiftTerm", "libghostty": "libghostty"}
-
-# Reads the app's engine lines from a start until now, as `log show --style
-# ndjson` prints them. The production reader runs `/usr/bin/log`; a test
-# passes canned text.
-LogReader = Callable[[datetime.datetime], str]
-
-
-@dataclass(frozen=True)
-class EngineLine:
-    """One build line from the app's log: the engine a terminal was built on."""
-
-    at: datetime.datetime
-    terminal: str  # lowercase
-    engine: str  # the arm label, "swiftterm" or "libghostty", or "none"
-    message: str
-
-
-@dataclass(frozen=True)
-class FlagLine:
-    """One flag line from the app's log: the libghostty engine's flag changed."""
-
-    at: datetime.datetime
-    enabled: bool
-    message: str
-
-
-AppLogLine = EngineLine | FlagLine
-
-
-def parse_log_timestamp(text: object) -> datetime.datetime | None:
-    if not isinstance(text, str):
-        return None
-    try:
-        return datetime.datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f%z")
-    except ValueError:
-        return None
-
-
-def parse_engine_lines(text: str, pid: int) -> list[AppLogLine]:
-    """The build and flag lines one app process logged, oldest first.
-
-    Only that process: an app relaunch rebuilds every panel and forgets every
-    switch, so a line from an earlier process says nothing about a terminal
-    now. Filtered here rather than in the predicate, so the filter is the same
-    code a test runs. Anything that is not a JSON object is skipped.
-    """
-    lines: list[AppLogLine] = []
-    for raw in text.splitlines():
-        raw = raw.strip()
-        if not raw.startswith("{"):
-            continue
-        try:
-            record = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if record.get("subsystem") != APP_SUBSYSTEM or record.get("category") != ENGINE_CATEGORY:
-            continue
-        if record.get("processID") != pid:
-            continue
-        at = parse_log_timestamp(record.get("timestamp"))
-        message = record.get("eventMessage")
-        if at is None or not isinstance(message, str):
-            continue
-        flag = FLAG_LINE_PATTERN.match(message)
-        if flag:
-            lines.append(FlagLine(at, flag["state"] == "on", message))
-            continue
-        for pattern, engine in ENGINE_LINE_PATTERNS:
-            match = pattern.match(message)
-            if match:
-                lines.append(EngineLine(at, match["terminal"].lower(), engine, message))
-                break
-    # Stable, so lines with one timestamp keep the order `log show` gave.
-    lines.sort(key=lambda line: line.at)
-    return lines
-
-
-def short_time(at: datetime.datetime) -> str:
-    return at.strftime("%H:%M:%S")
-
-
-# What to do about an arm the log does not confirm. A terminal built while the
-# libghostty engine was off logs no line at all.
-ENGINE_HINTS = {
-    "swiftterm": "With the libghostty engine on, focus it and press ⌃⌘E until its tab label"
-    " reads SwiftTerm.",
-    "libghostty": "With Settings > Terminal > Experimental > \"Use the libghostty terminal"
-    " engine\" on, open a new holder shell for this arm, or press ⌃⌘E in this one.",
-}
-
-
-def engine_verdict(lines: list[AppLogLine], arm: str, terminal_id: str) -> EngineLine | str:
-    """The latest build line that names this terminal, when it puts the
-    terminal on `arm`'s engine and no flag line follows it; otherwise why not.
-    """
-    wanted = terminal_id.lower()
-    named = [
-        (index, line)
-        for index, line in enumerate(lines)
-        if isinstance(line, EngineLine) and line.terminal == wanted
-    ]
-    if not named:
-        return (
-            f"{arm} arm {terminal_id}: no engine line names it. A terminal built while"
-            f" the libghostty engine was off logs none. {ENGINE_HINTS[arm]}"
-        )
-    index, latest = named[-1]
-    if latest.engine != arm:
-        return (
-            f"{arm} arm {terminal_id}: its latest engine line ({short_time(latest.at)})"
-            f" puts it on {latest.engine}: \"{latest.message}\". {ENGINE_HINTS[arm]}"
-        )
-    # In log order, so a flag line and a build line with one timestamp keep
-    # the order the store gave them.
-    flips = [line for line in lines[index + 1:] if isinstance(line, FlagLine)]
-    if flips:
-        flip = flips[0]
-        return (
-            f"{arm} arm {terminal_id}: \"{flip.message}\" ({short_time(flip.at)}) came after"
-            f" its latest engine line ({short_time(latest.at)}). A panel rebuilt while the"
-            " engine is off logs nothing, so the log no longer says which engine it is on."
-            f" With the engine on and left on, press ⌃⌘E in it, at least once, until its tab"
-            f" label reads {ENGINE_LABELS[arm]}."
-        )
-    return latest
-
-
-def confirm_engines(
-    terminals: dict[str, str], pid: int, since: datetime.datetime, read_log: LogReader
-) -> dict[str, EngineLine]:
-    """Each arm's evidence line. Raises SystemExit, before any keystroke, when
-    the log does not put every arm on its own engine."""
-    lines = parse_engine_lines(read_log(since), pid)
-    evidence: dict[str, EngineLine] = {}
-    reasons: list[str] = []
-    for arm, terminal_id in terminals.items():
-        verdict = engine_verdict(lines, arm, terminal_id)
-        if isinstance(verdict, str):
-            reasons.append(verdict)
-        else:
-            evidence[arm] = verdict
-    if reasons:
-        raise SystemExit(
-            f"REFUSING TO RUN — the app's log (TBDApp pid {pid}, since"
-            f" {since.strftime('%Y-%m-%d %H:%M:%S')}) does not confirm each arm's engine:\n"
-            + "\n".join(f"  - {reason}" for reason in reasons)
-            + "\nNothing has been written to any terminal."
-        )
-    return evidence
-
-
-def recheck_engines(
-    terminals: dict[str, str],
-    pid: int,
-    since: datetime.datetime,
-    before: dict[str, EngineLine],
-    read_log: LogReader,
-) -> list[str]:
-    """Why an arm's engine is not the one it had before the run, if it is not.
-
-    Any change counts, a rebuild on the same engine included: a panel rebuilt
-    mid-run was handed over mid-run, and its samples straddle two panels. So
-    does a flag line, which `engine_verdict` refuses.
-    """
-    lines = parse_engine_lines(read_log(since), pid)
-    problems = []
-    for arm, terminal_id in terminals.items():
-        verdict = engine_verdict(lines, arm, terminal_id)
-        if isinstance(verdict, str):
-            problems.append(verdict)
-        elif verdict != before.get(arm):
-            problems.append(
-                f"{arm} arm {terminal_id}: a new engine line landed during the run"
-                f" ({short_time(verdict.at)}): \"{verdict.message}\""
-            )
-    return problems
-
-
-def read_app_log(start: datetime.datetime) -> str:
-    """The app's engine lines from `start` until now, as ndjson.
-
-    No `--info`: the engine lines are `.notice`, which the store keeps
-    longest, and the rule reads nothing else.
-    """
-    return log_show(
-        start, ["--style", "ndjson"], ENGINE_CATEGORY, "no arm's engine could be checked."
-    )
-
-
-def parse_etime(text: str) -> int:
-    """`ps -o etime=` as seconds: `[[dd-]hh:]mm:ss`."""
-    days = 0
-    text = text.strip()
-    if "-" in text:
-        day_text, text = text.split("-", 1)
-        days = int(day_text)
-    parts = [int(part) for part in text.split(":")]
-    if not 1 <= len(parts) <= 3:
-        raise ValueError(f"not an elapsed time: {text!r}")
-    while len(parts) < 3:
-        parts.insert(0, 0)
-    hours, minutes, seconds = parts
-    return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
-
-
-def resolve_app_pid(given: int | None) -> int:
-    """The running TBDApp's pid: `--app-pid`, or the only TBDApp running."""
-    if given is not None:
-        return given
-    result = subprocess.run(
-        ["pgrep", "-x", APP_PROCESS_NAME], capture_output=True, text=True, timeout=30
-    )
-    pids = [int(token) for token in result.stdout.split()]
-    if not pids:
-        raise SystemExit(
-            f"no {APP_PROCESS_NAME} process is running, so no arm's engine can be checked."
-        )
-    if len(pids) > 1:
-        raise SystemExit(
-            f"{len(pids)} {APP_PROCESS_NAME} processes are running ({', '.join(map(str, pids))})."
-            " Pass --app-pid with the one that shows these terminals."
-        )
-    return pids[0]
-
-
-def app_launched_at(pid: int) -> datetime.datetime:
-    """When the app process started, a few seconds early."""
-    result = subprocess.run(
-        ["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True, timeout=30
-    )
-    try:
-        age = parse_etime(result.stdout)
-    except ValueError:
-        raise SystemExit(f"process {pid} is not running, so no arm's engine can be checked.") from None
-    return datetime.datetime.now().astimezone() - datetime.timedelta(seconds=age) - LAUNCH_SLACK
-
-
-# ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
 
@@ -664,7 +288,6 @@ def run_samples(
     load_map: dict[str, dict[str, float]],
     requested: dict[str, int],
     arms: tuple[str, ...] = ARMS,
-    request_times: dict[str, dict[str, float]] | None = None,
 ) -> None:
     """Interleave the arms A/B/B/A..., one request at a time.
 
@@ -681,10 +304,6 @@ def run_samples(
     interrupt is the normal way a long run ends, and a return value would take
     every reading taken before it with it — the caller would then report a full
     capture against an empty map, banding every sample as unknown-load.
-
-    `request_times`, also the caller's when given, gets each request's wall
-    time, taken just before its write, so the report can place a draw line,
-    which carries no sequence number, by time. Engine mode passes it.
     """
     gap = gap_ms / 1000.0
     seq = 0
@@ -698,20 +317,13 @@ def run_samples(
             # whose load it never saw.
             requested[arm] += 1
             load = os.getloadavg()[0]
-            issued = time.time()
             write_request(directory, terminals[arm], seq)
             load_map[arm][str(seq)] = load
-            if request_times is not None:
-                request_times[arm][str(seq)] = issued
             time.sleep(gap)
 
 
-# Either one selects engine mode.
-ENGINE_TERMINAL_FLAGS = ("--swiftterm-terminal", "--ghostty-terminal")
-
-
 def add_run_options(parser: argparse.ArgumentParser) -> None:
-    """The options both modes share, after each mode's own."""
+    """The run options, after the terminal ids."""
     parser.add_argument("--samples", type=int, default=200, help="Samples per arm (default 200).")
     parser.add_argument("--gap-ms", type=float, default=250.0, help="Gap between requests, ms (default 250).")
     parser.add_argument(
@@ -727,15 +339,9 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def build_transport_parser() -> argparse.ArgumentParser:
-    """Transport mode's parser. It knows none of engine mode's options, so its
-    usage and errors name transport mode's arguments alone; its epilog says how
-    to reach engine mode."""
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Drive a paired terminal-transport latency run and report it.",
-        epilog="Engine mode compares the two terminal engines on the holder transport:"
-        " pass --swiftterm-terminal and --ghostty-terminal in place of the transport"
-        " flags. With them, --help lists engine mode's options.",
     )
     parser.add_argument("--worktree", required=True, help="Worktree name or id holding both terminals.")
     parser.add_argument("--tmux-terminal", required=True, help="Terminal id of the tmux arm.")
@@ -744,77 +350,14 @@ def build_transport_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_engine_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Drive a paired terminal-engine latency run and report it: a SwiftTerm"
-        " holder terminal against a libghostty one.",
-    )
-    parser.add_argument("--worktree", required=True, help="Worktree name or id holding both terminals.")
-    parser.add_argument(
-        "--swiftterm-terminal",
-        required=True,
-        help="Terminal id of the holder terminal on SwiftTerm (the swiftterm arm).",
-    )
-    parser.add_argument(
-        "--ghostty-terminal",
-        required=True,
-        help="Terminal id of the holder terminal on libghostty (the libghostty arm).",
-    )
-    # Transport mode's terminal flags, known here only to refuse a mix of modes.
-    parser.add_argument("--tmux-terminal", help=argparse.SUPPRESS)
-    parser.add_argument("--holder-terminal", help=argparse.SUPPRESS)
-    parser.add_argument(
-        "--trust-engines",
-        action="store_true",
-        help="Skip the log check of each arm's engine, with a banner on the report, for"
-        " when the app's log cannot answer.",
-    )
-    parser.add_argument(
-        "--app-pid",
-        type=int,
-        help="The TBDApp whose log to check, when more than one is running.",
-    )
-    add_run_options(parser)
-    return parser
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """The arguments, plus the mode they select.
-
-    Either engine-mode terminal flag selects engine mode's parser; otherwise
-    transport mode's parses them. Adds
-    `mode` ("transport" or "engine"), `arms` (labels in A/B order),
-    `terminals` (arm -> id) and `transports` (arm -> the transport it must be
-    on).
-    """
+    """The arguments, plus `arms` (labels in A/B order), `terminals` (arm ->
+    id) and `transports` (arm -> the transport it must be on)."""
     argv = sys.argv[1:] if argv is None else argv
-    if not any(token.split("=", 1)[0] in ENGINE_TERMINAL_FLAGS for token in argv):
-        args = build_transport_parser().parse_args(argv)
-        args.mode = "transport"
-        args.arms = ARMS
-        args.terminals = {"tmux": args.tmux_terminal, "holder": args.holder_terminal}
-        args.transports = {arm: arm for arm in ARMS}
-        args.trust_engines = False
-        args.app_pid = None
-        return args
-
-    parser = build_engine_parser()
-    args = parser.parse_args(argv)
-    if args.tmux_terminal is not None or args.holder_terminal is not None:
-        parser.error(
-            "--swiftterm-terminal and --ghostty-terminal (engine mode) cannot be combined"
-            " with --tmux-terminal and --holder-terminal (transport mode)"
-        )
-    if args.swiftterm_terminal.lower() == args.ghostty_terminal.lower():
-        parser.error(
-            "--swiftterm-terminal and --ghostty-terminal name the same terminal;"
-            " an engine comparison needs one terminal on each engine"
-        )
-    args.mode = "engine"
-    args.arms = ENGINE_ARMS
-    swiftterm, libghostty = ENGINE_ARMS
-    args.terminals = {swiftterm: args.swiftterm_terminal, libghostty: args.ghostty_terminal}
-    args.transports = {arm: ENGINE_TRANSPORT for arm in ENGINE_ARMS}
+    args = build_parser().parse_args(argv)
+    args.arms = ARMS
+    args.terminals = {"tmux": args.tmux_terminal, "holder": args.holder_terminal}
+    args.transports = {arm: arm for arm in ARMS}
     return args
 
 
@@ -849,39 +392,11 @@ def main(argv: list[str] | None = None) -> int:
             " enable `enableTerminalLatencyDiagnostic` and relaunch TBDApp first."
         )
 
-    engine_mode = args.mode == "engine"
     arms: tuple[str, ...] = args.arms
     terminals: dict[str, str] = args.terminals
     rows = terminal_rows(args.tbd, args.worktree)
     for arm, terminal_id in terminals.items():
-        verify(rows, terminal_id, args.transports[arm], arm=arm)
-
-    # Engine mode only. Checked after the daemon's rows and before the first
-    # keystroke, and again after the last, against the same evidence.
-    engine_evidence: dict[str, EngineLine] | None = None
-    engine_pid = 0
-    engine_since = datetime.datetime.now().astimezone()
-    trust_note = None
-    if engine_mode:
-        engine_pid = resolve_app_pid(args.app_pid)
-    if engine_mode and args.trust_engines:
-        trust_note = (
-            "!!!!  ENGINES NOT VERIFIED — --trust-engines skipped the log check. Each arm's"
-            " engine is the caller's word: "
-            + ", ".join(f"{arm} {terminals[arm]}" for arm in arms)
-            + "  !!!!"
-        )
-        print(f"\n{trust_note}\n", file=sys.stderr)
-    elif engine_mode:
-        engine_since = app_launched_at(engine_pid)
-        engine_evidence = confirm_engines(terminals, engine_pid, engine_since, read_app_log)
-        for arm in arms:
-            line = engine_evidence[arm]
-            print(
-                f"{arm} arm {terminals[arm]}: confirmed by \"{line.message}\""
-                f" at {short_time(line.at)}",
-                file=sys.stderr,
-            )
+        verify(rows, terminal_id, args.transports[arm])
 
     # A stale request from an interrupted earlier run would be read as this
     # run's first sample: the counter restarts at 1 every run, so an old file
@@ -902,15 +417,8 @@ def main(argv: list[str] | None = None) -> int:
     # it. Everything recorded up to the interrupt is still a measurement.
     load_map: dict[str, dict[str, float]] = {arm: {} for arm in arms}
     requested: dict[str, int] = {arm: 0 for arm in arms}
-    # Engine mode bands its draw waits by time, so it records when each
-    # request was issued. Transport mode compares no draws.
-    request_times: dict[str, dict[str, float]] | None = (
-        {arm: {} for arm in arms} if engine_mode else None
-    )
     try:
-        run_samples(
-            directory, terminals, args.samples, args.gap_ms, load_map, requested, arms, request_times
-        )
+        run_samples(directory, terminals, args.samples, args.gap_ms, load_map, requested, arms)
     except KeyboardInterrupt:
         print("\ninterrupted — reporting what was collected", file=sys.stderr)
     finally:
@@ -941,37 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     capture = report_module.parse(text.splitlines())
 
     if args.keep_load_map:
-        kept: dict = dict(load_map)
-        if request_times is not None:
-            # The report reads this entry back as the request times, not as an arm.
-            kept[report_module.REQUEST_TIMES_KEY] = request_times
-        Path(args.keep_load_map).write_text(json.dumps(kept, indent=2), encoding="utf-8")
-
-    # An arm whose engine moved during the run holds two engines' samples, or
-    # two panels', and no figure of it belongs to either. The flag is read
-    # again whether or not the log check ran.
-    if engine_mode:
-        problems: list[str] = []
-        if engine_evidence is not None:
-            try:
-                time.sleep(ENGINE_RECHECK_SETTLE_SECONDS)
-            except KeyboardInterrupt:
-                # As in the settle before the capture, a Ctrl-C here means
-                # "stop waiting": the check still runs, on what has arrived.
-                print(
-                    f"\ninterrupted — rechecking the engines without the {ENGINE_RECHECK_SETTLE_SECONDS:g}s"
-                    " wait for the log, so a change logged as the run ended may be missed",
-                    file=sys.stderr,
-                )
-            problems += recheck_engines(terminals, engine_pid, engine_since, engine_evidence, read_app_log)
-        if problems:
-            print(
-                "\nREFUSING TO REPORT — the engine check no longer holds after the run:",
-                file=sys.stderr,
-            )
-            for problem in problems:
-                print(f"  - {problem}", file=sys.stderr)
-            return 1
+        Path(args.keep_load_map).write_text(json.dumps(load_map, indent=2), encoding="utf-8")
 
     # An arm whose echoes do not match its requests is not reportable: the
     # missing samples are not random, they are whatever the machine was doing
@@ -1023,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
             + "  !!!!"
         )
         print(f"\n{interrupt_note}", file=sys.stderr)
-    note = "\n".join(part for part in (trust_note, interrupt_note) if part) or None
+    note = interrupt_note
 
     if incomplete and not explained_by_interrupt:
         print("\nREFUSING TO REPORT — an arm's echoes do not match its requests:", file=sys.stderr)
@@ -1050,26 +528,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # The capture is the whole app's window, so it holds every panel that was
     # open. Only these two were probed; anything else in it is another panel's
-    # traffic and would pool into the arm it shares a transport with. In
-    # engine mode both arms share one transport, so each arm is its terminal.
-    if engine_mode:
-        swiftterm, libghostty = ENGINE_ARMS
-        report_module.report(
-            capture,
-            idle_max=args.idle_max,
-            load_map=load_map,
-            note=note,
-            arms=report_module.engine_arms(terminals[swiftterm], terminals[libghostty]),
-            request_times=request_times,
-        )
-    else:
-        report_module.report(
-            capture,
-            idle_max=args.idle_max,
-            load_map=load_map,
-            terminals=set(terminals.values()),
-            note=note,
-        )
+    # traffic and would pool into the arm it shares a transport with.
+    report_module.report(
+        capture,
+        idle_max=args.idle_max,
+        load_map=load_map,
+        terminals=set(terminals.values()),
+        note=note,
+    )
     return 0
 
 

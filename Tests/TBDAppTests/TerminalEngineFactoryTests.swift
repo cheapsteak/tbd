@@ -90,9 +90,8 @@ struct TerminalEngineFactoryTests {
 
     // MARK: - Engine notices
 
-    /// The words `scripts/diag/terminal-latency-probe.py` matches. Pinned
-    /// here, so changing them fails a test until the probe's patterns follow.
-    @Test("Each engine notice reads exactly as the latency probe matches it")
+    /// The words of each engine notice, pinned so a change fails a test.
+    @Test("Each engine notice reads exactly as pinned")
     func noticeWords() {
         let terminal = "5A5A5A5A-0000-4000-8000-000000000001"
         #expect(TerminalEngineNotice.active(.ghostty, terminal: terminal).message
