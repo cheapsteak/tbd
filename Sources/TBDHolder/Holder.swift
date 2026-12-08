@@ -254,7 +254,20 @@ final class Holder {
         let controllingTerminal = UnsafeRawPointer(("/dev/tty" as StaticString).utf8Start)
             .assumingMemoryBound(to: CChar.self)
 
-        let pid = forkpty(&primaryFD, nameBuffer, nil, &size)
+        // `PTYAllocation` asks again when the pty number `forkpty` picked is
+        // still being revoked. A `forkpty` that answers -1 has not forked, so
+        // the retry, its pause and its breadcrumb all run here in the holder,
+        // and the rule above holds: the child that the last attempt makes
+        // finds everything already built.
+        let spawned = PTYAllocation.retryingENXIO({
+            let forked = forkpty(&primaryFD, nameBuffer, nil, &size)
+            return (forked, forked < 0 ? errno : 0)
+        }, onRetry: { attempt in
+            holderTrace(
+                "forkpty answered ENXIO on attempt \(attempt) of \(PTYAllocation.attempts); "
+                    + "its pty is still being revoked, retrying")
+        })
+        let pid = spawned.result
         if pid == 0 {
             // ---- CHILD. Async-signal-safe calls only, and no `defer`: the
             // `_exit`s below deliberately skip Swift cleanup.
@@ -355,7 +368,7 @@ final class Holder {
             execve(executablePath, argv, envp)
             _exit(execFailure)
         }
-        guard pid > 0 else { throw HolderStartupError.forkFailed(errno: errno) }
+        guard pid > 0 else { throw HolderStartupError.forkFailed(errno: spawned.errno) }
 
         var applied = size
         if ioctl(primaryFD, TIOCSWINSZ, &applied) != 0 {

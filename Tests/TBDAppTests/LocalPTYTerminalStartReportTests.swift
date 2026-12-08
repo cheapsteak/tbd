@@ -50,17 +50,16 @@ private struct StartAttempt {
 /// failure line, and an `#expect` message is demoted to a `↳` line that CI
 /// summaries drop.
 private struct ForkptyProducedNoChild: Error, CustomStringConvertible {
-    let observedPIDs: [pid_t]
+    let shellPid: pid_t
     let ttyDeviceCount: Int
     let openFileDescriptors: Int?
 
     var description: String {
         let fds = openFileDescriptors.map(String.init) ?? "unavailable"
-        let pids = observedPIDs.map(String.init).joined(separator: ", ")
-        return "LocalPTYTerminalRepresentable.Coordinator.start produced no child in "
-            + "\(observedPIDs.count) attempts — PTYProcess.startProcess threw, and start() "
+        return "LocalPTYTerminalRepresentable.Coordinator.start produced no child — "
+            + "PTYProcess.startProcess threw (it retries an ENXIO itself), and start() "
             + "logged the error (category localPTY) rather than surfacing it. "
-            + "Observed shellPids: \(pids). /dev/ttys* entries: "
+            + "Observed shellPid: \(shellPid). /dev/ttys* entries: "
             + "\(ttyDeviceCount); open fds in this process (via /dev/fd, includes this probe's "
             + "own): \(fds). Nothing here says the start report is broken — it says no pty was "
             + "available to report a start for."
@@ -125,15 +124,6 @@ private struct StartWentUnreported: Error, CustomStringConvertible {
 @MainActor
 @Suite("Local PTY start report")
 struct LocalPTYTerminalStartReportTests {
-
-    /// How many times a spawn that produced no child is attempted again.
-    /// Three, for the reason `TerminalTeardownReapTests.forkptyAttempts` gives:
-    /// the pty race it covers is one revoke wide. Only a fork that produced
-    /// **nothing** is retried — a failed fork leaves no child, so a healthy run
-    /// and an unhealthy one both spawn at most one — and `shellPid` is
-    /// `PTYProcess` state that no change to the start report can influence,
-    /// so this can neither re-run nor mask the assertion under test.
-    private static let forkptyAttempts = 3
 
     /// Long enough that the child is certainly still running when `cleanup()`
     /// SIGTERMs it a few microseconds later, which is the production-faithful
@@ -207,26 +197,13 @@ struct LocalPTYTerminalStartReportTests {
         defer { suite.tearDown() }
         let engine = try makeEngine(defaults: suite.defaults)
 
-        var observedPIDs: [pid_t] = []
-        var landed: StartAttempt?
-        for attempt in 1...Self.forkptyAttempts {
-            let result = runStart(on: engine)
-            observedPIDs.append(result.shellPid)
-            if result.shellPid > 0 {
-                landed = result
-                break
-            }
-            // A real sleep, on the failure path only: this is synchronous
-            // `@MainActor` code with no suspension point to yield at, and the
-            // pty revoke it waits out is a kernel-side transition nothing in
-            // scheduling can hurry. Same shape and same 10 ms as
-            // `TerminalTeardownReapTests.startChild`.
-            if attempt < Self.forkptyAttempts { usleep(10_000) }
-        }
-
-        guard let attempt = landed else {
+        // One start: `startProcess` itself retries a pty number that is still
+        // being revoked (`PTYAllocation`). A start that produces no child
+        // throws the diagnostic below, which names the machine state.
+        let attempt = runStart(on: engine)
+        guard attempt.shellPid > 0 else {
             throw ForkptyProducedNoChild(
-                observedPIDs: observedPIDs,
+                shellPid: attempt.shellPid,
                 ttyDeviceCount: Self.ttyDeviceCount(),
                 openFileDescriptors: Self.openFileDescriptorCount())
         }

@@ -37,6 +37,8 @@ protocol PTYProcessDelegate: AnyObject {
 /// **Spawn.** `startProcess` builds `argv`, `envp` and an empty signal set
 /// and asks the delegate for the window size, then calls `forkpty`, which
 /// gives the child a new session with the pty as its controlling terminal.
+/// When `forkpty` answers `ENXIO` because the pty number it picked is still
+/// being revoked, `PTYAllocation` retries it, up to three attempts in all.
 /// The child empties its signal mask, closes every descriptor above stdio,
 /// opens and closes `/dev/tty` (see **Exit**), runs `execve` and, if that
 /// fails, `_exit(127)`, and nothing else: between `fork` and `exec` only
@@ -231,7 +233,20 @@ final class PTYProcess: @unchecked Sendable {
             .assumingMemoryBound(to: CChar.self)
 
         var primaryFD: Int32 = -1
-        let pid = forkpty(&primaryFD, nil, nil, &size)
+        // `PTYAllocation` asks again when the pty number `forkpty` picked is
+        // still being revoked. A failed attempt has not forked, so the retry
+        // and its log line run in the parent only.
+        let spawned = PTYAllocation.retryingENXIO({
+            let forked = forkpty(&primaryFD, nil, nil, &size)
+            return (forked, forked < 0 ? errno : 0)
+        }, onRetry: { attempt in
+            ptyProcessLogger.debug(
+                """
+                forkpty answered ENXIO on attempt \(attempt, privacy: .public) of \
+                \(PTYAllocation.attempts, privacy: .public); its pty is still being revoked, retrying
+                """)
+        })
+        let pid = spawned.result
         if pid == 0 {
             // The child. Only async-signal-safe calls from here: everything
             // it needs was built before the fork. See **Spawn** and
@@ -259,7 +274,7 @@ final class PTYProcess: @unchecked Sendable {
             _exit(127)
         }
         guard pid > 0 else {
-            throw SpawnError(step: .forkpty, errnoValue: errno)
+            throw SpawnError(step: .forkpty, errnoValue: spawned.errno)
         }
 
         Self.setCloseOnExec(primaryFD)
