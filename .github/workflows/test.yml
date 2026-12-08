@@ -214,6 +214,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: /usr/bin/python3 scripts/lint-daemon-layers.py
 
+      # The done test for retiring SwiftTerm
+      # (docs/specs/2026-11-13-swiftterm-retirement-design.md, "D – SwiftTerm
+      # goes"): no line under Sources, Tests or Package.swift names SwiftTerm
+      # but the frozen device identity, the frozen migration, attribution lines
+      # for adapted code and citations of the spec. A `git grep`, under a
+      # second. Here because Lint is never skipped; its harness runs in
+      # `script-harnesses`. `!cancelled()` for the same reason as the layer
+      # check above.
+      - name: Check that SwiftTerm is gone
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-swiftterm-gone.sh
+
       # Every test construction of a WorktreeLifecycle or a
       # HibernationCoordinator names its leftover-tmux probe, so no suite reads
       # this runner's process table through the production one. Build-free
@@ -431,6 +443,13 @@ jobs:
       - name: Test the daemon layer check
         if: ${{ !cancelled() }}
         run: bash scripts/lint-daemon-layers.test.sh
+
+      # The harness for the SwiftTerm check that the `lint` job runs: fixture
+      # git repositories in a temp dir, each allowlist entry with its near
+      # misses. Bash, git and awk, a few seconds.
+      - name: Test the SwiftTerm check
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-swiftterm-gone.test.sh
 
       # The fixtures for the leftover-tmux probe check that the `lint` job
       # runs: Swift snippets that are scanned, never compiled.
