@@ -27,83 +27,6 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
         .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
-        // Pinned to a TBD fork of an upstream main-branch revision. Main
-        // branch, because no tagged release contains upstream's display-link
-        // frame scheduler: through v1.20.0, SwiftTerm repaints via
-        // `queuePendingDisplay()`, which coalesces damage behind a fixed
-        // `DispatchQueue.main.asyncAfter(+16.67ms)` — a floor on key-to-paint
-        // latency rather than a rate limit, and one TBD measured in the
-        // field. Upstream `main` deletes that mechanism outright
-        // (`queuePendingDisplay`, `pendingDisplay`, `displayImmediately`,
-        // `scheduleDisplay(immediate:)` are all gone) in favour of a
-        // `FrameDriver` on `CADisplayLink`/`CVDisplayLink`
-        // (`Sources/SwiftTerm/Apple/FrameDriver.swift`), and moves the macOS
-        // Metal layer's rendering off the main thread. TBD runs many
-        // streaming TUI terminals at once — the load upstream issue #658
-        // describes — so the main-thread cost of the old scheduler is ours to
-        // carry. A fork, because SwiftTerm 2.0 removed `getTerminal()` from
-        // the public surface without giving view embedders any public route
-        // to the `Terminal` — `TerminalView.withTerminal(_:caller:)`, the
-        // self-locking accessor TBD needs for OSC state reads and mouse
-        // encoding, is internal upstream. The second fork commit adds a
-        // public `showsProgressBar` knob to `TerminalView`: upstream draws
-        // OSC 9;4 progress reports as a bar across the top of the view,
-        // installed unconditionally and routed through a `public` (not
-        // `open`) delegate method, so a subclass cannot suppress it. TBD
-        // already surfaces working state in the sidebar and tab indicators.
-        // The third fork commit is upstream PR #705 taken verbatim: a public
-        // `optionBypassesMouseReporting` that makes Option-drag skip mouse
-        // reporting the way Shift-drag does, which TBD turns on with "Send
-        // clicks and drags to apps that use the mouse"; verbatim, so a later
-        // sync with upstream applies cleanly whether or not #705 has merged.
-        // The pinned revision is upstream `9c2518e` plus twenty-nine commits
-        // (branch `tbd/parser-sequence-boundary`): one making `withTerminal`
-        // public, one adding `showsProgressBar`, #705, a test pinning #705's
-        // behavior, twenty-one that fix two bugs with their tests, one that
-        // makes the buffer's saved origin, wrap and margin modes public, so
-        // the snapshot writer can carry the primary screen's values across
-        // an alt-screen replay, one adding `isAtSequenceBoundary`, so an
-        // attach can wait for the child to finish a sequence before the
-        // snapshot feeds its own queries into the terminal, one testing it in
-        // every parser state that is not a boundary, and one letting a view
-        // answer it from any thread, so the app's holder reader can wait the
-        // same way before the handback snapshot. A terminal
-        // created or set up wider than 80
-        // columns gets default tab stops across its whole width, where it
-        // otherwise has none past column 80.
-        // Once the 65,535-entry style table is full, the terminal reclaims the
-        // style identifiers that nothing still uses, for the pen and for the
-        // background-only style that erases paint, where new colours
-        // otherwise render as the default attribute.
-        // `SwiftTermForkRegressionTests` pins both fixes. Once upstream
-        // merges equivalents, re-pin to upstream and delete the fork; once a
-        // tagged release contains them all, switch back to `from:`.
-        //
-        // A frame loop that does not run on the main thread may never call
-        // `viewWillDraw()`, which TBD's terminal diagnostics hook. Diagnostics
-        // going quiet is expected on this revision, not a regression.
-        //
-        // RE-VERIFIED for 9c2518e (2026-08-28): ChildReaper STAYS, unchanged.
-        // `LocalProcess` was substantially rewritten on this revision (locked
-        // session state, a `TerminalIOPipeline` read path), but `waitpid` is
-        // still called from exactly one place in the whole package —
-        // `processTerminated()` at `LocalProcess.swift:384`, reachable only
-        // from the `DispatchSourceProcess` `.exit` handler
-        // (`LocalProcess.swift:589`). Neither teardown path TBD uses reaps:
-        // `deinit` (`:356`) and `terminate()` (`:604`) both take the session
-        // resources and cancel the monitor (`:358`, `:620`) with no `waitpid`,
-        // and `terminate()` now cancels *before* it sends `SIGTERM` (`:624`),
-        // so the exit event is even less likely to fire than it was.
-        //
-        // Re-verify again on the next bump, because the reason ChildReaper
-        // exists is a property of the pinned revision: upstream reaps only
-        // from its `DispatchSourceProcess` (`.exit`) handler, and both
-        // `deinit` and `terminate()` cancel that source before the child
-        // actually exits — so TBD must reap the PTY child itself. If a later
-        // revision reaps its own children, `ChildReaper` becomes a competing
-        // waiter on a pid the OS may have recycled, which is worse than the
-        // leak it fixes. Its doc comment names the exact lines to re-read.
-        .package(url: "https://github.com/cheapsteak/SwiftTerm", revision: "b4db5b0ecd62db7a8ebdc4dbff8b82b8ed704e9a"),
         // A fork of 2.3.0 whose only change is how `Highlightr()` finds its
         // resource bundle: upstream reads SwiftPM's generated `Bundle.module`,
         // which looks only at the .app's root and the compiling machine's
@@ -145,23 +68,6 @@ let package = Package(
         .target(
             name: "TBDAppIcon",
             path: "Sources/TBDAppIcon"
-        ),
-        // Pure encode/decode of a terminal screen to and from a wire
-        // representation — no daemon or app state, only a SwiftTerm
-        // `Attribute` in and a `String` out (SGREncoder). The pty-holder
-        // design's snapshot preamble, and the one cell walk behind every typed
-        // screen (`TerminalScreenProjection`) — which is why `TBDShared` is
-        // here: the projection fills `TerminalScreen`'s own `Size` and
-        // `ChildModes` and renders against its `isDisallowed` whitelist, rather
-        // than keeping a third copy of a rule that must not drift. Acyclic by
-        // construction: `TBDShared` depends only on `TBDKernel`, which depends
-        // on nothing.
-        .target(
-            name: "TBDTerminalSerialization",
-            dependencies: [
-                "TBDShared",
-                .product(name: "SwiftTerm", package: "SwiftTerm"),
-            ]
         ),
         // libghostty-vt, Ghostty's terminal core, as the official vt-1.0.0
         // xcframework: a static library plus a `module.modulemap` that names
@@ -240,22 +146,12 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 // The daemon is the default reader for a holder-backed session:
-                // it drains that session's pty master into an emulator (libghostty-vt
-                // by default, a headless SwiftTerm `Terminal` when the
-                // `ghostty_daemon_emulator_enabled` toggle is off) so an unattended
-                // job never wedges behind a full tty queue (Sources/TBDDaemon/Holder/HolderReader.swift).
-                //
-                // This pulls an AppKit-importing target into the daemon binary.
-                // SwiftTerm ships one target with no core/views split, so there
-                // is no headless-only product to depend on instead; the daemon
-                // simply never touches the view types.
-                .product(name: "SwiftTerm", package: "SwiftTerm"),
-                "TBDTerminalSerialization",
-                // The libghostty-vt emulator a holder-backed session's reader
-                // uses when `ghostty_daemon_emulator_enabled` is on
-                // (Sources/TBDDaemon/Holder/GhosttyHolderEmulator.swift). The
-                // headless core only: no AppKit, no Metal. Its `c++` linker
-                // setting reaches the daemon through this dependency.
+                // it drains that session's pty master into a libghostty-vt
+                // emulator (Sources/TBDDaemon/Holder/GhosttyHolderEmulator.swift)
+                // so an unattended job never wedges behind a full tty queue
+                // (Sources/TBDDaemon/Holder/HolderReader.swift). The headless
+                // core only: no AppKit, no Metal. Its `c++` linker setting
+                // reaches the daemon through this dependency.
                 "TBDGhosttyCore",
                 .product(name: "TOMLKit", package: "TOMLKit"),
             ],
@@ -346,7 +242,6 @@ let package = Package(
                 "TBDKernel",
                 "TBDAppIcon",
                 "CComrakFFI",
-                .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "Highlightr", package: "Highlightr"),
                 .product(name: "SwiftUIIntrospect", package: "swiftui-introspect"),
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
@@ -354,7 +249,6 @@ let package = Package(
                 .product(name: "NIO", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "Markdown", package: "swift-markdown"),
-                "TBDTerminalSerialization",
                 "TBDGhosttyCore",
                 "TBDGhosttyTerminal",
             ],
@@ -366,7 +260,7 @@ let package = Package(
             ],
             // Swift 6.2 WMO-debug OOM workaround — see noWMODebugWorkaround
             // above. TBDApp is the larger of the two memory-heavy modules
-            // (SwiftUI view bodies + MarkdownUI + SwiftTerm).
+            // (SwiftUI view bodies + MarkdownUI).
             swiftSettings: noWMODebugWorkaround,
             linkerSettings: [
                 // The archive is a committed build input at a package-relative path.
@@ -396,9 +290,9 @@ let package = Package(
             path: "Tests/DaemonTestSupport"
         ),
         // The handover corpus: the libghostty proof of concept's generated terminal states, as
-        // named byte sequences. A target of its own, depending on nothing, so the libghostty
-        // engine's suites and the daemon's feed the same bytes without either test target
-        // depending on the other. Test-only.
+        // named byte sequences, which the libghostty engine's handover suites run. A target of
+        // its own, depending on nothing, so any test target can feed the same bytes without
+        // depending on another test target. Test-only.
         .target(
             name: "TerminalCorpus",
             path: "Tests/TerminalCorpus"
@@ -446,27 +340,16 @@ let package = Package(
                 "TBDKernel",
                 "TestSupport",
                 "DaemonTestSupport",
-                "TBDTerminalSerialization",
-                // The emulator parity suite feeds the handover corpus to both
-                // daemon emulators, and reads each one's snapshot back through
-                // a headless libghostty viewer.
-                "TerminalCorpus",
                 // Declared because the libghostty holder emulator's suite holds
                 // the daemon's answers to the core's own constants: the frozen
                 // device identity and the snapshot writer's reset prelude. The
-                // parity suite also reads its viewer through the core.
+                // sequence-boundary suite also replays a snapshot into a
+                // headless viewer through the core.
                 "TBDGhosttyCore",
-                // The parity suite reads a viewer's cursor shape through a
-                // libghostty render state, which only the C API offers.
-                "GhosttyVt",
                 // The test host's SIGPIPE handler is in the bundle either way;
                 // the dependency lets these suites check the handler in their
                 // own two passes. See the target.
                 "TestProcessDefaults",
-                // Declared because these tests use SwiftTerm directly, not
-                // only through the daemon library: the replay round-trip suite
-                // and the screen tests feed bytes through a headless `Terminal`.
-                .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "Clocks", package: "swift-clocks"),
                 // The loopback relay the URLSession relay transport's tests
@@ -499,14 +382,13 @@ let package = Package(
                 // directory as the test bundle. Nothing here imports it.
                 "TBDHolder",
                 // The attach-handoff suite replays a snapshot preamble into a
-                // fresh headless `Terminal` and compares screens, which is the
-                // only honest test of a preamble: it asserts on what a viewer
-                // would paint rather than on the bytes.
-                .product(name: "SwiftTerm", package: "SwiftTerm"),
-                // The detach-handback suite serializes that terminal back out
-                // again, through the same writer the app uses, so the round
-                // trip is the production code in both directions.
-                "TBDTerminalSerialization",
+                // fresh headless libghostty terminal and compares screens,
+                // which is the only honest test of a preamble: it asserts on
+                // what a viewer would paint rather than on the bytes. The
+                // detach-handback suite writes that terminal back out through
+                // `GhosttySnapshotWriter`, the writer the app's handback uses,
+                // so the round trip is the production code in both directions.
+                "TBDGhosttyCore",
                 // Checks the test host's SIGPIPE handler in the quiet pass's
                 // own process, as `TBDDaemonTests` does in its two passes, and
                 // reads its catch count across the peer link's failed write.
@@ -528,7 +410,6 @@ let package = Package(
                 // bundle every test target shares, so it covers every pass, not
                 // just this target.
                 "TestProcessDefaults",
-                "TBDTerminalSerialization",
                 // The engine suites build a headless libghostty terminal to
                 // check what the engine does with its callbacks.
                 "TBDGhosttyCore",
@@ -557,11 +438,8 @@ let package = Package(
                 "TBDGhosttyShaderTypes",
                 "GhosttyVt",
                 "TestSupport",
-                // The handover suites hold the libghostty walks and handback to SwiftTerm's.
-                "TBDTerminalSerialization",
-                // The states the handover suites run, shared with the daemon's suites.
+                // The states the handover suites run.
                 "TerminalCorpus",
-                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),
         .testTarget(

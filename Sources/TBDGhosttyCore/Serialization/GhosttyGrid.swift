@@ -75,11 +75,11 @@ struct GhosttyGridCell: Equatable, Sendable {
     /// The OSC 8 target, read only when a walk asks for it.
     var hyperlink: String?
 
-    /// The first scalar, or 0 for a cell with no text. SwiftTerm's walks test the same value.
+    /// The first scalar, or 0 for a cell with no text: the value the screen walks test.
     var code: UInt32 { scalars.first ?? 0 }
 
-    /// The columns SwiftTerm gives the same cell: 2 for a wide character, 0 for its second half,
-    /// and 1 otherwise, so a spacer head counts as a blank narrow cell.
+    /// The columns the screen walks count the cell as: 2 for a wide character, 0 for its second
+    /// half, and 1 otherwise, so a spacer head counts as a blank narrow cell.
     var columns: Int {
         switch width {
         case .wide: return 2

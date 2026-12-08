@@ -17,8 +17,8 @@ import Foundation
 /// cannot disagree about what a screen line may hold.
 ///
 /// **The render substitutes; the initializer refuses.** A child may legitimately
-/// store a `DEL` or a C1 byte in a cell — SwiftTerm's ground-state fast path
-/// keeps them verbatim — so refusing those at construction would make one
+/// store a `DEL` in a cell — libghostty prints 0x7F as it prints any other
+/// ASCII byte — so refusing it at construction would make one
 /// `printf '\x7f'` break every later read of the session until the line left
 /// scrollback. Substituting at the render keeps the whitelist true without
 /// making a session's own output able to silence it. What survives to the

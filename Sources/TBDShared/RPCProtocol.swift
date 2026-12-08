@@ -4232,7 +4232,7 @@ public struct PaneDetachParams: Codable, Sendable {
     public let terminalID: UUID?
     /// The screen the viewer is handing back, as the byte stream that
     /// reconstructs it — the mirror of `AttachRequestResult.snapshotPreamble`,
-    /// produced by the same `TerminalSnapshotWriter` in the other direction.
+    /// produced by the same `GhosttySnapshotWriter` in the other direction.
     ///
     /// It is what keeps the daemon's model of the session from being frozen at the instant the viewer arrived: the jiggle
     /// that follows heals only programs that repaint, so a plain shell would

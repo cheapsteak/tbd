@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
-import SwiftTerm
+// Scoped: a headless viewer to replay a preamble into.
+import class TBDGhosttyCore.GhosttyTerminal
+import struct TBDGhosttyCore.GhosttyTerminalCallbacks
 import Testing
 @testable import TBDDaemonLib
 @testable import TBDShared
@@ -55,8 +57,8 @@ struct HolderAttachViewerGridTests {
             still laying itself out at \(onTheTTY.columns)x\(onTheTTY.rows)
             """)
 
-        let replay = CursorReplay(columns: Self.viewer.columns, rows: Self.viewer.rows)
-        replay.feed(vend.snapshotPreamble)
+        let replay = try CursorReplay(columns: Self.viewer.columns, rows: Self.viewer.rows)
+        replay.ingestSnapshot(vend.snapshotPreamble)
         let cursor = replay.cursorRow
         let lineAbove = replay.line(cursor - 1)
         #expect(cursor == Self.viewer.rows - 1, "the replayed cursor is on row \(cursor)")
@@ -85,8 +87,8 @@ struct HolderAttachViewerGridTests {
         let onTheTTY = try #require(await fixture.reader.ptyWindowSize)
         #expect(onTheTTY == Self.launched, "the tty moved to \(onTheTTY.columns)x\(onTheTTY.rows)")
 
-        let replay = CursorReplay(columns: Self.viewer.columns, rows: Self.viewer.rows)
-        replay.feed(vend.snapshotPreamble)
+        let replay = try CursorReplay(columns: Self.viewer.columns, rows: Self.viewer.rows)
+        replay.ingestSnapshot(vend.snapshotPreamble)
         let cursor = replay.cursorRow
         #expect(
             cursor == Self.launched.rows - 1,
@@ -164,37 +166,34 @@ private struct GridFixture {
 
 // MARK: - Replaying a preamble
 
-/// A terminal that has never seen the session, standing in for the viewer.
-///
-/// The delegate is retained here because `Terminal.tdel` is weak, and it
-/// answers nothing: a replay must never write back.
+/// A headless libghostty terminal that has never seen the session, standing in
+/// for the viewer. It has no callbacks, so it answers nothing: a replay must
+/// never write back.
 private final class CursorReplay {
-    private let terminal: SwiftTerm.Terminal
-    private let delegate = ReplaySilentDelegate()
+    private let terminal: GhosttyTerminal
 
-    init(columns: Int, rows: Int) {
-        terminal = SwiftTerm.Terminal(
-            delegate: delegate, options: TerminalOptions(cols: columns, rows: rows))
+    init(columns: Int, rows: Int) throws {
+        terminal = try GhosttyTerminal(
+            cols: columns, rows: rows, scrollbackLines: 500, callbacks: GhosttyTerminalCallbacks())
     }
 
-    func feed(_ data: Data) {
-        terminal.terminalLock.withLock { terminal.feed(byteArray: [UInt8](data)) }
+    /// The preamble, fed muted, as the app's engine ingests a snapshot.
+    func ingestSnapshot(_ data: Data) {
+        terminal.isMuted = true
+        terminal.feed([UInt8](data)[...])
+        terminal.isMuted = false
     }
 
     /// The cursor's row, counted from the top of the viewport.
     var cursorRow: Int {
-        terminal.terminalLock.withLock { terminal.getCursorLocation().y }
+        terminal.withLocked { $0.cursor.row }
     }
 
     /// The text of viewport row `row`, trailing blanks trimmed; nil off the
     /// screen.
     func line(_ row: Int) -> String? {
-        terminal.terminalLock.withLock {
-            terminal.getLine(row: row)?.translateToString(trimRight: true)
+        terminal.withLocked { state in
+            (0..<state.rows).contains(row) ? state.lineText(row) : nil
         }
     }
-}
-
-private final class ReplaySilentDelegate: TerminalDelegate {
-    func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {}
 }

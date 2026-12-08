@@ -226,8 +226,8 @@ struct KeyAndIMETests {
         #expect(ctrlJ == [0x0A], "Ctrl-J sent \(describe(ctrlJ))")
     }
 
-    /// With no Kitty keyboard flags, Ctrl-Shift-letter sends the letter's control byte, as SwiftTerm
-    /// does: Ctrl-Shift-V is 0x16. A program that pushed Kitty flags gets the CSI u it asked for.
+    /// With no Kitty keyboard flags, Ctrl-Shift-letter sends the letter's control byte, as xterm
+    /// and Terminal.app do: Ctrl-Shift-V is 0x16. A program that pushed Kitty flags gets the CSI u it asked for.
     @Test func ctrlShiftLetterSendsTheControlByteWithoutCsiU() throws {
         let terminal = try GhosttyTerminal(cols: 80, rows: 24, scrollbackLines: 100, callbacks: GhosttyTerminalCallbacks())
         defer { terminal.close() }
@@ -421,8 +421,8 @@ struct KeyAndIMETests {
                 "a one-cell composition on に is \(overlay.frame.width) pt wide, not both of its cells (cell \(cell.width) pt)")
     }
 
-    /// Typing brings a viewport the user scrolled back down to the cursor, as SwiftTerm does. A
-    /// modifier on its own and a ⌘ shortcut leave it where it is.
+    /// Typing brings a viewport the user scrolled back down to the cursor. A modifier on its own
+    /// and a ⌘ shortcut leave it where it is.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func typingScrollsTheViewportToTheBottom() throws {
         let fixture = try KeyViewFixture()
@@ -472,7 +472,7 @@ struct KeyAndIMETests {
         #expect(view.preeditLayer == nil, "the commit left the accent on screen")
     }
 
-    /// Option is Meta by default, as in SwiftTerm: Option-b sends ESC b, and the input method sees
+    /// Option is Meta by default: Option-b sends ESC b, and the input method sees
     /// the key without Option. With the setting off, Option-b types the layout's character.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func optionAsMetaFollowsSetting() throws {

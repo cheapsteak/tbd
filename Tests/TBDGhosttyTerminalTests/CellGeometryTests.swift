@@ -8,10 +8,10 @@ import Testing
 private let monacoAndMenlo = NSFont(name: "Monaco", size: 12) != nil && NSFont(name: "Menlo", size: 12) != nil
 private let monacoOrMenloMissing: Comment = "Monaco or Menlo is not installed"
 
-/// The libghostty grid is SwiftTerm's: the same cell width, height and baseline in device pixels,
-/// so a libghostty terminal lays out the same columns and rows as a SwiftTerm terminal in the same
-/// pane. And glyphs sit in those cells as SwiftTerm puts them: narrow text at its natural size even
-/// where its ink is wider than the cell, wide glyphs scaled to fit their two cells and centred in
+/// The grid: the cell width, height and baseline in device pixels that `CellMetrics.cellGrid` works
+/// out, pinned as numbers and checked against the same arithmetic done on the point-size font. And
+/// glyphs sit in those cells at the size the rasterizer gives them: narrow text at its natural size
+/// even where its ink is wider than the cell, wide glyphs scaled to fit their two cells and centred in
 /// them. Colour glyphs are fitted to their cells as well.
 ///
 /// Main actor, because a `FontSet` is built there.
@@ -20,50 +20,50 @@ private let monacoOrMenloMissing: Comment = "Monaco or Menlo is not installed"
 struct CellGeometryTests {
     // MARK: - Cell size and baseline
 
-    /// SwiftTerm's formulas, fed the raw CoreText metrics of each font as `FontSet` builds it, at
+    /// The grid's formulas, fed the raw CoreText metrics of each font as `FontSet` builds it, at
     /// `pointSize × scale` pixels. Pinned as numbers, so they hold on a runner without the fonts.
     /// Each case gives `[width, height, baseline]` in device pixels.
     @Test(arguments: [
         // Monaco 12 pt at 2x: W advances 14.402 px, and the 32.004 px line rounds up to 17 pt.
-        SwiftTermCase(advance: 14.402_343_75, ascent: 24, descent: 6, leading: 2.003_906_25, scale: 2,
-                      swiftTerm: [14, 34, 24]),
+        ReferenceCase(advance: 14.402_343_75, ascent: 24, descent: 6, leading: 2.003_906_25, scale: 2,
+                      expected: [14, 34, 24]),
         // Menlo 12 pt at 2x: W advances 14.449 px, the line is 27.938 px.
-        SwiftTermCase(advance: 14.449_218_75, ascent: 22.277_343_75, descent: 5.660_156_25, leading: 0, scale: 2,
-                      swiftTerm: [14, 28, 22]),
+        ReferenceCase(advance: 14.449_218_75, ascent: 22.277_343_75, descent: 5.660_156_25, leading: 0, scale: 2,
+                      expected: [14, 28, 22]),
         // Monaco 13 pt at 2x, where the advance rounds up.
-        SwiftTermCase(advance: 15.602_539_062_5, ascent: 26, descent: 6.5, leading: 2.170_898_437_5, scale: 2,
-                      swiftTerm: [16, 36, 26]),
+        ReferenceCase(advance: 15.602_539_062_5, ascent: 26, descent: 6.5, leading: 2.170_898_437_5, scale: 2,
+                      expected: [16, 36, 26]),
         // Monaco 12 pt at 1x.
-        SwiftTermCase(advance: 7.201_171_875, ascent: 12, descent: 3, leading: 1.001_953_125, scale: 1,
-                      swiftTerm: [7, 17, 12]),
+        ReferenceCase(advance: 7.201_171_875, ascent: 12, descent: 3, leading: 1.001_953_125, scale: 1,
+                      expected: [7, 17, 12]),
     ])
-    func swiftTermFormulasGiveSwiftTermsCells(_ given: SwiftTermCase) {
-        let grid = CellMetrics.swiftTermGrid(advance: given.advance, ascent: given.ascent,
-                                             descent: given.descent, leading: given.leading,
-                                             scale: given.scale)
+    func theGridsFormulasGiveTheReferenceCells(_ given: ReferenceCase) {
+        let grid = CellMetrics.cellGrid(advance: given.advance, ascent: given.ascent,
+                                        descent: given.descent, leading: given.leading,
+                                        scale: given.scale)
         let cell: [Int] = [grid.width, grid.height, grid.baseline]
-        let swiftTerm: [Int] = given.swiftTerm
-        #expect(cell == swiftTerm, "width, height and baseline came out \(cell), not SwiftTerm's \(swiftTerm)")
+        let expected: [Int] = given.expected
+        #expect(cell == expected, "width, height and baseline came out \(cell), not \(expected)")
     }
 
     /// The fonts themselves, measured as a terminal measures them: Monaco 12 pt, TBD's default, and
-    /// Menlo 12 pt, at 2x. A SwiftTerm terminal in Monaco 12 pt reports 14 × 34 px cells (CSI 16 t).
+    /// Menlo 12 pt, at 2x. A terminal in Monaco 12 pt at 2x reports 14 × 34 px cells (CSI 16 t).
     @Test(.enabled(if: monacoAndMenlo, monacoOrMenloMissing))
-    func monacoAndMenloAt12PointGetSwiftTermsCells() throws {
-        let cases: [(name: String, swiftTerm: [Int])] = [("Monaco", [14, 34, 24]), ("Menlo", [14, 28, 22])]
-        for (name, swiftTerm) in cases {
+    func monacoAndMenloAt12PointGetTheirReferenceCells() throws {
+        let cases: [(name: String, expected: [Int])] = [("Monaco", [14, 34, 24]), ("Menlo", [14, 28, 22])]
+        for (name, expected) in cases {
             let font = try #require(NSFont(name: name, size: 12))
             let metrics = CellMetrics(fontSet: FontSet(font: font, scale: 2))
             let cell: [Int] = [metrics.width, metrics.height, metrics.baseline]
-            #expect(cell == swiftTerm, "\(name) 12 pt at 2x got width, height and baseline \(cell), not \(swiftTerm)")
+            #expect(cell == expected, "\(name) 12 pt at 2x got width, height and baseline \(cell), not \(expected)")
         }
     }
 
-    /// `CellMetrics` measures a font built in device pixels and works back to points. SwiftTerm
-    /// measures the point-size `NSFont`, taking `W`'s advance by glyph name. Both routes must land on
-    /// the same pixels, for each font and scale a terminal is likely to see.
+    /// `CellMetrics` measures a font built in device pixels and works back to points.
+    /// `referenceCell` measures the point-size `NSFont`, taking `W`'s advance by glyph name. Both
+    /// routes must land on the same pixels, for each font and scale a terminal is likely to see.
     @Test(arguments: [1, 2] as [CGFloat])
-    func cellMetricsMatchSwiftTermsOwnArithmetic(scale: CGFloat) {
+    func cellMetricsMatchTheReferenceArithmetic(scale: CGFloat) {
         var fonts: [NSFont] = [11, 12, 13].map { NSFont.monospacedSystemFont(ofSize: $0, weight: .regular) }
         for name in ["Monaco", "Menlo"] {
             for size: CGFloat in [12, 13] {
@@ -73,9 +73,9 @@ struct CellGeometryTests {
         for font in fonts {
             let metrics = CellMetrics(fontSet: FontSet(font: font, scale: scale))
             let cell: [Int] = [metrics.width, metrics.height, metrics.baseline]
-            let swiftTerm: [Int] = swiftTermCell(font, scale: scale)
-            #expect(cell == swiftTerm,
-                    "\(font.fontName) \(font.pointSize) pt at \(scale)x: \(cell), but SwiftTerm's arithmetic gives \(swiftTerm)")
+            let expected: [Int] = referenceCell(font, scale: scale)
+            #expect(cell == expected,
+                    "\(font.fontName) \(font.pointSize) pt at \(scale)x: \(cell), but the reference arithmetic gives \(expected)")
         }
     }
 
@@ -119,7 +119,7 @@ struct CellGeometryTests {
         #expect(overhang > 1, "Menlo's italic W overhangs its cell by only \(overhang) px")
     }
 
-    /// A narrow glyph from a fallback font is drawn at its natural size too, as SwiftTerm draws it:
+    /// A narrow glyph from a fallback font is drawn at its natural size too:
     /// Monaco has neither `●` nor `⧉`, and the fonts that do draw both wider than their 14 px cell.
     @Test(.enabled(if: monacoAndMenlo, monacoOrMenloMissing))
     func aNarrowFallbackGlyphIsNotScaledWhereItsInkOverhangsItsCell() throws {
@@ -228,24 +228,25 @@ struct CellGeometryTests {
     }
 }
 
-/// One set of raw metrics for `CellMetrics.swiftTermGrid` and the cell SwiftTerm makes of them.
-struct SwiftTermCase: Sendable, CustomTestStringConvertible {
+/// One set of raw metrics for `CellMetrics.cellGrid` and the cell they make.
+struct ReferenceCase: Sendable, CustomTestStringConvertible {
     let advance: CGFloat
     let ascent: CGFloat
     let descent: CGFloat
     let leading: CGFloat
     let scale: CGFloat
     /// `[width, height, baseline]` in device pixels.
-    let swiftTerm: [Int]
+    let expected: [Int]
 
     var testDescription: String { "advance \(advance) px at \(scale)x" }
 }
 
-/// SwiftTerm's `computeFontDimensions` and `CellGeometry.baselineOffset` (MIT, Copyright (c)
-/// 2019-2026 Miguel de Icaza), done the way SwiftTerm does them: in points on the point-size
-/// `NSFont`, then snapped to device pixels. Returns `[width, height, baseline]` in device pixels,
-/// the baseline measured down from the cell's top.
-private func swiftTermCell(_ font: NSFont, scale: CGFloat) -> [Int] {
+/// The cell worked out in points on the point-size `NSFont`, then snapped to device pixels.
+/// Returns `[width, height, baseline]` in device pixels, the baseline measured down from the
+/// cell's top.
+///
+/// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza) b4db5b0, AppleTerminalView.swift computeFontDimensions and CellGeometry.baselineOffset
+private func referenceCell(_ font: NSFont, scale: CGFloat) -> [Int] {
     let ctFont = font as CTFont
     let ascent = CTFontGetAscent(ctFont)
     let descent = CTFontGetDescent(ctFont)

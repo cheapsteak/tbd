@@ -1,8 +1,8 @@
 // What a host made of a ⌘-press on plain text (`GhosttyTerminalView.onCommandClickText`).
 //
-// Two kinds of link open from a ⌘-click, at two different times, as on the SwiftTerm engine: what
-// the host's own matcher finds opens at the press, and a link its link detection finds opens at
-// the release, so a ⌘-drag that starts on it selects text instead of opening it.
+// Two kinds of link open from a ⌘-click, at two different times: what the host's own matcher finds
+// opens at the press, and a link its link detection finds opens at the release, so a ⌘-drag that
+// starts on it selects text instead of opening it.
 
 /// What the host did with, or found in, the text under a left ⌘-press.
 public enum GhosttyCommandClickOutcome {

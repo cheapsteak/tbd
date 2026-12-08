@@ -40,11 +40,10 @@
 # removes. Measured over 531 `test` job logs in November 2026, the build step's
 # median was 12.5 minutes, 52% of builds removed libraries, and those builds'
 # median was 16 minutes. Builds whose commit changed only `Sources/TBDDaemon`
-# took a median 7.3 minutes (34 runs) when the wipe removed TBDKernel,
-# TBDShared, TBDDaemonLib and TBDTerminalSerialization, and 13.6 minutes (27
-# runs) when it also removed the three libghostty libraries — libraries that
-# change could not have made stale, whose removal recompiles TBDApp and
-# TBDAppTests, about 960 Swift files between them.
+# took a median 7.3 minutes (34 runs) when the wipe left the three libghostty
+# libraries in place, and 13.6 minutes (27 runs) when it removed them too —
+# libraries that change could not have made stale, whose removal recompiles
+# TBDApp and TBDAppTests, about 960 Swift files between them.
 #
 # The bug's precondition is that a library's inputs differ from the inputs its
 # cached artifacts were built from. When they are identical, the archive and the
@@ -189,9 +188,9 @@ set -uo pipefail
 #
 # Why each is a row: every one is a library that downstream modules link, so a
 # symbol added to it is the change #7715 breaks on. TBDKernel is the library
-# TBDShared, the holder and the peer helper depend on. TBDTerminalSerialization
-# is imported by TBDDaemonLib and TBDApp. TBDGhosttyCore and TBDGhosttyTerminal
-# are the libghostty engine's two Swift libraries, which TBDApp imports, and
+# TBDShared, the holder and the peer helper depend on. TBDGhosttyCore and
+# TBDGhosttyTerminal are the libghostty engine's two Swift libraries, which
+# TBDApp imports, and TBDDaemonLib imports TBDGhosttyCore too.
 # TBDGhosttyShaderTypes is the C target TBDGhosttyTerminal depends on, so a
 # change to its header recompiles TBDGhosttyTerminal. DaemonTestSupport is the
 # test-helper library TBDDaemonTests and TBDDaemonLiveTests link, built from
@@ -216,8 +215,7 @@ set -uo pipefail
 WIPE_MODULES=(
   "TBDKernel                Sources/TBDKernel"
   "TBDShared                Sources/TBDShared                TBDKernel"
-  "TBDDaemonLib             Sources/TBDDaemon                TBDShared TBDKernel TBDTerminalSerialization TBDGhosttyCore"
-  "TBDTerminalSerialization Sources/TBDTerminalSerialization TBDShared"
+  "TBDDaemonLib             Sources/TBDDaemon                TBDShared TBDKernel TBDGhosttyCore"
   "TBDGhosttyCore           Sources/TBDGhosttyCore           TBDShared"
   "TBDGhosttyTerminal       Sources/TBDGhosttyTerminal       TBDGhosttyCore TBDGhosttyShaderTypes"
   "TBDGhosttyShaderTypes    Sources/TBDGhosttyShaderTypes"

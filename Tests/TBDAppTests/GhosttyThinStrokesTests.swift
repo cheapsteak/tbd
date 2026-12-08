@@ -4,8 +4,8 @@ import Testing
 @testable import TBDGhosttyTerminal
 import TestSupport
 
-/// The "Thin strokes" setting in Settings → Terminal reaches libghostty terminals, as it reaches
-/// SwiftTerm's font smoothing. With thin strokes on, libghostty draws its glyphs without stem
+/// The "Thin strokes" setting in Settings → Terminal reaches libghostty terminals. With thin
+/// strokes on, libghostty draws its glyphs without stem
 /// darkening; with them off, it draws them thickened. An open terminal follows a change the way it
 /// follows a font change: through the engine's appearance subscription, onto a new glyph atlas.
 /// Every store is an isolated suite; `.standard` is the developer's real plist.

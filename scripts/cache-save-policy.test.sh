@@ -182,8 +182,8 @@ mkrepo() {
   local root="$1"
   git init -q -b main "$root"
   mkdir -p "$root/Sources/TBDKernel" "$root/Sources/TBDShared" "$root/Sources/TBDDaemon/Server" \
-           "$root/Sources/TBDTerminalSerialization" "$root/Sources/TBDGhosttyCore" \
-           "$root/Sources/TBDGhosttyTerminal" "$root/Sources/TBDGhosttyShaderTypes/include" \
+           "$root/Sources/TBDGhosttyCore" "$root/Sources/TBDGhosttyTerminal" \
+           "$root/Sources/TBDGhosttyShaderTypes/include" \
            "$root/Sources/TBDApp" "$root/Tests/DaemonTestSupport" "$root/Tests/TBDDaemonTests" \
            "$root/docs" "$root/scripts/ci"
   cp "$WIPE_SCRIPT" "$root/scripts/ci/first-party-wipe-needed.sh"
@@ -192,7 +192,6 @@ mkrepo() {
   # TBDDaemonLib's sources, under the directory Package.swift gives that target.
   echo base > "$root/Sources/TBDDaemon/Server/Router.swift"
   echo base > "$root/Sources/TBDDaemon/main.swift"
-  echo base > "$root/Sources/TBDTerminalSerialization/Frame.swift"
   echo base > "$root/Sources/TBDGhosttyCore/Terminal.swift"
   echo base > "$root/Sources/TBDGhosttyTerminal/TerminalView.swift"
   echo base > "$root/Sources/TBDGhosttyShaderTypes/include/ShaderTypes.h"
@@ -446,15 +445,6 @@ test_a_pr_touching_tbddaemonlib_answers_true() { with_repo case_daemonlib; }
 case_daemonlib() {
   change_file "$1" Sources/TBDDaemon/Server/Router.swift
   assert_eq "TBDDaemonLib -> true" "true" "$(decision "$1" pull_request main)"
-}
-
-# TBDTerminalSerialization is a library the #7715 wipe removes when it changes,
-# and TBDDaemonLib imports it, so a change confined to that target re-emits its
-# module, recompiles TBDDaemonLib, and earns the entry too.
-test_a_pr_touching_tbdterminalserialization_answers_true() { with_repo case_serialization; }
-case_serialization() {
-  change_file "$1" Sources/TBDTerminalSerialization/Frame.swift
-  assert_eq "TBDTerminalSerialization -> true" "true" "$(decision "$1" pull_request main)"
 }
 
 # The libghostty engine's libraries are wiped when they change, so a change

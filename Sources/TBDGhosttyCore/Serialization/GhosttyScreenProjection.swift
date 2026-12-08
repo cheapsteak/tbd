@@ -1,10 +1,7 @@
 // The daemon's screen requests and styled captures, answered from a libghostty terminal.
 //
-// A viewer that runs libghostty answers the same requests a SwiftTerm viewer answers through
-// `TerminalScreenProjection.project` and `TerminalCellWalk.styledCapture`, so a reader cannot tell
-// which engine replied. Each walk below follows its SwiftTerm twin step by step, and the comments
-// name the step. `ProjectionParityTests` holds the two to each other across the handover corpus.
-// Scoped, as `TerminalScreenProjection` does: only the screen model is needed from TBDShared.
+// The app's viewer and the daemon's emulator both answer through these walks, so a reader cannot
+// tell which store replied. Scoped imports: only the screen model is needed from TBDShared.
 import struct TBDShared.ProjectedScreen
 import struct TBDShared.TerminalScreen
 
@@ -12,13 +9,13 @@ public enum GhosttyScreenProjection {
     /// The scrollback tail plus the screen as plain lines, with the viewport offset, the cursor,
     /// the size and the child's three modes: one reading, taken inside `withLocked`.
     ///
-    /// The same contract as `TerminalScreenProjection.project`: `maxLines` keeps the newest lines,
-    /// trailing blank lines are dropped, and `maxLines <= 0` reads no row at all.
+    /// `maxLines` keeps the newest lines, trailing blank lines are dropped, and `maxLines <= 0`
+    /// reads no row at all.
     public static func project(_ state: GhosttyTerminalState, maxLines: Int) -> ProjectedScreen {
         let rows = state.rows
         let cursor = state.cursor
-        // SwiftTerm marks a pending wrap by putting the cursor one past the last column, where
-        // libghostty keeps it in the last column with a flag. Report SwiftTerm's form.
+        // A screen reports a cursor awaiting a wrap one past the last column. libghostty keeps it
+        // in the last column with a flag.
         let cursorColumn = cursor.col + (state.cursorPendingWrap ? 1 : 0)
         let size = TerminalScreen.Size(columns: state.cols, rows: rows)
         let modes = TerminalScreen.ChildModes(
@@ -36,22 +33,21 @@ public enum GhosttyScreenProjection {
         let kept = min(maxLines, total)
         var lines: [String] = []
         lines.reserveCapacity(kept)
-        // Only the kept tail is read. SwiftTerm reads every row and then cuts, which comes to the same.
+        // Only the kept tail is read.
         for index in (total - kept)..<total {
             lines.append(row(state, index, history: history).map(rowText) ?? "")
         }
         while let last = lines.last, last.isEmpty { lines.removeLast() }
 
-        // SwiftTerm's `enumeratedCount - rows - droppedFromFront`, with `droppedFromFront` equal to
-        // `total - kept`.
+        // The viewport is the last `rows` of the kept lines, counted before the trailing blank lines
+        // went, so the index can be negative or past the end, as `TerminalScreen.viewportStart` says.
         return ProjectedScreen(
             lines: lines, viewportStart: kept - rows, cursorRow: cursor.row, cursorColumn: cursorColumn,
             size: size, modes: modes)
     }
 
-    /// The scrollback tail plus the screen with SGR styling, the way `TerminalCellWalk.styledCapture`
-    /// renders a SwiftTerm terminal: soft-wrapped rows joined, trailing blank rows dropped, and
-    /// blanks as spaces.
+    /// The scrollback tail plus the screen with SGR styling: soft-wrapped rows joined, trailing
+    /// blank rows dropped, and blanks as spaces.
     public static func styledCapture(_ state: GhosttyTerminalState, maxScrollbackLines: Int) -> String {
         guard !state.isClosed else { return "" }
         let rows = state.rows
@@ -84,9 +80,8 @@ public enum GhosttyScreenProjection {
         index < history ? state.gridRow(.history, index) : state.gridRow(.active, index - history)
     }
 
-    /// `TerminalScreenProjection.rowText`: `translateToString(trimRight: true,
-    /// skipNullCellsFollowingWide: true)` with its character provider. A cell with no text reads as
-    /// a space, a scalar `TerminalScreen` refuses reads as U+FFFD, and the second half of a wide
+    /// A row as plain text, trimmed after its last cell that holds text. A cell with no text reads
+    /// as a space, a scalar `TerminalScreen` refuses reads as U+FFFD, and the second half of a wide
     /// character is skipped.
     static func rowText(_ row: GhosttyGridRow) -> String {
         let cells = row.cells
@@ -115,8 +110,7 @@ public enum GhosttyScreenProjection {
         return text.unicodeScalars.contains(where: TerminalScreen.isDisallowed) ? "\u{FFFD}" : text
     }
 
-    /// SwiftTerm's `BufferLine.getTrimmedLength`: the end of the last cell that holds text, wide
-    /// cells counted at full width.
+    /// The end of the last cell that holds text, wide cells counted at full width.
     static func trimmedLength(_ cells: [GhosttyGridCell]) -> Int {
         for index in cells.indices.reversed() where cells[index].code != 0 {
             return index + cells[index].columns
@@ -124,8 +118,8 @@ public enum GhosttyScreenProjection {
         return 0
     }
 
-    /// `TerminalCellWalk.trimmedLength`: `trimmedLength` clamped to the row, so a wide character at
-    /// the last column cannot claim a column past the edge.
+    /// `trimmedLength` clamped to the row, so a wide character at the last column cannot claim a
+    /// column past the edge.
     static func captureLength(_ cells: [GhosttyGridCell], cols: Int) -> Int {
         let width = min(cells.count, cols)
         let trimmed = trimmedLength(cells)
@@ -138,12 +132,12 @@ public enum GhosttyScreenProjection {
 
     // MARK: - Capture rendering
 
-    /// `TerminalCellWalk.render` for a capture. A row is rendered to its trimmed length, or to the
-    /// full width when the next row continues it, opening an SGR run wherever the style changes.
+    /// A row of a capture, rendered to its trimmed length, or to the full width when the next row
+    /// continues it, opening an SGR run wherever the style changes.
     ///
     /// The run is compared by the sequence it encodes to, not by the raw style: libghostty keeps
-    /// attributes SwiftTerm has no field for, overline among them, and a change in one of those
-    /// alone must not open a run SwiftTerm would never open.
+    /// attributes a capture does not write, overline among them, and a change in one of those
+    /// alone must not open a run that writes the same sequence again.
     static func renderCapture(_ cells: [GhosttyGridCell], cols: Int, fullWidth: Bool) -> String {
         let limit = fullWidth ? min(cols, cells.count) : captureLength(cells, cols: cols)
         guard limit > 0 else { return "" }
@@ -172,8 +166,8 @@ public enum GhosttyScreenProjection {
         return out
     }
 
-    /// `SGREncoder.sequence(for:)` for a libghostty style: a reset, then the attributes SwiftTerm
-    /// can hold, in the order it writes them.
+    /// The SGR sequence for a libghostty style: a reset, then the attributes a capture writes, in
+    /// this order.
     static func sgrSequence(_ style: GhosttyCellStyle) -> String {
         var parts = ["0"]
         let flags = style.flags

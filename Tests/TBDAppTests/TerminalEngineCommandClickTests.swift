@@ -47,7 +47,7 @@ struct TerminalEngineCommandClickTests {
     }
 
     /// The path is longer than a row, so it wraps; the click is on its second row, which on its own
-    /// names no file. SwiftTerm's detection joins the rows and hands the whole path to `openLink`,
+    /// names no file. The link detection joins the rows and hands the whole path to `openLink`,
     /// which the panel resolves to the file.
     @Test("a ⌘-click on a soft-wrapped path hands the whole path on", arguments: TerminalEngineFactory.availableKinds)
     func softWrappedPath(kind: TerminalEngineKind) async throws {
@@ -133,7 +133,7 @@ struct TerminalEngineCommandClickTests {
     }
 
     /// The click that brings a background window forward opens a path TBD's matcher finds, and
-    /// nothing else: SwiftTerm's view consumes it before its own link detection would see it.
+    /// nothing else: the view consumes it before the link detection would see it.
     @Test("the activating ⌘-click opens a path but not a printed URL", arguments: TerminalEngineFactory.availableKinds)
     func activatingClick(kind: TerminalEngineKind) async throws {
         let fixture = try CommandClickFixture(kind: kind)
@@ -153,9 +153,7 @@ struct TerminalEngineCommandClickTests {
     }
 
     /// A press the panel declines lands where an overlay leaves the terminal uncovered, and the
-    /// overlay owns it. libghostty-only: SwiftTerm's view skips TBD's matcher for that press but
-    /// still runs its own detection on the release, so it opens a URL or a path that detection
-    /// finds even there.
+    /// overlay owns it, so neither TBD's matcher nor the link detection opens anything for it.
     @Test("a ⌘-click the panel declines opens nothing",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func declinedPress() async throws {
@@ -181,8 +179,7 @@ struct TerminalEngineCommandClickTests {
     }
 
     /// With click routing off, as on a local PTY's terminal, TBD's matcher does not run, so a bare
-    /// file name opens nothing; SwiftTerm's detection still finds a URL, as the SwiftTerm view's
-    /// mouse-up does.
+    /// file name opens nothing; the link detection still finds a URL, at the release.
     @Test("with click routing off, a ⌘-click opens a URL but not a bare file name",
           arguments: TerminalEngineFactory.availableKinds)
     func routingOff(kind: TerminalEngineKind) async throws {
@@ -199,7 +196,7 @@ struct TerminalEngineCommandClickTests {
 
     // MARK: - Drags and the release
 
-    /// SwiftTerm's view opens what its link detection finds, and an OSC 8 link, at the release, and
+    /// The view opens what the link detection finds, and an OSC 8 link, at the release, and
     /// not after a drag, so a ⌘-drag that starts on either selects text and opens nothing. The
     /// ⌘-clicks after are the control: the same presses, released where they went down, open both.
     @Test("a ⌘-drag from a printed URL or an OSC 8 link selects and opens nothing",
@@ -224,7 +221,7 @@ struct TerminalEngineCommandClickTests {
         #expect(openedByClicks == CommandClickFixture.twoLinksOpened, "\(kind): \(openedByClicks)")
     }
 
-    /// With a program holding the mouse, SwiftTerm's view keeps every ⌘-press from it and measures
+    /// With a program holding the mouse, the view keeps every ⌘-press from it and measures
     /// the drag itself: a press that moved more than 3 points opens nothing at its release. The
     /// ⌘-clicks after open both links and send nothing either, and the plain click after that is
     /// reported, so the program held the mouse throughout.
@@ -253,8 +250,8 @@ struct TerminalEngineCommandClickTests {
     }
 
     /// A ⌘-press that moves a point before its release is still a click while a program holds the
-    /// mouse: SwiftTerm's view lets it move 3 points. With reporting off the move extends a
-    /// selection, and SwiftTerm opens nothing after any selection drag, however short.
+    /// mouse: the view lets it move 3 points. With reporting off the move extends a selection, and
+    /// the view opens nothing after any selection drag, however short.
     @Test("a ⌘-press on a URL that moves a point opens it only while a program holds the mouse",
           arguments: TerminalEngineFactory.availableKinds, [true, false])
     func commandPressThatMovesAPoint(kind: TerminalEngineKind, programHoldsTheMouse: Bool) async throws {
@@ -271,7 +268,7 @@ struct TerminalEngineCommandClickTests {
         #expect(opened == expected, "\(kind), the program holding the mouse \(programHoldsTheMouse): \(opened)")
     }
 
-    /// SwiftTerm's view opens a link at the release only while ⌘ is still held, so a ⌘-press whose
+    /// The view opens a link at the release only while ⌘ is still held, so a ⌘-press whose
     /// ⌘ is let go before the button opens nothing, and sends a program holding the mouse nothing.
     /// Control: ⌘ held through the release, the same clicks open both links.
     @Test("⌘ let go before the button on a printed URL or an OSC 8 link opens nothing",
@@ -315,7 +312,7 @@ struct TerminalEngineCommandClickTests {
         #expect(!selected, "\(kind): the ⌘-drag that opened the path also selected")
     }
 
-    /// SwiftTerm's view keeps every ⌘-press from a program holding the mouse, one that opens nothing
+    /// The view keeps every ⌘-press from a program holding the mouse, one that opens nothing
     /// included: ⌘ is TBD's link modifier, and a mouse report has no bit for it, so the program
     /// would read a plain click. The plain click after is the control.
     @Test("with a program holding the mouse, a ⌘-click on plain text sends it nothing",

@@ -1,7 +1,9 @@
 import Darwin
 import Foundation
-import SwiftTerm
-import TBDTerminalSerialization
+// Scoped: a headless viewer, and the writer that hands its screen back.
+import class TBDGhosttyCore.GhosttyTerminal
+import struct TBDGhosttyCore.GhosttyTerminalCallbacks
+import enum TBDGhosttyCore.GhosttySnapshotWriter
 import Testing
 @testable import TBDDaemonLib
 @testable import TBDShared
@@ -149,8 +151,8 @@ struct HolderDetachHandbackTests {
         #expect(await fixture.registry.viewerAttachment(for: fixture.terminalID) == vend.generation)
         #expect(await held.isDraining == false, "an unacknowledged attach leaves its reader suspended")
 
-        let viewer = ViewerTerminal(columns: 80, rows: 24)
-        viewer.feed(vend.snapshotPreamble)
+        let viewer = try ViewerTerminal(columns: 80, rows: 24)
+        viewer.ingestSnapshot(vend.snapshotPreamble)
         viewer.feed(Data("HANDED-BACK-BY-A-TIMED-OUT-VIEWER\r\n".utf8))
         Darwin.close(vend.ptyFD)
 
@@ -381,8 +383,8 @@ struct HandbackFixture {
         let vend = try await registry.beginAttach(terminalID: terminalID, attachSeq: attachSeq)
         await registry.recordAttachRecipient(
             Self.viewerApp, terminalID: terminalID, generation: vend.generation)
-        let terminal = ViewerTerminal(columns: 80, rows: 24)
-        terminal.feed(vend.snapshotPreamble)
+        let terminal = try ViewerTerminal(columns: 80, rows: 24)
+        terminal.ingestSnapshot(vend.snapshotPreamble)
         try await registry.confirmAttach(terminalID: terminalID, generation: vend.generation)
         return Viewer(ptyFD: vend.ptyFD, generation: vend.generation, terminal: terminal)
     }
@@ -424,50 +426,34 @@ final class Viewer {
     }
 }
 
-/// A terminal that has never seen the session, standing in for the viewer's
-/// SwiftTerm — fed the daemon's preamble on the way in, serialized back on the
-/// way out through the same `TerminalSnapshotWriter` the app uses.
-///
-/// Its delegate answers `DECRQM` **synchronously**, which a headless `Terminal`
-/// allows.
+/// A headless libghostty terminal that has never seen the session, standing in
+/// for the viewer's engine: it ingests the daemon's preamble muted, as the
+/// app's engine ingests a snapshot, and hands its screen back through
+/// `GhosttySnapshotWriter`, the writer the app's handback uses, so the round
+/// trip is the production code in both directions. It has no callbacks, so it
+/// answers nothing.
 final class ViewerTerminal {
-    private let terminal: SwiftTerm.Terminal
-    private let delegate = CollectingDelegate()
+    private let terminal: GhosttyTerminal
 
-    init(columns: Int, rows: Int) {
-        terminal = SwiftTerm.Terminal(
-            delegate: delegate, options: TerminalOptions(cols: columns, rows: rows))
-        delegate.terminal = terminal
+    init(columns: Int, rows: Int) throws {
+        terminal = try GhosttyTerminal(
+            cols: columns, rows: rows, scrollbackLines: 500, callbacks: GhosttyTerminalCallbacks())
     }
 
+    /// The daemon's preamble, fed muted.
+    func ingestSnapshot(_ data: Data) {
+        terminal.isMuted = true
+        terminal.feed([UInt8](data)[...])
+        terminal.isMuted = false
+    }
+
+    /// Output the viewer read from the pty.
     func feed(_ data: Data) {
-        terminal.terminalLock.withLock { terminal.feed(byteArray: [UInt8](data)) }
+        terminal.feed([UInt8](data)[...])
     }
 
-    func snapshot(maxScrollbackLines: Int = 5_000) -> Data {
-        terminal.terminalLock.withLock {
-            TerminalSnapshotWriter.snapshot(
-                of: terminal, reply: delegate, maxScrollbackLines: maxScrollbackLines)
-        }
-    }
-}
-
-private final class CollectingDelegate: TerminalDelegate, ModeReplyReader {
-    weak var terminal: SwiftTerm.Terminal?
-    private var bytes: [UInt8] = []
-
-    func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {
-        bytes.append(contentsOf: data)
-    }
-
-    func requestMode(_ mode: Int, decPrivate: Bool) -> Int? {
-        guard let terminal else { return nil }
-        bytes.removeAll()
-        let prefix = decPrivate ? "?" : ""
-        terminal.feed(text: "\u{1b}[\(prefix)\(mode)$p")
-        let reply = String(bytes: bytes, encoding: .utf8) ?? ""
-        guard let head = reply.range(of: "\u{1b}[\(prefix)\(mode);"),
-              let tail = reply[head.upperBound...].range(of: "$y") else { return nil }
-        return Int(reply[head.upperBound..<tail.lowerBound])
+    /// The handback preamble.
+    func snapshot(maxScrollbackLines: Int = 5_000) throws -> Data {
+        try GhosttySnapshotWriter.snapshot(of: terminal, maxScrollbackLines: maxScrollbackLines)
     }
 }

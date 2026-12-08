@@ -282,6 +282,54 @@ import Testing
             "viewportStart is documented as able to exceed lines.count and here it does not")
     }
 
+    /// The lower bound the field's documentation states: a tail cut inside the
+    /// viewport puts the index below zero.
+    ///
+    /// Thirty lines on an eight-row grid hold thirty rows, the last eight the
+    /// viewport. Cutting to two keeps the newest two and drops twenty-eight, so
+    /// the viewport's first row sits 30 − 8 − 28 = −6 rows before `lines[0]`.
+    @Test("a tail cut inside the viewport puts viewportStart below zero", arguments: HolderEmulatorKind.allCases)
+    func tailCutInsideTheViewportGoesNegative(emulator: HolderEmulatorKind) async throws {
+        let harness = try Harness(columns: 40, rows: 8, emulator: emulator)
+        defer { harness.tearDown() }
+
+        let numbered = (1...30).map { "r\($0)" }.joined(separator: "\r\n")
+        await harness.reader.ingest(preamble: Self.data(numbered))
+        let screen = try await harness.reader.screen(maxLines: 2)
+
+        #expect(screen.lines == ["r29", "r30"])
+        #expect(screen.viewportStart == -6, "viewportStart was \(screen.viewportStart)")
+    }
+
+    /// A screen asked for no lines reads only the modes, the cursor and the
+    /// size, and that early answer must not be a second one: its cursor, size
+    /// and modes are the full read's, and with no lines kept the tail cut drops
+    /// every row, so the index is `-rows` whatever the buffer holds. Checked
+    /// over a screen with two modes set, a buffer deep in scrollback, and an
+    /// empty one.
+    @Test("a screen with no lines agrees with the full read", arguments: HolderEmulatorKind.allCases)
+    func aScreenWithNoLinesAgreesWithTheFullRead(emulator: HolderEmulatorKind) async throws {
+        let feeds = [
+            "\(Self.esc)[?2004h\(Self.esc)[?1hfirst\r\nsecond",
+            (1...400).map { "line \($0)" }.joined(separator: "\r\n"),
+            "",
+        ]
+        for feed in feeds {
+            let harness = try Harness(columns: 40, rows: 8, emulator: emulator)
+            defer { harness.tearDown() }
+            await harness.reader.ingest(preamble: Self.data(feed))
+
+            let modesOnly = try await harness.reader.screen(maxLines: 0)
+            let full = try await harness.reader.screen(maxLines: 10_000)
+
+            #expect(modesOnly.lines.isEmpty)
+            #expect(modesOnly.viewportStart == -modesOnly.size.rows)
+            #expect(modesOnly.cursor == full.cursor)
+            #expect(modesOnly.size == full.size)
+            #expect(modesOnly.modes == full.modes)
+        }
+    }
+
     // MARK: - Age
 
     /// One rule for every source: how long ago the answering store last

@@ -25,10 +25,10 @@ protocol TerminalScreenReader {
     /// the cell carries none or the position is off the screen.
     func hyperlink(column: Int, row: Int) -> String?
     /// The lines, viewport, cursor, size and child modes the daemon's screen
-    /// request asks for, as `TerminalScreenProjection` shapes them.
+    /// request asks for, as `GhosttyScreenProjection.project` shapes them.
     func projection(maxLines: Int) -> ProjectedScreen
     /// The styled capture Closed Terminals history records, as
-    /// `TerminalCellWalk` shapes it.
+    /// `GhosttyScreenProjection.styledCapture` shapes it.
     func styledCapture(maxScrollbackLines: Int) -> String
     /// Sends `abs(lines)` wheel reports at a grid position: up for a positive
     /// count, down for a negative one.

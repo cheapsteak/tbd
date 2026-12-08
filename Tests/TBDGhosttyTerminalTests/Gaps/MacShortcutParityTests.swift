@@ -658,12 +658,12 @@ struct MacShortcutParityTests {
 
     // MARK: - ⌘ keys no menu took
 
-    /// A ⌘ key that reaches `keyDown` gets what SwiftTerm's key bindings give it. ⌘. is
+    /// A ⌘ key that reaches `keyDown` gets what the macOS key bindings give it. ⌘. is
     /// `cancelOperation:` and sends Escape. ⌘↑ sends nothing without Kitty flags, and is consumed
     /// rather than passed up the chain to beep. Under Kitty flags they go with Super held. ⌘Help
-    /// sends nothing there either: SwiftTerm does not encode `NSHelpFunctionKey`.
+    /// sends nothing there either: `NSHelpFunctionKey` is not encoded.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
-    func commandKeysNoMenuTookSendWhatSwiftTermSends() throws {
+    func commandKeysNoMenuTookSendWhatTheKeyBindingsGive() throws {
         let fixture = try ShortcutViewFixture()
         let view = fixture.view
         let parent = KeyCountingView()
@@ -689,8 +689,7 @@ struct MacShortcutParityTests {
         #expect(kitty == expected, "under Kitty flags ⌘↑, ⌘. and ⌘Help sent \(kitty)")
     }
 
-    /// ⌘⌥O switches Option between Meta and the layout's characters, as in SwiftTerm, and
-    /// sends nothing.
+    /// ⌘⌥O switches Option between Meta and the layout's characters, and sends nothing.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func commandOptionOTogglesOptionAsMeta() throws {
         let fixture = try ShortcutViewFixture()
@@ -707,8 +706,7 @@ struct MacShortcutParityTests {
     // MARK: - Page Up and Page Down
 
     /// On the primary screen, PageUp and PageDown page the viewport through the scrollback and send
-    /// nothing, as SwiftTerm's `pageUp()` and `pageDown()` do. With Shift held the key goes to the
-    /// program.
+    /// nothing. With Shift held the key goes to the program.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func pageKeysScrollThePrimaryScreen() throws {
         let fixture = try ShortcutViewFixture()
@@ -752,10 +750,10 @@ struct MacShortcutParityTests {
         #expect(after == before, "under \(mode) PageUp moved the viewport from \(before) to \(after)")
     }
 
-    /// With Option as Meta, ⌥PageUp goes to the program as `CSI 5;3~`, as SwiftTerm sends it.
-    /// Without, Option is no modifier to SwiftTerm, which pages the key through `pageUp()`: the
-    /// viewport pages, under DECCKM too, and on the alternate screen the program gets plain
-    /// `CSI 5 ~`, not the `CSI 5;3~` the key encoder would send.
+    /// With Option as Meta, ⌥PageUp goes to the program as `CSI 5;3~`. Without, Option is no
+    /// modifier, and the key pages as PageUp alone does: the viewport pages, under DECCKM too,
+    /// and on the alternate screen the program gets plain `CSI 5 ~`, not the `CSI 5;3~` the key
+    /// encoder would send.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func optionPageUpFollowsOptionAsMeta() throws {
         let fixture = try ShortcutViewFixture()
@@ -794,7 +792,7 @@ struct MacShortcutParityTests {
     // MARK: - Shift-Enter and Shift-Escape
 
     /// Without Kitty flags or modifyOtherKeys, ⇧↩ is Return and ⇧Esc is Escape, as macOS binds
-    /// them in SwiftTerm, not the `CSI 27;2;13~` a shell prints. Alt held as Meta puts an ESC in
+    /// them, not the `CSI 27;2;13~` a shell prints. Alt held as Meta puts an ESC in
     /// front, as for Alt-Enter.
     @Test func shiftEnterAndShiftEscapeSendThePlainKey() throws {
         let terminal = try makeTerminal()
@@ -861,8 +859,7 @@ struct MacShortcutParityTests {
 
     // MARK: - Select All
 
-    /// Edit > Select All selects the whole screen, scrollback included, as in SwiftTerm, and
-    /// sends nothing.
+    /// Edit > Select All selects the whole screen, scrollback included, and sends nothing.
     @Test func selectAllSelectsTheScrollbackToo() throws {
         let terminal = try makeTerminal()
         defer { terminal.close() }

@@ -1,8 +1,8 @@
-// What one walk of a terminal grid yields for a typed screen, whichever emulator
-// it walked. Here beside `TerminalScreen` rather than in either walk's module,
-// so a producer that links only one emulator still names the same type:
-// `TerminalScreenProjection` (SwiftTerm) and `GhosttyScreenProjection`
-// (libghostty) both return it.
+// What one walk of a terminal grid yields for a typed screen, whichever store
+// it walked. Here beside `TerminalScreen` rather than in the walk's module, so
+// TBDShared's consumers name it without linking libghostty:
+// `GhosttyScreenProjection` returns it, for the app's viewer and the daemon's
+// emulator alike.
 
 /// Everything a `TerminalScreen` needs that can be read from a grid, and
 /// nothing that cannot.
@@ -27,10 +27,9 @@ public struct ProjectedScreen: Sendable, Equatable {
     /// arithmetic.
     public let viewportStart: Int
     /// The cursor in viewport coordinates. **Position only**: visibility is
-    /// `DECTCEM`, which no public SwiftTerm property exposes and which a
-    /// `DECRQM` probe must not be used to read (see
-    /// `TerminalScreenProjection.project`), so whoever tracks the child's
-    /// notifications supplies it.
+    /// `DECTCEM`, which the daemon's emulator supplies from its terminal
+    /// (`GhosttyTerminalState.isCursorVisible`) and a viewer answers with its
+    /// default (see `ViewerScreenPayload`).
     public let cursorRow: Int
     public let cursorColumn: Int
     public let size: TerminalScreen.Size

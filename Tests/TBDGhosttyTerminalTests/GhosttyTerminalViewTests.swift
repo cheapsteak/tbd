@@ -225,7 +225,7 @@ struct GhosttyTerminalViewTests {
 
     /// The Metal layer is tagged sRGB, so Core Animation colour-matches the drawable the way it
     /// does a layer-backed view's backing store. Untagged, theme colours would be shown as the
-    /// display's own gamut, oversaturated on a P3 display next to SwiftTerm.
+    /// display's own gamut, oversaturated on a P3 display next to the rest of the window.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func metalLayerIsTaggedSRGB() throws {
         let fixture = try ViewFixture()
@@ -495,12 +495,12 @@ struct GhosttyTerminalViewTests {
                 "\(view.mouseController.pendingReportReleases) wait for a release")
     }
 
-    /// The click that brings a background window forward only activates it, as the SwiftTerm
-    /// panel's does: the view takes first responder, and the press, its drags and its release
-    /// reach neither the program, as mouse reports, nor the selection, which would drop the
-    /// selection the user came back to copy, nor the responder chain, as a drag and a release of
-    /// a press nobody saw begin. The next click in the window is an ordinary one. The view starts
-    /// without first responder, since taking it is part of what is tested.
+    /// The click that brings a background window forward only activates it: the view takes first
+    /// responder, and the press, its drags and its release reach neither the program, as mouse
+    /// reports, nor the selection, which would drop the selection the user came back to copy, nor
+    /// the responder chain, as a drag and a release of a press nobody saw begin. The next click in
+    /// the window is an ordinary one. The view starts without first responder, since taking it is
+    /// part of what is tested.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func theActivatingClickFocusesTheViewAndGoesNoFurther() throws {
         let fixture = try ViewFixture()
@@ -571,9 +571,9 @@ struct GhosttyTerminalViewTests {
 
     /// A host that declines a press has something drawn over the view that owns its events, so a
     /// ⌘-click in that press opens no OSC 8 link; the same ⌘-click, claimed, does, which shows the
-    /// point is on the link. The window's activating ⌘-click on a link opens it, as the SwiftTerm
-    /// panel's does, unless the host declined that press too, and is consumed whole either way:
-    /// the link is looked up once, at the press, and its release goes nowhere.
+    /// point is on the link. The window's activating ⌘-click on a link opens it, unless the host
+    /// declined that press too, and is consumed whole either way: the link is looked up once, at
+    /// the press, and its release goes nowhere.
     ///
     /// That the lookup happens once is not shown here: a second lookup could only disagree with
     /// the first if the screen changed between the two, and nothing on the main thread runs
@@ -964,9 +964,9 @@ struct GhosttyTerminalViewTests {
                 "the surface was built at \(String(describing: view.surface.metrics)), not at the new font's metrics")
     }
 
-    /// A view draws text at SwiftTerm's stroke weight. Font smoothing on an alpha-only bitmap is a
-    /// stem-darkening pass that makes every stroke about a device pixel heavier, and SwiftTerm draws
-    /// without it, so the glyph cache a view is given with the default appearance leaves it off.
+    /// A view draws text at the thin stroke weight by default. Font smoothing on an alpha-only
+    /// bitmap is a stem-darkening pass that makes every stroke about a device pixel heavier, so the
+    /// glyph cache a view is given with the default appearance leaves it off.
     /// Checked on the cache the view really draws from: its glyphs are the bitmaps an unthickened
     /// rasterizer makes, and they carry less ink than a thickened rasterizer's.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
@@ -984,9 +984,8 @@ struct GhosttyTerminalViewTests {
         }
     }
 
-    /// The Thin strokes choice decides a view's stroke weight, as it decides SwiftTerm's font
-    /// smoothing: with thin strokes the glyphs are the unthickened rasterizer's, and without them
-    /// the thickened one's.
+    /// The Thin strokes choice decides a view's stroke weight: with thin strokes the glyphs are the
+    /// unthickened rasterizer's, and without them the thickened one's.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice), arguments: [true, false])
     func thinStrokesDecideAViewsStrokeWeight(thinStrokes: Bool) throws {
         let fixture = try ViewFixture(thinStrokes: thinStrokes)
@@ -1138,9 +1137,9 @@ struct GhosttyCommandClickTextTests {
         bytes.starts(with: Array("\u{1b}[<".utf8)) && bytes.last == final.asciiValue
     }
 
-    /// A line that runs off the viewport is read on past both its edges, as SwiftTerm reads a line
-    /// on its whole buffer, so a link on it is not cut where the view ends; and no further than the
-    /// line runs.
+    /// A line that runs off the viewport is read on past both its edges, as the host's link
+    /// detection reads a line on the whole buffer, so a link on it is not cut where the view ends;
+    /// and no further than the line runs.
     @Test func aLineRunningOffTheViewportIsReadOnPastBothEdges() throws {
         let terminal = try GhosttyTerminal(cols: 10, rows: 3, scrollbackLines: 100, callbacks: GhosttyTerminalCallbacks())
         defer { terminal.close() }
@@ -1165,9 +1164,10 @@ struct GhosttyCommandClickTextTests {
         #expect(pressed == [3, 1], "the pressed cell is column, row \(pressed) of the rows read")
     }
 
-    /// Rows past the viewport are read on while SwiftTerm could join them: across a soft wrap, or
-    /// under a row with text at or past its middle column, which its hard-wrap heuristic needs.
-    @Test func aRowIsReadOnIntoWhileSwiftTermCouldJoinIt() {
+    /// Rows past the viewport are read on while the host's link detection could join them: across
+    /// a soft wrap, or under a row with text at or past its middle column, which its hard-wrap
+    /// heuristic needs.
+    @Test func aRowIsReadOnIntoWhileTheLinkDetectionCouldJoinIt() {
         func row(_ text: String, wraps: Bool = false) -> GhosttyClickedText.Row {
             GhosttyClickedText.Row(text: text + String(repeating: "\0", count: 10 - text.count), isWrapContinuation: wraps)
         }
@@ -1181,8 +1181,8 @@ struct GhosttyCommandClickTextTests {
         #expect(!underTrailingSpaces, "spaces past the text count as text")
     }
 
-    /// The rows come over as SwiftTerm reads its own: one character per column, `"\0"` for a cell
-    /// with no text, and the row a soft wrap continues marked.
+    /// The rows come over one character per column, `"\0"` for a cell with no text, and the row a
+    /// soft wrap continues marked.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
     func theHostIsOfferedTheViewportThePressedCellAndTheSoftWraps() throws {
         let fixture = try ViewFixture()

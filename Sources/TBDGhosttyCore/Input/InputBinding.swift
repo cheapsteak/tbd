@@ -208,14 +208,14 @@ extension GhosttyTerminal {
         } ?? false
     }
 
-    /// SwiftTerm's PageUp and PageDown: the viewport moves a page, a screen's height of rows,
-    /// while the program has claimed neither key. It has when it set Kitty keyboard flags, turned
-    /// on application cursor keys (DECCKM), or is on the alternate screen, and then this scrolls
+    /// PageUp and PageDown: the viewport moves a page, a screen's height of rows, while the
+    /// program has claimed neither key. It has when it set Kitty keyboard flags, turned on
+    /// application cursor keys (DECCKM), or is on the alternate screen, and then this scrolls
     /// nothing and returns false, so the key goes to the program. Returns true when it scrolled,
-    /// even by nothing at the end of the scrollback, as SwiftTerm takes the key there too.
+    /// even by nothing at the end of the scrollback, so the key is taken there too.
     ///
-    /// `ignoringApplicationCursorKeys` leaves DECCKM out of that test. SwiftTerm does that for a
-    /// page key with Option held while Option is not Meta, which it pages through `pageUp()`.
+    /// `ignoringApplicationCursorKeys` leaves DECCKM out of that test, for a page key with Option
+    /// held while Option is not Meta, which pages the viewport under DECCKM too.
     package func scrollViewportByPage(up: Bool, ignoringApplicationCursorKeys: Bool = false) -> Bool {
         withRaw { raw -> Bool in
             let state = GhosttyTerminalState(raw: raw)

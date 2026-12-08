@@ -404,14 +404,14 @@ final class FrameBuilder {
             programColored = true
         }
 
-        // Bold brightening is ours too (spike 4), and comes after the swap, as in SwiftTerm: it is
-        // the colour the text ends up in that brightens, never the background.
+        // Bold brightening is ours too (spike 4), and comes after the swap: it is the colour the
+        // text ends up in that brightens, never the background.
         let isBold = hasStyling && style.has(.bold)
         if isBold, let bright = boldBright(textColor, colors: colors) {
             foreground = bright
         }
 
-        // Faint (SGR 2) blends the text halfway towards its cell's background, as SwiftTerm does.
+        // Faint (SGR 2) blends the text halfway towards its cell's background.
         // It comes after the swap and the brightening, so a bold faint cell dims its bright colour
         // towards the background it ends up with, and before the selection, so a selected cell
         // dims towards its own background rather than the selection colour. The blend is opaque:
@@ -430,7 +430,7 @@ final class FrameBuilder {
 
         // --- Decorations ---------------------------------------------------------------------
         if hasStyling {
-            // SwiftTerm brightens a bold cell's underline colour as it does its text colour.
+            // A bold cell's underline colour brightens as its text colour does.
             var underlineColor = resolve(style.underline_color, colors: colors) ?? foreground
             if isBold, let bright = boldBright(style.underline_color, colors: colors) {
                 underlineColor = bright
@@ -569,11 +569,11 @@ final class FrameBuilder {
 
     /// The colour bold text drawn in `color` takes instead, or `nil` when bold leaves it alone.
     ///
-    /// SwiftTerm's rule, with `useBrightColors` at the default TBD leaves it on (adapted from
-    /// SwiftTerm, MIT, Copyright (c) 2019-2026 Miguel de Icaza, `mapColor` in
-    /// Sources/SwiftTerm/Apple/SnapshotTextBuilder.swift at cheapsteak/SwiftTerm b4db5b0): palette
-    /// entries 0 to 6 move to their bright twins 8 to 14. Its test is `ansi < 7`, so palette 7,
-    /// white, keeps its colour, as do the bright entries, the rest of the 256 and RGB colours.
+    /// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza) b4db5b0, SnapshotTextBuilder.swift mapColor
+    ///
+    /// Palette entries 0 to 6 move to their bright twins 8 to 14. The test is `index < 7`, so
+    /// palette 7, white, keeps its colour, as do the bright entries, the rest of the 256 and RGB
+    /// colours.
     private func boldBright(_ color: GhosttyStyleColor, colors: SurfaceColors) -> UInt32? {
         guard UInt32(color.tag) == GHOSTTY_STYLE_COLOR_PALETTE.rawValue else { return nil }
         let index = Int(color.value.palette)
@@ -718,10 +718,10 @@ func composite(_ top: UInt32, over base: UInt32) -> UInt32 {
 /// colour's and `background`'s, rounded to nearest. The background's alpha is ignored and the
 /// result is opaque.
 ///
-/// SwiftTerm's rule (adapted from SwiftTerm, MIT, Copyright (c) 2019-2026 Miguel de Icaza,
-/// `dimmedColor(towards:)` in Sources/SwiftTerm/Mac/MacExtensions.swift at cheapsteak/SwiftTerm
-/// b4db5b0): an sRGB half-sum that keeps the foreground's alpha, which for a terminal colour is
-/// opaque. Not `composite` at alpha 0x80, because 128/255 is not one half.
+/// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza) b4db5b0, MacExtensions.swift dimmedColor(towards:)
+///
+/// An sRGB half-sum that keeps the foreground's alpha, which for a terminal colour is opaque.
+/// Not `composite` at alpha 0x80, because 128/255 is not one half.
 @inline(__always)
 func dimmed(_ color: UInt32, towards background: UInt32) -> UInt32 {
     func channel(_ shift: UInt32) -> UInt32 {

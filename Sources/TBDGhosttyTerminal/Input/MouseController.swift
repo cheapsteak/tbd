@@ -516,7 +516,7 @@ final class MouseController: NSObject {
 
     /// The modifier keys changed (the view's `flagsChanged`). Pressing Command underlines the link
     /// already under the pointer, and letting it go clears the underline, so neither waits for the
-    /// pointer to move, as in SwiftTerm. A press reads the screen afresh, so whatever changed it
+    /// pointer to move. A press reads the screen afresh, so whatever changed it
     /// unseen since the last read cannot outlast the press.
     func modifierFlagsChanged(_ flags: NSEvent.ModifierFlags) {
         guard let view else { return }
@@ -626,8 +626,9 @@ final class MouseController: NSObject {
             return GhosttyTextLink.Span(row: row, columns: span.columns)
         }
         guard let first = spans.first, let last = spans.last else { return nil }
-        // The rows either side the link could run on into, as SwiftTerm joins rows: the one above
-        // when it starts its row's text, and the one below when it ends its row's text.
+        // The rows either side the link could run on into, as the host's link detection joins
+        // rows: the one above when it starts its row's text, and the one below when it ends its
+        // row's text.
         var top = first.row, bottom = last.row
         let firstRow = Array(hovered.rows[first.row + shift].text)
         if let start = firstRow.firstIndex(where: { $0 != "\0" && !$0.isWhitespace }), first.columns.lowerBound <= start {
@@ -791,18 +792,18 @@ final class MouseController: NSObject {
 
     /// Turns one wheel event into whole rows, carrying the sub-row remainder between events.
     ///
-    /// Rows that move the viewport follow SwiftTerm's `scrollWheel`, so shell scrollback scrolls
-    /// as fast as in a SwiftTerm panel. Rows the program receives, as reports or arrow keys,
-    /// follow the app's wheel monitor (`ScrollWheelAccumulator`), because each one is input the
-    /// program redraws for:
+    /// Rows that move the viewport follow the wheel's own delta, so shell scrollback scrolls as
+    /// fast as the system's wheel acceleration makes it. Rows the program receives, as reports or
+    /// arrow keys, follow the app's wheel monitor (`ScrollWheelAccumulator`), because each one is
+    /// input the program redraws for:
     ///
-    /// - A classic wheel's notch moves the viewport by its delta rounded, and at least one row,
-    ///   as SwiftTerm does. For the program it is one row, whatever its delta, which carries the
-    ///   system's wheel acceleration. Either way it ends any precise motion in progress.
+    /// - A classic wheel's notch moves the viewport by its delta rounded, and at least one row.
+    ///   For the program it is one row, whatever its delta, which carries the system's wheel
+    ///   acceleration. Either way it ends any precise motion in progress.
     /// - Precise deltas (trackpad, Magic Mouse) accumulate against the cell height, one row per
     ///   whole cell. For the program the remainder is dropped when a new gesture begins and when
-    ///   the direction reverses, so a stale fraction never becomes a key; the viewport keeps it,
-    ///   as SwiftTerm does. Momentum continues the gesture it follows.
+    ///   the direction reverses, so a stale fraction never becomes a key; the viewport keeps it.
+    ///   Momentum continues the gesture it follows.
     ///
     /// - Parameters:
     ///   - deltaY: `NSEvent.scrollingDeltaY`, **points** when precise; positive = content moves

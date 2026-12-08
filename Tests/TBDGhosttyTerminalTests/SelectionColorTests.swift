@@ -7,8 +7,8 @@ import TBDGhosttyShaderTypes
 import TestSupport
 import Testing
 
-/// A selected cell takes the appearance's selection colour as its background, as SwiftTerm paints
-/// it, and a new appearance repaints it. Without the selection colour every theme got the frame
+/// A selected cell takes the appearance's selection colour as its background, and a new appearance
+/// repaints it. Without the selection colour every theme got the frame
 /// builder's white tint, which a light theme's background hides. The frame tests build without a
 /// GPU; the view test needs one to make a view.
 @Suite(.fastPassBounded)

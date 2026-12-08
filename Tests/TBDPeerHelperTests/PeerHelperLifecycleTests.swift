@@ -81,9 +81,9 @@ struct PeerHelperLifecycleTests {
         #expect(await helper.waitForPublication(), "the helper never published")
 
         // A bare `posix_spawn` with no file actions and no
-        // `POSIX_SPAWN_CLOEXEC_DEFAULT` closes nothing, exactly like SwiftTerm's
-        // `forkpty` and the raw spawns sibling suites make — the children that
-        // actually held the copy. A `Foundation.Process` child would not
+        // `POSIX_SPAWN_CLOEXEC_DEFAULT` closes nothing, exactly like the raw
+        // spawns sibling suites make — the children that actually held the
+        // copy. A `Foundation.Process` child would not
         // reproduce it: measured, one ran beside a plain-`Pipe()` helper and
         // the EOF still arrived.
         let bystanderPID = try Self.spawnBystander()

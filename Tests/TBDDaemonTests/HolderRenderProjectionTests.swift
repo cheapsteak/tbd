@@ -20,7 +20,7 @@ import Testing
 /// get skipped changes with each repaint — the holes appear to move.
 ///
 /// tmux `capture-pane`, which this render replaces for machine reads, returns
-/// spaces. So does the app-side serializer (`TerminalCellWalk`). This suite
+/// spaces. So does the styled capture (`GhosttyScreenProjection.styledCapture`). This suite
 /// pins the daemon's renderer to the same projection.
 ///
 /// It exercises the production path rather than a copy of it: `ingest` feeds

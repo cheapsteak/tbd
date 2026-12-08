@@ -82,8 +82,8 @@ struct TerminalCommitLatencyProbeTests {
             probe.recordFramePresented(at: now)
         }
 
-        /// A view asked to draw that bails before painting — SwiftTerm's
-        /// `draw` has early returns before its frame-presented hook.
+        /// A view asked to draw that bails before painting, so its
+        /// frame-presented hook never runs.
         func drawWithoutPainting(isOnScreen: Bool = true) {
             probe.recordDrawWillBegin(at: now, isOnScreen: isOnScreen)
         }

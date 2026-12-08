@@ -54,8 +54,8 @@ public enum HolderInputTiming {
     /// unclosed paste is a bug somewhere else in the stack, and losing the
     /// injection on top of it would compound the failure instead of surfacing
     /// it. Two seconds is an enormous margin — a legitimate paste closes
-    /// within one or a few main-actor turns, because SwiftTerm emits its start
-    /// marker, payload and end marker back-to-back.
+    /// within one or a few main-actor turns, because the terminal emits its
+    /// start marker, payload and end marker back-to-back.
     ///
     /// Shortening this is **not** an alternative way to satisfy the invariant
     /// above: the write on expiry is itself a controlled instance of the
@@ -151,7 +151,7 @@ public enum HolderInputTiming {
     ///
     /// **It is a ceiling on waiting, not on work.** A modes-only request makes
     /// the answering viewer read a handful of properties —
-    /// `TerminalScreenProjection.project` returns before it walks the buffer
+    /// `GhosttyScreenProjection.project` returns before it walks the buffer
     /// when no lines are asked for — so what this bound covers is scheduling
     /// and the sidecar round trip, not a projection. That is what makes it
     /// generous rather than tight.

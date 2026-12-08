@@ -74,8 +74,8 @@ struct SidecarScreenFramingTests {
     }
 
     /// The depth cap is the contract's "it must not vary by who is looking":
-    /// a viewer's SwiftTerm retains more scrollback than the daemon's emulator,
-    /// so a request that forwarded `--lines 10000` verbatim would answer the
+    /// a viewer's terminal keeps scrollback to its own depth, not the daemon
+    /// emulator's, so a request that forwarded `--lines 10000` verbatim would answer the
     /// same question differently depending on whether anybody had the session
     /// open. Enforced in the initializer so no minting site can forget it.
     @Test("a requested depth is clamped to the daemon's retained depth")

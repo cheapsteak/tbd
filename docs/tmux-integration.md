@@ -25,8 +25,8 @@ design record and as tmux reference.
 ## Architecture: One Linked Window Per Viewer + Direct PTY
 
 Each terminal panel in TBD gets its own tmux client attached to a **private
-session holding exactly one linked window**. SwiftTerm connects to the PTY
-natively — no protocol parsing needed.
+session holding exactly one linked window**. The panel's terminal connects to
+the PTY natively — no protocol parsing needed.
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -67,8 +67,8 @@ current-window pointer.
    a stray `/tmp` shell alongside the window it wanted. `kill-window -a -t
    <session>:@<id>` — kill everything except the target — is base-index
    independent.
-4. **SwiftTerm** spawns `tmux -u attach -t tbd-view-<uuid>` in a native PTY via
-   `LocalProcess`
+4. **The panel's terminal** spawns `tmux -u attach -t tbd-view-<uuid>` in a
+   native PTY
 5. **On hide**: `tmux kill-session -t tbd-view-<uuid>` — the viewer session
    dies; the window survives because `main` still holds it, and so does
    `main` itself
@@ -90,8 +90,8 @@ The app's `TmuxBridge` built the command for each step.
   cannot move any other viewer, and cannot move `main`.
 - **Session persistence.** `main` survives app restarts, and tmux keeps all
   scrollback.
-- **Native PTY.** SwiftTerm works exactly as designed: input, output and resize
-  all go through the terminal driver.
+- **Native PTY.** The terminal works exactly as designed: input, output and
+  resize all go through the terminal driver.
 
 ### Not session groups
 
@@ -238,7 +238,6 @@ the window alive.
 - [tmux Getting Started Wiki](https://github.com/tmux/tmux/wiki/Getting-Started) — covers session groups, window management
 - [Ghostty control mode request](https://github.com/ghostty-org/ghostty/issues/1935) — discussion of challenges
 - [Windows Terminal control mode request](https://github.com/microsoft/terminal/issues/5612) — more discussion of challenges
-- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) — the terminal emulator library we use
 - [tmux man page](https://man.openbsd.org/tmux.1) — authoritative reference
 
 ## What sending into a tmux pane taught

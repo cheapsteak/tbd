@@ -159,11 +159,10 @@ public struct GhosttyTerminalState {
     }
 
     /// The active area as text, one line per row through `lineText(_:)`, with trailing empty rows
-    /// dropped: the libghostty twin of `TerminalScreenProjection.viewportLines(of:)`, which the
-    /// daemon's holder emulator renders a session's screen with. Empty when closed.
+    /// dropped. The daemon's holder emulator renders a session's screen with it. Empty when closed.
     ///
-    /// `lineText(_:)` trims trailing spaces, written ones included, where SwiftTerm's projection
-    /// keeps a space a program wrote.
+    /// `lineText(_:)` trims trailing spaces, written ones included, where
+    /// `GhosttyScreenProjection.rowText` keeps a space a program wrote.
     package func viewportLines() -> [String] {
         guard raw != nil else { return [] }
         var lines = (0..<rows).map { lineText($0) }

@@ -6,17 +6,16 @@ import TBDGhosttyShaderTypes
 import TestSupport
 import Testing
 
-/// Faint (SGR 2) text as SwiftTerm draws it. SwiftTerm's Core Graphics and Metal renderers both
-/// take the text colour from `dimmedColor(towards:)`: each sRGB channel the mean of the text's and
-/// the cell's background's, opaque. The text colour is the one after the inverse swap and the bold
-/// brightening, and the background is the cell's own after the swap, the default background when
-/// it has none. The default underline and the strikethrough take the dimmed colour; an SGR 58
-/// underline colour does not.
+/// Faint (SGR 2) text. Its colour is the text colour dimmed towards the cell's background: each
+/// sRGB channel the mean of the text's and the background's, opaque. The text colour is the one
+/// after the inverse swap and the bold brightening, and the background is the cell's own after the
+/// swap, the default background when it has none. The default underline and the strikethrough take
+/// the dimmed colour; an SGR 58 underline colour does not.
 ///
-/// SwiftTerm blends in floating point, so where a channel's two values sum to an odd number its
-/// mean falls between two 8-bit values. A drawn channel matches when it is within half a step of
-/// the exact mean, which is the nearest any 8-bit colour comes; where the sum is even that is the
-/// mean exactly. `aTruecolourPairWithEvenSumsIsDimmedExactly` spells one result out in full.
+/// Where a channel's two values sum to an odd number, the exact mean falls between two 8-bit
+/// values. A drawn channel matches when it is within half a step of the exact mean, which is the
+/// nearest any 8-bit colour comes; where the sum is even that is the mean exactly.
+/// `aTruecolourPairWithEvenSumsIsDimmedExactly` spells one result out in full.
 ///
 /// Main actor, because a `FontSet` is built there.
 @Suite(.fastPassBounded)
@@ -39,7 +38,7 @@ struct FaintTextTests {
                        text: .rgb(200, 100, 50), background: .rgb(20, 40, 60)),
         FaintColorCase(sgr: "2;38;2;255;0;0", text: .rgb(255, 0, 0), background: .defaultBackground),
     ])
-    func faintTextIsDrawnInSwiftTermsColour(_ given: FaintColorCase) throws {
+    func faintTextIsDrawnInTheDimmedColour(_ given: FaintColorCase) throws {
         try withOneCellFrame("\u{1b}[\(given.sgr)mX") { surface in
             let colors = surface.colors
             let glyph = try #require(glyphAtOrigin(surface), "no glyph was built for the X")
@@ -51,7 +50,7 @@ struct FaintTextTests {
             #expect(cellBackground == background,
                     "SGR \(given.sgr) background is \(hex(cellBackground)), not \(given.background), \(hex(background))")
             let drawn: UInt32 = glyph.color
-            #expect(isSwiftTermsDim(drawn, of: text, towards: background),
+            #expect(isFaintBlend(drawn, of: text, towards: background),
                     "SGR \(given.sgr) text is \(hex(drawn)), not \(given.text) \(hex(text)) dimmed towards \(given.background) \(hex(background)), \(halfSum(text, background))")
         }
     }
@@ -69,21 +68,21 @@ struct FaintTextTests {
 
     // MARK: - Decorations
 
-    /// The underline and the strikethrough of faint text take the dimmed colour, as in SwiftTerm,
-    /// unless SGR 58 gives the underline a colour of its own, which is drawn undimmed (and, under
-    /// bold, brightened). The text is dimmed in every case.
+    /// The underline and the strikethrough of faint text take the dimmed colour, unless SGR 58
+    /// gives the underline a colour of its own, which is drawn undimmed (and, under bold,
+    /// brightened). The text is dimmed in every case.
     @Test(arguments: [
         FaintDecorationCase(sgr: "2;4", style: .underline, color: .defaultForeground, isDimmed: true),
         FaintDecorationCase(sgr: "2;9", style: .strikethrough, color: .defaultForeground, isDimmed: true),
         FaintDecorationCase(sgr: "2;4;58;5;1", style: .underline, color: .palette(1), isDimmed: false),
         FaintDecorationCase(sgr: "1;2;4;58;5;1", style: .underline, color: .palette(9), isDimmed: false),
     ])
-    func aFaintCellsDecorationsAreDrawnInSwiftTermsColour(_ given: FaintDecorationCase) throws {
+    func aFaintCellsDecorationsAreDrawnInTheDimmedColour(_ given: FaintDecorationCase) throws {
         try withOneCellFrame("\u{1b}[\(given.sgr)mX") { surface in
             let colors = surface.colors
             let glyph = try #require(glyphAtOrigin(surface), "no glyph was built for the X")
             let text: UInt32 = glyph.color
-            #expect(isSwiftTermsDim(text, of: colors.foreground, towards: colors.background),
+            #expect(isFaintBlend(text, of: colors.foreground, towards: colors.background),
                     "SGR \(given.sgr) text is \(hex(text)), not the default foreground dimmed, \(halfSum(colors.foreground, colors.background))")
 
             let rectStyle = given.style.rectStyle
@@ -92,7 +91,7 @@ struct FaintTextTests {
             let drawn: UInt32 = rect.color
             let color: UInt32 = given.color.packed(colors)
             if given.isDimmed {
-                #expect(isSwiftTermsDim(drawn, of: color, towards: colors.background),
+                #expect(isFaintBlend(drawn, of: color, towards: colors.background),
                         "SGR \(given.sgr) \(given.style) is \(hex(drawn)), not \(given.color) dimmed, \(halfSum(color, colors.background))")
             } else {
                 #expect(drawn == color,
@@ -104,8 +103,8 @@ struct FaintTextTests {
     // MARK: - Selection and colour glyphs
 
     /// A selected faint cell dims towards its own background, not the selection colour drawn over
-    /// it. The libghostty engine keeps a selected cell's text colour (SwiftTerm draws selected text
-    /// in its selected-text colour instead), so the dim follows the cell, not the selection.
+    /// it. The terminal keeps a selected cell's text colour, so the dim follows the cell, not the
+    /// selection.
     @Test func aSelectedFaintCellDimsTowardsItsOwnBackground() throws {
         let tint: UInt32 = 0xFF56_3412
         try withOneCellFrame("\u{1b}[2;31;44mX", selectionTint: tint) { surface in
@@ -117,14 +116,14 @@ struct FaintTextTests {
             let drawn: UInt32 = glyph.color
             let text: UInt32 = colors.palette[1]
             let cellBackground: UInt32 = colors.palette[4]
-            #expect(isSwiftTermsDim(drawn, of: text, towards: cellBackground),
+            #expect(isFaintBlend(drawn, of: text, towards: cellBackground),
                     "the selected faint text is \(hex(drawn)), not palette 1 dimmed towards palette 4, \(halfSum(text, cellBackground))")
-            #expect(!isSwiftTermsDim(drawn, of: text, towards: tint),
+            #expect(!isFaintBlend(drawn, of: text, towards: tint),
                     "the selected faint text \(hex(drawn)) was dimmed towards the selection colour")
         }
     }
 
-    /// A faint colour glyph draws at full alpha. SwiftTerm dims the text colour, which does not
+    /// A faint colour glyph draws at full alpha. Faint dims the text colour, which does not
     /// tint a colour glyph, and the shader multiplies a colour glyph by the instance's alpha, so
     /// the instance colour has to stay opaque.
     @Test func aFaintColourGlyphIsDrawnAtFullAlpha() throws {
@@ -203,7 +202,7 @@ struct FaintColorCase: Sendable, CustomTestStringConvertible {
     var testDescription: String { "SGR \(sgr)" }
 }
 
-/// One SGR sequence and the colour SwiftTerm draws its decoration in.
+/// One SGR sequence and the colour its decoration is drawn in.
 struct FaintDecorationCase: Sendable, CustomTestStringConvertible {
     enum Style: Sendable, CustomStringConvertible {
         case underline
@@ -234,9 +233,9 @@ struct FaintDecorationCase: Sendable, CustomTestStringConvertible {
     var testDescription: String { "SGR \(sgr)" }
 }
 
-/// Whether `drawn` is SwiftTerm's faint blend of `text` towards `background`: opaque, and each
-/// channel within half a step of the exact mean of the two.
-private func isSwiftTermsDim(_ drawn: UInt32, of text: UInt32, towards background: UInt32) -> Bool {
+/// Whether `drawn` is the faint blend of `text` towards `background`: opaque, and each channel
+/// within half a step of the exact mean of the two.
+private func isFaintBlend(_ drawn: UInt32, of text: UInt32, towards background: UInt32) -> Bool {
     guard drawn >> 24 == 0xFF else { return false }
     let shifts: [UInt32] = [0, 8, 16]
     return shifts.allSatisfy { shift in

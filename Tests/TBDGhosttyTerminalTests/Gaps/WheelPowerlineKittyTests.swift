@@ -124,7 +124,7 @@ struct WheelPowerlineKittyTests {
         }
     }
 
-    /// A new terminal has alternate scroll on, as Ghostty and SwiftTerm do, so `less` scrolls by wheel
+    /// A new terminal has alternate scroll on, as Ghostty does, so `less` scrolls by wheel
     /// without asking. Through the view, a classic wheel's notch is one arrow key whatever its
     /// delta, which carries the wheel's acceleration rather than a row count.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
@@ -192,18 +192,18 @@ struct WheelPowerlineKittyTests {
         #expect(recorder.sent == [cursorUp], "after the reversal, 1.1 lines up sent \(recorder.sent), from \(describe(up))")
     }
 
-    /// On the primary screen the wheel moves the viewport as far as SwiftTerm's `scrollWheel` (at
-    /// the pinned fedbcac) moves its scrollback, so shell scrollback is as fast in either engine.
-    /// The expected lines are SwiftTerm's formula worked by hand, not this view's arithmetic.
+    /// On the primary screen the wheel moves the viewport by its own delta, so shell scrollback
+    /// scrolls as fast as the system's wheel acceleration makes it. The expected lines are the
+    /// formula below worked by hand, not this view's arithmetic.
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, noMetalDevice))
-    func theViewportScrollsAtSwiftTermsWheelSpeed() throws {
+    func theViewportScrollsByTheWheelsDelta() throws {
         let (terminal, view, recorder) = try makeView()
         terminal.feed(text: (0..<60).map { "line \($0)\r\n" }.joined())
         let line = Double(view.cellSize.height)
-        // SwiftTerm, positive = up: a notch scrolls `Int(scrollingDeltaY.rounded())` lines, or one
-        // line its way when that rounds to 0, and empties the bank. Precise points add to the bank,
-        // and `Int(bank / cellHeight)` lines are taken from it; a reversal nets against it.
-        let steps: [(deltaY: Double, precise: Bool, phase: WheelPhase, swiftTermLines: Int)] = [
+        // Positive = up: a notch scrolls `Int(scrollingDeltaY.rounded())` lines, or one line its
+        // way when that rounds to 0, and empties the bank. Precise points add to the bank, and
+        // `Int(bank / cellHeight)` lines are taken from it; a reversal nets against it.
+        let steps: [(deltaY: Double, precise: Bool, phase: WheelPhase, expectedLines: Int)] = [
             (1, false, .unphased, 1),
             (0.3, false, .unphased, 1),
             (2.5, false, .unphased, 3),
@@ -218,8 +218,8 @@ struct WheelPowerlineKittyTests {
             let before = try scrollMetrics(of: terminal).offset
             let outcome = Self.wheel(view, deltaY: step.deltaY, precise: step.precise, phase: step.phase, at: Double(index))
             let moved = try scrollMetrics(of: terminal).offset - before
-            #expect(moved == -step.swiftTermLines,
-                    "deltaY \(step.deltaY) moved the viewport \(moved) rows, SwiftTerm \(-step.swiftTermLines): \(describe(outcome))")
+            #expect(moved == -step.expectedLines,
+                    "deltaY \(step.deltaY) moved the viewport \(moved) rows, not \(-step.expectedLines): \(describe(outcome))")
         }
         #expect(recorder.sent.isEmpty, "scrolling the primary screen sent \(recorder.sent)")
     }

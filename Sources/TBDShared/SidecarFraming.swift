@@ -13,7 +13,7 @@ import Foundation
 /// `.screenRequest` (daemon → app) and `.screenReply` (app → daemon) are the
 /// read direction of the same arrangement: the daemon asks the store that
 /// currently holds a session's pty what is on its screen, and the app answers
-/// from its live SwiftTerm. They carry JSON and no raw bytes, so they use
+/// from its live terminal. They carry JSON and no raw bytes, so they use
 /// `.injectionAck`'s plain-JSON payload shape rather than the tagged
 /// sub-format.
 ///
@@ -80,7 +80,7 @@ public struct SidecarInjectionAck: Codable, Sendable, Equatable {
 /// instead of mistaken for a current answer.
 ///
 /// **The depth is capped by the daemon, not chosen by the reader.** A viewer's
-/// SwiftTerm can retain far more scrollback than the daemon's emulator does, so
+/// terminal keeps scrollback to its own depth, not the daemon's emulator's, so
 /// forwarding a reader's `--lines N` verbatim would make the same question
 /// answer differently depending on who happened to be looking at the session —
 /// a contract that varies by observer. The initializer therefore takes the
@@ -91,7 +91,7 @@ public struct SidecarScreenRequest: Codable, Sendable, Equatable {
     public let terminalID: UUID
     public let requestID: UUID
     /// How many lines of scrollback-plus-viewport to project, already clamped.
-    /// Zero means a modes-only reading: `TerminalScreenProjection.project`
+    /// Zero means a modes-only reading: `GhosttyScreenProjection.project`
     /// returns before it walks the buffer, so the app reads a handful of
     /// properties and the reply is a few hundred bytes. The saving is the walk,
     /// not the bytes — the oracle asks this before composing every message to
