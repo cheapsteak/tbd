@@ -22,9 +22,9 @@ struct TerminalEngineInputTests {
 
     // MARK: - Option as Meta
 
-    /// Neither engine is told what Option does: SwiftTerm's `optionAsMetaKey`
-    /// and `GhosttyTerminalView.optionAsMeta` both default to true, and this
-    /// pins that the engines leave them there. The libghostty view reads keys
+    /// The engine is not told what Option does:
+    /// `GhosttyTerminalView.optionAsMeta` defaults to true, and this pins
+    /// that the engine leaves it there. The libghostty view reads keys
     /// through a fixed layout and an input method that commits what it is
     /// handed, because no input method runs in a test process and the
     /// machine's layout is not the test's business.

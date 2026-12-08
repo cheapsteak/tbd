@@ -154,7 +154,7 @@ public enum ProgramStatusPayload: Sendable, Equatable {
 }
 
 /// Pure parser for OSC 7501 data (the bytes after `7501;`, terminator
-/// excluded — the terminator is SwiftTerm's concern).
+/// excluded — the terminator is the emulator's concern).
 public enum ProgramStatusParser {
     /// nil = rejected (empty, not UTF-8, no `state` key).
     public static func parse<S: Sequence>(_ data: S) -> ProgramStatusPayload? where S.Element == UInt8 {

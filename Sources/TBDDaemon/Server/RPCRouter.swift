@@ -379,7 +379,7 @@ public final class RPCRouter: Sendable {
     nonisolated(unsafe) var holderInjectionCourier: HolderInjectionCourier?
 
     /// Answers a machine read of a holder-backed session from whichever store
-    /// is live — the daemon's emulator while detached, a viewer's SwiftTerm
+    /// is live — the daemon's emulator while detached, a viewer's terminal
     /// while attached. Set by `Daemon` after construction, beside the registry
     /// and the courier it is built from.
     ///

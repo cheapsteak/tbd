@@ -326,9 +326,8 @@ struct BoldAndItalicTests {
 
     // MARK: - Colour
 
-    /// Bold text is drawn in the colour SwiftTerm draws it in. SwiftTerm, with `useBrightColors`
-    /// on as TBD leaves it, moves palette entries 0 to 6 to their bright twins 8 to 14 for bold
-    /// text, and changes nothing else: not palette 7, not a bright or 256-colour entry, not the
+    /// Bold text is drawn bright: palette entries 0 to 6 move to their bright twins 8 to 14, and
+    /// nothing else changes: not palette 7, not a bright or 256-colour entry, not the
     /// default foreground, and never the background. Under SGR 7 it is the colour the text takes
     /// after the swap that brightens.
     @Test(arguments: [
@@ -346,7 +345,7 @@ struct BoldAndItalicTests {
         BoldColorCase(sgr: "1;7;32", text: .defaultBackground, background: .palette(2)),
         BoldColorCase(sgr: "1;7;44", text: .palette(12), background: .defaultForeground),
     ])
-    func boldTextIsDrawnInSwiftTermsColour(_ given: BoldColorCase) throws {
+    func boldTextIsDrawnInItsBrightColour(_ given: BoldColorCase) throws {
         try withOneCellFrame("\u{1b}[\(given.sgr)mX") { surface in
             let colors = surface.colors
             let anchored = surface.glyphInstances().first { $0.gridPos.x == 0 && $0.gridPos.y == 0 }
@@ -362,15 +361,14 @@ struct BoldAndItalicTests {
         }
     }
 
-    /// A bold cell's underline colour (SGR 58) brightens by the same rule as its text, as in
-    /// SwiftTerm.
+    /// A bold cell's underline colour (SGR 58) brightens by the same rule as its text.
     @Test(arguments: [
         BoldColorCase(sgr: "4;58;5;1", text: .palette(1), background: .defaultBackground),
         BoldColorCase(sgr: "1;4;58;5;1", text: .palette(9), background: .defaultBackground),
         BoldColorCase(sgr: "1;4;58;5;7", text: .palette(7), background: .defaultBackground),
         BoldColorCase(sgr: "1;4;58;5;9", text: .palette(9), background: .defaultBackground),
     ])
-    func aBoldCellsUnderlineIsDrawnInSwiftTermsColour(_ given: BoldColorCase) throws {
+    func aBoldCellsUnderlineIsDrawnInItsBrightColour(_ given: BoldColorCase) throws {
         try withOneCellFrame("\u{1b}[\(given.sgr)mX") { surface in
             let underline = surface.rowRects.first?.first {
                 $0.style == UInt32(TKZ_RECT_STYLE_UNDERLINE_SINGLE)
@@ -423,7 +421,7 @@ enum DrawnColor: Sendable, Hashable, CustomStringConvertible {
     }
 }
 
-/// One SGR sequence and the colours SwiftTerm draws a cell of it in.
+/// One SGR sequence and the colours a cell of it is drawn in.
 struct BoldColorCase: Sendable, CustomTestStringConvertible {
     let sgr: String
     /// The text's colour, or for the underline cases the underline's.

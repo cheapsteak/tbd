@@ -28,7 +28,7 @@ struct HolderDaemonStore: Sendable {
 /// place that decision lives.
 ///
 /// The pty-holder transport has two stores: the daemon's retained emulator
-/// while a session is detached, a viewer's SwiftTerm while it is attached
+/// while a session is detached, a viewer's terminal while it is attached
 /// (`docs/specs/2026-08-30-pty-holder-session-transport-design.md`). Before
 /// this type, every consumer asked the daemon's reader and got whatever it had
 /// — which is right while detached and a frozen screen while attached. This is
@@ -153,7 +153,7 @@ struct HolderScreenResolver: Sendable {
     /// rather than a read's:
     ///
     /// - **It asks for no lines, and that is a real saving rather than a
-    ///   smaller reply.** `lines: 0` makes `TerminalScreenProjection.project`
+    ///   smaller reply.** `lines: 0` makes `GhosttyScreenProjection.project`
     ///   return before it walks the buffer, so the answering viewer reads a
     ///   handful of properties instead of calling `rowText` once per retained
     ///   row — on its main actor, under the terminal lock, inside the bound

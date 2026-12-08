@@ -4,8 +4,8 @@ import Testing
 @testable import TBDGhosttyTerminal
 import TestSupport
 
-/// A libghostty terminal paints selected text in the theme's selection colour, as SwiftTerm does,
-/// and an open terminal follows a theme change. Without it every theme got a white tint at 20%,
+/// A libghostty terminal paints selected text in the theme's selection colour, and an open terminal
+/// follows a theme change. Without it every theme got a white tint at 20%,
 /// which a light theme's background hides. Every store is an isolated suite; `.standard` is the
 /// developer's real plist.
 @MainActor

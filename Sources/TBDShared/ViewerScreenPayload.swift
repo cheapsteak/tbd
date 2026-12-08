@@ -4,7 +4,7 @@ import Foundation
 /// terminal it is holding, and nothing it cannot.
 ///
 /// The pty-holder transport has two stores, and while a viewer is attached its
-/// SwiftTerm is the live one
+/// terminal is the live one
 /// (`docs/specs/2026-08-30-pty-holder-session-transport-design.md`). When a
 /// machine read or the input path needs that store, the daemon asks for it over
 /// the FD sidecar and the app answers with this — **not** with a
@@ -28,15 +28,14 @@ import Foundation
 ///
 /// So the app sends what it can see and the daemon stamps the rest.
 ///
-/// ## Cursor visibility is the one fact a viewer answer cannot promise
+/// ## Cursor visibility is the one fact a viewer answer does not observe
 ///
-/// `DECTCEM` is not readable from any public SwiftTerm property. The daemon's
-/// emulator gets it by implementing `showCursor`/`hideCursor` on its own
-/// `TerminalDelegate`; the app's view *is* SwiftTerm's `TerminalView`, which
-/// implements that protocol itself and forwards neither to a view delegate. The
-/// one remaining route — a `DECRQM 25` probe — is forbidden against a live
-/// parser, because an `ESC` fed into a terminal whose last chunk ended
-/// mid-sequence aborts the child's pending sequence.
+/// The app reads its terminal through `TerminalScreenReader`, which does not
+/// carry `DECTCEM`. libghostty holds the mode, and the daemon's emulator reports
+/// it (`GhosttyTerminalState.isCursorVisible`), but the app's reader does not
+/// expose it. Asking the terminal instead — a `DECRQM 25` probe — is forbidden
+/// against a live parser, because an `ESC` fed into a terminal whose last chunk
+/// ended mid-sequence aborts the child's pending sequence.
 ///
 /// So a viewer answer reports the **mode default** (`DECTCEM` is set, the
 /// cursor is shown) and says so on `cursorVisibleObserved`, which is the same
@@ -48,7 +47,7 @@ import Foundation
 public struct ViewerScreenPayload: Codable, Sendable, Equatable {
     /// The requested tail of scrollback plus the viewport, one entry per row,
     /// right-trimmed, with trailing blank rows dropped — produced by
-    /// `TerminalScreenProjection`, the same walk the daemon's own emulator
+    /// `GhosttyScreenProjection`, the same walk the daemon's own emulator
     /// uses, so the two stores project identically by construction.
     public let lines: [String]
     /// The index in `lines` of the viewport's first row. `TerminalScreen`'s
@@ -62,8 +61,8 @@ public struct ViewerScreenPayload: Codable, Sendable, Equatable {
     /// unless `cursorVisibleObserved` is true.** See the type's doc.
     public let cursorVisible: Bool
     /// Whether `cursorVisible` is an observation rather than the `DECTCEM`
-    /// default. A viewer answer sends `false`, structurally, for as long as
-    /// SwiftTerm's `TerminalView` keeps `showCursor`/`hideCursor` to itself.
+    /// default. A viewer answer sends `false` for as long as the app's
+    /// `TerminalScreenReader` does not carry the cursor's visibility.
     public let cursorVisibleObserved: Bool
     public let columns: Int
     public let rows: Int

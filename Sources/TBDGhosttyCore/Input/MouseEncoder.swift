@@ -513,12 +513,11 @@ final class MouseEncoder {
 
         switch wheelRoute(terminal: terminal) {
         case .alternateScroll:
-            // Arrow keys here match SwiftTerm's own view, and are what makes the wheel work in
-            // less and vim. The app has its own policy for these events, which drops them where
-            // arrow keys typed into an agent's composer would recall its history. Its scroll
-            // monitor (`ScrollWheelAccumulator`) sits in front of the terminal view on every
-            // transport, and once this engine is wired in it will sit in front of this view
-            // too, so the app's policy applies there and this path is the view's own fallback.
+            // Arrow keys here are what makes the wheel work in less and vim. The app has its own
+            // policy for these events, which drops them where arrow keys typed into an agent's
+            // composer would recall its history. Its scroll monitor (`ScrollWheelAccumulator`)
+            // sits in front of the terminal view on every transport, so the app's policy applies
+            // there and this path is the view's own fallback.
             let state = GhosttyTerminalState(raw: terminal)
             guard state.mode(Self.alternateScrollMode) else { return .none }
             let key = Self.alternateScrollKey(
@@ -548,7 +547,7 @@ final class MouseEncoder {
 
     // MARK: Alternate scroll
 
-    /// DEC private mode 1007, alternate scroll. On in a new terminal, as in Ghostty and SwiftTerm.
+    /// DEC private mode 1007, alternate scroll. On in a new terminal, as in Ghostty.
     static let alternateScrollMode: UInt16 = 1007
     /// DEC private mode 1, DECCKM: the cursor keys send `ESC O A` rather than `ESC [ A`.
     static let applicationCursorKeysMode: UInt16 = 1

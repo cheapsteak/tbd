@@ -61,7 +61,8 @@ struct TerminalEngineCommandHoverTests {
     }
 
     /// A program that wraps its own lines, as an editor or a TUI does, ends the row with a newline
-    /// and indents the next. SwiftTerm still reads the two rows as one line, and so as one URL.
+    /// and indents the next. The link detection still reads the two rows as one line, and so as one
+    /// URL.
     @Test("a ⌘-hover on a URL its program wrapped underlines it on both rows",
           arguments: TerminalEngineFactory.availableKinds)
     func hardWrappedURL(kind: TerminalEngineKind) async throws {
@@ -81,9 +82,9 @@ struct TerminalEngineCommandHoverTests {
         #expect(underlined == expected, "\(kind): \(underlined)")
     }
 
-    /// The pointer arrives over the URL first and stays; Command goes down after. libghostty-only:
-    /// the SwiftTerm view reads where the pointer is from the window server, which a test cannot
-    /// move, where the libghostty one asks its mouse controller's `pointerLocation`.
+    /// The pointer arrives over the URL first and stays; Command goes down after. The view asks its
+    /// mouse controller's `pointerLocation` where the pointer is, which the test sets, because a
+    /// test cannot move the window server's pointer.
     @Test("pressing Command over a URL underlines it with no move, and letting go clears it",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func commandWithNoMove() async throws {
@@ -111,7 +112,6 @@ struct TerminalEngineCommandHoverTests {
     /// terminal reads under its lock. Moves come at the display's rate, so the text is read once
     /// for each screen, a move onto another cell asks the host about it from that read, and a move
     /// within the cell asked about last asks nothing. A screen that changed is read again.
-    /// libghostty-only: the SwiftTerm view reads its own buffer.
     @Test("⌘-hover moves read each screen once, and a move within a cell asks nothing",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func movesReadEachScreenOnce() async throws {
@@ -151,8 +151,6 @@ struct TerminalEngineCommandHoverTests {
     /// on other rows leaves the underline, even on the row directly below when the URL stops short
     /// of its own row's end and so cannot run on into it. Output over its row takes it away, rather
     /// than leave it under text that is no longer the link, and the next move looks again.
-    /// libghostty-only: the SwiftTerm view keeps its underline on the rows of its buffer whatever
-    /// is written there.
     @Test("output over a ⌘-hovered URL clears its underline, and output elsewhere keeps it",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func outputUnderAStillPointer() async throws {
@@ -184,7 +182,6 @@ struct TerminalEngineCommandHoverTests {
     /// renderer draws a program's dotted underline over the same cells: as thick as the font's
     /// underline, centred on its position. Where those edges would fall between device pixels, as
     /// an odd thickness centred there puts them, the line sits half a pixel lower, edges whole.
-    /// libghostty-only: the SwiftTerm view draws its own.
     @Test("a ⌘-hover underline sits at the font's underline position, where the renderer draws a dotted underline",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func underlineSitsAtTheFontsUnderline() async throws {
@@ -250,7 +247,6 @@ struct TerminalEngineCommandHoverTests {
 
     /// Dotted as the renderer draws a program's SGR 4:4 underline: flat-ended (butt) dots as long
     /// as the line is thick, with gaps as long, the first dot at the link's first cell.
-    /// libghostty-only: the SwiftTerm view draws its own.
     @Test("a ⌘-hover underline is dotted, its dots and gaps as long as it is thick",
           .enabled(if: EngineTestSupport.canBuildGhostty, EngineTestSupport.noMetalDevice))
     func underlineIsDotted() async throws {
@@ -316,8 +312,8 @@ struct TerminalEngineCommandHoverTests {
     }
 
     /// A bare file name in the worktree and a pull request number both open on a ⌘-click, through
-    /// TBD's matcher, but SwiftTerm's detection finds no link in either, so neither engine
-    /// underlines them. The ⌘-click on the file after is the control: TBD's matcher finds it.
+    /// TBD's matcher, but the link detection finds no link in either, so the hover underlines
+    /// neither. The ⌘-click on the file after is the control: TBD's matcher finds it.
     @Test("a ⌘-hover underlines nothing only TBD's own matcher finds",
           arguments: TerminalEngineFactory.availableKinds)
     func matcherTargetsAreNotUnderlined(kind: TerminalEngineKind) async throws {

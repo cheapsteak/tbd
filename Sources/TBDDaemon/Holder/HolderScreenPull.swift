@@ -11,7 +11,7 @@ import os
 /// clock, and a late answer that is **counted, logged and dropped** rather than
 /// applied. Where the courier asks "did you write these bytes", this asks "what
 /// does your terminal look like" — and the two sit on opposite sides of the
-/// same fact, that while a viewer is attached the app's SwiftTerm is the live
+/// same fact, that while a viewer is attached the app's terminal is the live
 /// store and the daemon's retained emulator is frozen
 /// (`docs/specs/2026-08-30-pty-holder-session-transport-design.md`,
 /// `docs/specs/2026-09-05-child-as-contract-party-design.md`).
@@ -179,7 +179,7 @@ actor HolderScreenPull {
     ///
     /// - Parameter lines: how many lines of scrollback-plus-viewport the
     ///   caller wants. `0` is a modes-only reading: the shared projection's
-    ///   `TerminalScreenProjection.project` returns before walking the buffer,
+    ///   `GhosttyScreenProjection.project` returns before walking the buffer,
     ///   so the app does no per-row work at all — which is the point, not the
     ///   smaller reply.
     /// - Parameter retainedScrollbackLines: the daemon's own retained depth.

@@ -52,10 +52,10 @@ struct ScrollWheelReportsTests {
     // MARK: - Claim semantics (carried over unchanged from `wheelReports`)
 
     /// Regression for the composer-draft-wiping bug (#840): before mouse
-    /// reporting is on, a wheel event over the ALTERNATE screen used to be
-    /// handed back to AppKit unclaimed, where SwiftTerm's fallback turned it
+    /// reporting is on, a wheel event over the ALTERNATE screen handed back
+    /// unclaimed reaches the terminal view's alternate scroll, which turns it
     /// into Up/Down arrow keys — keystrokes that land on whatever is
-    /// attached, wiping an in-progress draft. It must now be claimed (so it
+    /// attached, wiping an in-progress draft. It must be claimed (so it
     /// never reaches that fallback) and dropped (there is no reporting
     /// session to forward it to). `claim == false` here would reopen #840.
     @Test("mouse reporting off, alternate screen: claimed and dropped, never handed to the arrow-key fallback", arguments: [false, true])
@@ -66,7 +66,7 @@ struct ScrollWheelReportsTests {
     }
 
     /// Regression for the opposite failure: an ordinary shell prompt sits on
-    /// the NORMAL screen without mouse reporting, and relies on SwiftTerm's
+    /// the NORMAL screen without mouse reporting, and relies on the terminal's
     /// own local scrollback to handle wheel motion. Claiming here would
     /// silently kill scrollback for every plain shell tab. `claim == true`
     /// here would reintroduce that regression.
@@ -239,9 +239,8 @@ struct ScrollWheelReportsTests {
         #expect(next.lines == 0)
     }
 
-    /// Mirrors SwiftTerm's handler: motion that arrives while there is no
-    /// reporting session is not banked and handed to the first event after
-    /// reporting comes back.
+    /// Motion that arrives while there is no reporting session is not banked
+    /// and handed to the first event after reporting comes back.
     @Test("an event with mouse reporting off discards the banked remainder")
     func reportingOffDiscardsRemainder() {
         var wheel = Wheel()

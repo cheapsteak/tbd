@@ -1,6 +1,7 @@
 // Adapted from tkzmux c961533 Sources/TkzTerminalView/TerminalMetalView.swift, TkzTerminalView.swift and DisplayLinkDriver.swift (MIT, see LICENSE-tkzmux.txt).
 // Dropping a frame at the GPU's limits, rather than blocking, adapted from termio 8196587 Shared/Sources/TermioStream/TermiodStreamRenderer.swift (MIT, see LICENSE-termio.txt).
-// `LeadingEdgePolicy`, drawing output at once after a quiet refresh interval, follows Alacritty's `FrameTimer::compute_timeout` (alacritty/src/display/mod.rs, Apache-2.0 or MIT) and SwiftTerm's `FrameDriver.tickAfterResumeIfDue` (Sources/SwiftTerm/Apple/FrameDriver.swift, MIT). Its small-output check is an idea from kitty and iTerm2 (GPL); no code comes from either.
+// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza) b4db5b0, FrameDriver.swift tickAfterResumeIfDue
+// `LeadingEdgePolicy`, drawing output at once after a quiet refresh interval, follows that function and Alacritty's `FrameTimer::compute_timeout` (alacritty/src/display/mod.rs, Apache-2.0 or MIT). Its small-output check is an idea from kitty and iTerm2 (GPL); no code comes from either.
 // GhosttyTerminalView — the NSView one libghostty terminal is drawn into.
 //
 // Responsibilities, and nothing else:
@@ -519,7 +520,7 @@ public final class GhosttyTerminalView: NSView {
     public var acceptsActivatingClick = true
 
     /// Whether Option acts as Meta (Option-b sends `ESC b`) rather than typing the layout's
-    /// character (`∫`). On by default, as in SwiftTerm, so Option-Backspace deletes a word. Off is
+    /// character (`∫`). On by default, so Option-Backspace deletes a word. Off is
     /// the macOS text default, and the only setting under which dead keys work.
     public var optionAsMeta: Bool {
         get { inputController.optionAsAlt != .never }
@@ -684,7 +685,6 @@ public final class GhosttyTerminalView: NSView {
         // Theme colours are sRGB values. Tagged, Core Animation colour-matches the drawable to the
         // display as it does a layer-backed view's backing store; untagged (nil), the bytes are
         // taken as the display's own gamut and look oversaturated on a wide-gamut (P3) display.
-        // SwiftTerm's Metal layer is tagged the same way.
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer.framebufferOnly = true
         // 3, not 2: with `presentsWithTransaction` during a live resize the present is synchronous
@@ -1044,7 +1044,7 @@ public final class GhosttyTerminalView: NSView {
         } else if window == nil {
             // A view outside a window gets no layout pass and no display tick, so nothing else
             // would hand the terminal its new size. A host that sizes the view before it joins a
-            // window hears `onSizeChanged` at once, as it would from SwiftTerm.
+            // window hears `onSizeChanged` at once.
             applyPendingGridResize()
         } else {
             needsLayout = true
@@ -1452,8 +1452,8 @@ public final class GhosttyTerminalView: NSView {
         mouseController.copySelection()
     }
 
-    /// Edit > Select All (⌘A): everything on the screen, scrollback included, as SwiftTerm selects
-    /// it. Nothing reaches the program.
+    /// Edit > Select All (⌘A): everything on the screen, scrollback included. Nothing reaches the
+    /// program.
     public override func selectAll(_ sender: Any?) {
         if terminal.selectAll() { requestFrame() }
     }
@@ -1466,7 +1466,7 @@ public final class GhosttyTerminalView: NSView {
     // MARK: - Drop
 
     /// Text a drop produced, such as the shell-quoted paths of dropped files. It is sent as
-    /// typed, unbracketed, as SwiftTerm sends a drop. Split from `performDragOperation` so a
+    /// typed, unbracketed. Split from `performDragOperation` so a
     /// test can drive it: `NSDraggingInfo` cannot be built in one.
     public func deliverDroppedText(_ text: String) {
         guard !text.isEmpty else { return }
@@ -1532,7 +1532,7 @@ public final class GhosttyTerminalView: NSView {
         return hit === self || hit.isDescendant(of: self)
     }
 
-    /// A ⌘ key arrives here only once no menu item took it, and SwiftTerm's view consumes it then,
+    /// A ⌘ key arrives here only once no menu item took it, and the view consumes it then,
     /// sending what the macOS key bindings make of it (`handleCommandKeyDown`).
     public override func keyDown(with event: NSEvent) {
         if forward(event) || inputController.handleCommandKeyDown(event) { return }
@@ -1577,7 +1577,7 @@ public final class GhosttyTerminalView: NSView {
 
     /// What the left press under way opens at its release, read at its mouse-down: the OSC 8 link
     /// under it, or a link the host found in its text (`GhosttyCommandClickOutcome.opensOnRelease`).
-    /// It opens only if the press ends as a click with ⌘ still held, as in SwiftTerm. A drag drops
+    /// It opens only if the press ends as a click with ⌘ still held. A drag drops
     /// it: any drag of a press the view passed on, which selects text, or a move of more than
     /// `commandDragThreshold` from where a press the view consumed went down.
     private var opensOnRelease: (@MainActor () -> Void)?
@@ -1586,7 +1586,7 @@ public final class GhosttyTerminalView: NSView {
     private var pressLocation: CGPoint = .zero
 
     /// How far, in points, the pointer may move during a ⌘-press the view consumed before the
-    /// press counts as a drag and opens nothing. The SwiftTerm panel view uses the same.
+    /// press counts as a drag and opens nothing.
     private static let commandDragThreshold: CGFloat = 3
 
     public override func mouseDown(with event: NSEvent) {
@@ -1657,8 +1657,8 @@ public final class GhosttyTerminalView: NSView {
             return
         }
         // Only a ⌘-press holds an opener, and the view passes a ⌘-press on to the selection, so any
-        // drag here ends the click and opens nothing, as a selection drag does in SwiftTerm, even
-        // once focus loss has ended the selection.
+        // drag here ends the click and opens nothing, as a selection drag does, even once focus
+        // loss has ended the selection.
         opensOnRelease = nil
         if !forward(event) { super.mouseDragged(with: event) }
     }

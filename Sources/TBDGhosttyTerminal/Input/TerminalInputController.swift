@@ -84,8 +84,8 @@ final class TerminalInputController {
         _ = view.inputContext?.handleEvent(event)
     }
 
-    /// How the Option key behaves. `.both` by default, as in SwiftTerm, which the app's terminals
-    /// have always used: Option-b sends `ESC b` and Option-Backspace deletes a word. `.never` types
+    /// How the Option key behaves. `.both` by default: Option-b sends `ESC b` and
+    /// Option-Backspace deletes a word. `.never` types
     /// the layout's character instead, and is the only setting under which dead keys work
     /// (Option+u, u → `ü`). The view's `optionAsMeta` drives it.
     var optionAsAlt: OptionAsAlt = .both
@@ -194,7 +194,7 @@ final class TerminalInputController {
 
     private func handleKeyDown(_ event: NSEvent, in view: GhosttyTerminalView) -> Bool {
         // The text-editing shortcuts come first, ⌘ ones included, so they win over any menu item
-        // with the same key, as they do in SwiftTerm, where `performKeyEquivalent` takes them.
+        // with the same key.
         if isKeyTarget(view), let editing = Self.naturalTextEditing(
             for: event, onAlternateScreen: view.terminal.withLocked({ $0.isAlternateScreen })) {
             if !event.isARepeat { textEditingPresses[event.keyCode] = editing }
@@ -319,16 +319,15 @@ final class TerminalInputController {
         }
     }
 
-    /// PageUp and PageDown on their own, as SwiftTerm's view handles them. Returns true when this
-    /// took the key; false sends it on to the key encoder.
+    /// PageUp and PageDown on their own. Returns true when this took the key; false sends it on to
+    /// the key encoder.
     ///
     /// * While the program has made neither key its own (no Kitty flags, normal cursor keys with
     ///   DECCKM off, the primary screen), the viewport scrolls a page and nothing is sent.
     /// * Otherwise the program gets `CSI 5 ~` or `CSI 6 ~`.
-    /// * Option held while it is not Meta counts as no modifier, as SwiftTerm counts it, and the
-    ///   key pages the viewport under DECCKM too, as SwiftTerm's `pageUp()` does. Where the key
-    ///   goes to the program (alternate screen, Kitty flags), the key encoder would add Alt, so
-    ///   this sends it without.
+    /// * Option held while it is not Meta counts as no modifier, and the key pages the viewport
+    ///   under DECCKM too. Where the key goes to the program (alternate screen, Kitty flags), the
+    ///   key encoder would add Alt, so this sends it without.
     /// * With Shift, Control, ⌘ or Option-as-Meta held, the key encoder sends the modified key.
     private func handlePageKey(_ event: NSEvent, in view: GhosttyTerminalView) -> Bool {
         let key = MacKeyCodes.key(forVirtualKeyCode: event.keyCode)
@@ -351,13 +350,13 @@ final class TerminalInputController {
 
     /// A ⌘ key that reached `keyDown`: no menu item and no text-editing shortcut took it.
     ///
-    /// SwiftTerm hands such a key to the macOS key bindings, and this does what they do there:
+    /// This does what the macOS key bindings do with such a key:
     ///
     /// * ⌘. is `cancelOperation:`, which sends Escape: `ESC`, or Escape with Super under Kitty
     ///   flags.
     /// * ⌘⌥O switches Option between Meta and the layout's characters.
     /// * Under Kitty flags, a function key goes to the program with Super among its modifiers:
-    ///   ⌘↑ is `CSI 1;9A`. Without them it sends nothing, as in SwiftTerm.
+    ///   ⌘↑ is `CSI 1;9A`. Without them it sends nothing.
     /// * Any other ⌘ key sends nothing, and is consumed, so it does not beep.
     ///
     /// Only `keyDown` calls this, never `performKeyEquivalent`, so a menu item sees the key first.
@@ -383,7 +382,7 @@ final class TerminalInputController {
             return true
         }
         var mods = Self.modifiers(from: event.modifierFlags)
-        // SwiftTerm counts Option as a modifier only while it is Meta.
+        // Option counts as a modifier only while it is Meta.
         if !optionAsAlt.applies(to: mods) { mods.subtract([.alt, .altRight]) }
         let action: KeyPress.Action = event.isARepeat ? .repeated : .press
         let press = KeyPress(action: action, key: isCancel ? GHOSTTY_KEY_ESCAPE : key, mods: mods)
@@ -391,9 +390,9 @@ final class TerminalInputController {
         return true
     }
 
-    /// The keys SwiftTerm encodes as function keys: the arrows, Home, End, Page Up and Down,
-    /// forward Delete, the F keys and the keypad. Not Help, the Mac key libghostty calls Insert:
-    /// it types `NSHelpFunctionKey`, which SwiftTerm does not encode.
+    /// The keys a ⌘ chord sends as function keys: the arrows, Home, End, Page Up and Down, forward
+    /// Delete, the F keys and the keypad. Not Help, the Mac key libghostty calls Insert: it types
+    /// `NSHelpFunctionKey`, which is not encoded.
     static func isFunctionKey(_ key: GhosttyKey) -> Bool {
         switch key {
         case GHOSTTY_KEY_ARROW_UP, GHOSTTY_KEY_ARROW_DOWN, GHOSTTY_KEY_ARROW_LEFT, GHOSTTY_KEY_ARROW_RIGHT,
@@ -713,8 +712,8 @@ final class TerminalInputController {
     /// modifier) is normal and returns false.
     ///
     /// - Parameter scrollsToBottom: true for a typed key, which brings a viewport the user scrolled
-    ///   back down to the cursor before the bytes go out, as SwiftTerm and every other terminal
-    ///   do. A modifier on its own, a release, and the image chord of a ⌘V do not.
+    ///   back down to the cursor before the bytes go out, as terminals do. A modifier on its own,
+    ///   a release, and the image chord of a ⌘V do not.
     @discardableResult
     private func send(_ press: KeyPress, scrollsToBottom: Bool = false) -> Bool {
         guard let view else { return false }

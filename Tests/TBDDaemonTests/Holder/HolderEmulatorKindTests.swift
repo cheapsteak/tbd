@@ -10,8 +10,8 @@ import Testing
 /// The daemon builds one emulator, libghostty-vt's. When libghostty cannot
 /// make a terminal there is nothing to fall back to, so the reader's
 /// initializer throws, and the registry closes the pty it was handed rather
-/// than leak it. Design: `docs/specs/2026-11-13-swiftterm-retirement-design.md`
-/// ("D – SwiftTerm goes").
+/// than leak it. Design:
+/// `docs/specs/2026-11-13-swiftterm-retirement-design.md`, section D.
 @Suite struct HolderEmulatorKindTests {
 
     // MARK: - The kind builds its emulator

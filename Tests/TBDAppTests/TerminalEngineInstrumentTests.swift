@@ -7,15 +7,13 @@ import TBDGhosttyTerminal
 import TBDShared
 import TestSupport
 
-/// The draw instruments reach both engines: the engine's own draw-start and
+/// The draw instruments reach the engine: its own draw-start and
 /// frame-presented hooks, and the latency tap, which reports how long a fed
 /// chunk waited for the draw that showed it.
 ///
-/// Each engine's view is mounted in an ordered-front window far off every
-/// display. A SwiftTerm frame is drawn with `display()`, falling back to the
-/// window's own display pass; a libghostty frame with `drawFrameNow()`, whose
-/// view is told its window is visible, because an offscreen window's display
-/// link never runs. Metal's present is the one step no test can force: an
+/// The engine's view is mounted in an ordered-front window far off every
+/// display. A frame is drawn with `drawFrameNow()`, whose view is told its
+/// window is visible, because an offscreen window's display link never runs. Metal's present is the one step no test can force: an
 /// offscreen window's drawable may never be reported presented, so a missing
 /// libghostty present is recorded as a known issue and the engine's wiring of
 /// the view's hook is checked by calling it directly.
@@ -119,8 +117,8 @@ struct TerminalEngineInstrumentTests {
     }
 
     /// Draws `engine`'s view until `condition` holds, bounded. Synchronous: a
-    /// SwiftTerm draw and a libghostty encode both run their hooks before they
-    /// return, and the window's own display pass runs on a run-loop turn.
+    /// libghostty encode runs its hooks before it returns, and the window's own
+    /// display pass runs on a run-loop turn.
     private static func drawFrame(of engine: any TerminalEngine, until condition: () -> Bool) -> Bool {
         let view = engine.view
         return RunLoopPump.until {

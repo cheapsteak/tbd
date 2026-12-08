@@ -284,16 +284,15 @@ package final class KeyEncoder {
         }
     }
 
-    /// The bytes SwiftTerm sends for Shift-Enter and Shift-Escape, in place of the xterm form
-    /// libghostty sends for them, for a program that asked for neither Kitty flags nor xterm's
-    /// modifyOtherKeys.
+    /// The plain key for Shift-Enter and Shift-Escape, in place of the xterm form libghostty sends
+    /// for them, for a program that asked for neither Kitty flags nor xterm's modifyOtherKeys.
     ///
     /// libghostty's legacy table sends Shift-Enter as `CSI 27;2;13~` and Shift-Escape as
-    /// `CSI 27;2;27~` whatever the program asked for. SwiftTerm sends the plain key, because macOS
+    /// `CSI 27;2;27~` whatever the program asked for. This sends the plain key, because macOS
     /// binds Shift-Return to the same `insertNewline:` as Return and Shift-Escape to the same
     /// `cancelOperation:` as Escape; a shell sent the CSI form prints `27;2;13~`. With Alt held too
-    /// (`CSI 27;4;…~`) an ESC goes before the key, as SwiftTerm sends it while Option is Meta, and
-    /// as libghostty sends Alt-Enter whatever Option is.
+    /// (`CSI 27;4;…~`) an ESC goes before the key, as Option sends one while it is Meta, and as
+    /// libghostty sends Alt-Enter whatever Option is.
     ///
     /// Only the parsing: the caller still checks modifyOtherKeys level 2, under which the CSI form
     /// is what the program asked for.
@@ -344,7 +343,7 @@ package final class KeyEncoder {
     ///     tell it from Ctrl-letter. Only a program that set Kitty flags reads that form, so these go
     ///     out as the letter's control byte, which every program reads.
     ///
-    /// xterm, Terminal.app and SwiftTerm send the control byte in both cases, and so does this.
+    /// xterm and Terminal.app send the control byte in both cases, and so does this.
     /// Only those exact forms are replaced, and only while the program has set no Kitty flags:
     ///   * Under Kitty flags, the CSI u is what the program asked for.
     ///   * Under xterm's modifyOtherKeys 2, libghostty sends `CSI 27;5;105~`, which the program

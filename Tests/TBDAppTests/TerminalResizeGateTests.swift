@@ -6,8 +6,9 @@ import Testing
 /// holder attach carry no untested conditional — the size gate lives here, one
 /// assertion per branch (CLAUDE.md gated-branch rule).
 ///
-/// The floor is `TerminalGeometryLimits`: SwiftTerm emits transient tiny sizes
-/// mid-layout, and none of them should reach the daemon as a `pane.resize`.
+/// The floor is `TerminalGeometryLimits`: a terminal view can report transient
+/// tiny sizes mid-layout, and none of them should reach the daemon as a
+/// `pane.resize`.
 @Suite("TerminalResizeGate.shouldSend")
 struct TerminalResizeGateTests {
     @Test("below the floor → do not send")

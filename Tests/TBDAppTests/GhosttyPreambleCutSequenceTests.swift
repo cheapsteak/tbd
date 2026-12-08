@@ -12,8 +12,6 @@ import TestSupport
 ///
 /// Each absence has a positive control: the same bytes fed into an engine that skips
 /// `prepareForPreamble`, or the same CAN fed live, produce the effect the absence rules out.
-///
-/// libghostty only: the CAN is libghostty's, and SwiftTerm's `prepareForPreamble()` does nothing.
 @MainActor
 @Suite("libghostty preamble after a cut sequence", .fastPassBounded)
 struct GhosttyPreambleCutSequenceTests {

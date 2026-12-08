@@ -1,12 +1,13 @@
-// The detach handback from a libghostty terminal: bytes that rebuild its screen in the daemon's
-// SwiftTerm emulator, the way `TerminalSnapshotWriter` does for a SwiftTerm viewer.
+// A libghostty terminal's screen as bytes that rebuild it in another libghostty terminal: the
+// handback a detaching viewer sends the daemon's emulator, and the snapshot the daemon's emulator
+// sends an attaching viewer.
 //
 // The bytes come from libghostty's own VT formatter, which already writes the modes, tab stops,
 // screen contents, scrolling region and cursor state of the active screen. What this file adds is
 // what the formatter cannot do alone: the primary screen behind an alternate one, a scrollback cap,
 // a reset prelude for a receiver that was used before, reorderings inside the formatter's modes
-// that a SwiftTerm receiver would otherwise read differently, and the bytes of a sequence the
-// terminal was left inside, so the receiver finishes it from the live stream. The composition is
+// that a receiver would otherwise read differently from the live terminal, and the bytes of a
+// sequence the terminal was left inside, so the receiver finishes it from the live stream. The composition is
 // adapted from the libghostty proof of concept's `formatterComposed`
 // (spikes/libghostty-vt/check/Sources/vtcheck/Handover.swift on branch spike/libghostty-vt-poc).
 import Foundation
@@ -61,8 +62,9 @@ public enum GhosttySnapshotWriter {
     private static let esc = "\u{1b}"
 
     /// Supersedes whatever state the receiver was in, so a receiver that was used before reads the
-    /// handback as a fresh one would. `TerminalSnapshotWriter.resetPrelude`, plus the modes,
-    /// charsets and protection the formatter can set but the SwiftTerm writer never does.
+    /// handback as a fresh one would: it leaves the alternate screen, resets the margins, the
+    /// scrolling region, the modes below, the charsets, protection and the pen, and erases the
+    /// screen and the scrollback.
     ///
     /// Package-visible for the daemon's holder emulator, which hands it to an attaching viewer
     /// alone when a snapshot cannot be written: it is how every snapshot opens, so the viewer is
@@ -122,35 +124,28 @@ public enum GhosttySnapshotWriter {
     /// without an opener the receiver reads its rest as text, base64 on the screen and in the
     /// scrollback.
     ///
-    /// The opener is an unknown OSC. SwiftTerm ends an OSC on BEL, on ESC (as ST begins), or on CAN
-    /// or SUB, so it takes in the rest of an OSC that ends with BEL or ST and of a DCS, APC, SOS or
-    /// PM, which end with ST. It hands the unknown code to its OSC observers, none of which acts on
-    /// 9999, and shows nothing.
+    /// The opener is an unknown OSC. libghostty ends an OSC on BEL, on ESC (as ST begins), or on
+    /// CAN or SUB, so the receiver takes in the rest of an OSC that ends with BEL or ST and of a
+    /// DCS, APC, SOS or PM, which end with ST. libghostty stops reading an OSC whose number it does
+    /// not implement, so the receiver drops the rest as it arrives, keeps none of it, dispatches
+    /// nothing and shows nothing.
     ///
     /// One opener serves every kind of sequence, because nothing at the handback says which kind is
     /// open: libghostty names a string's kind only in the stops of `ghostty_terminal_vt_write_until`
-    /// while bytes are written, and the terminal is fed with `ghostty_terminal_vt_write`. A DCS
-    /// opener would cost less, since SwiftTerm drops a DCS it cannot read without buffering it, such
-    /// as one whose parameters start with a colon. But SwiftTerm passes BEL through a DCS, and SOS
-    /// and PM ignore it, so either would take in the output after an OSC that ends with BEL, up to
-    /// the next ESC, and OSC 52 and 1337 payloads often end that way.
+    /// while bytes are written, and the terminal is fed with `ghostty_terminal_vt_write`. A DCS, SOS
+    /// or PM opener would not do: libghostty passes BEL through a DCS and reads it as content in an
+    /// SOS or PM, so any of them would take in the output after an OSC that ends with BEL, up to the
+    /// next ESC, and OSC 52 and 1337 payloads often end that way.
     ///
     /// Known limits:
-    /// - **Cost.** SwiftTerm buffers an OSC payload without a limit and grows the buffer to the
-    ///   exact size on every run of bytes it reads, so the rest of a sequence megabytes long is
-    ///   copied again on each read, a cost that grows with the square of its length, under the
-    ///   daemon's lock. The buffer keeps its capacity after the OSC ends. SwiftTerm pays as much for
-    ///   any OSC or APC that long; for the rest of a DCS it would have dropped, it is extra.
     /// - **A BEL in a DCS or APC rest.** libghostty ends only an OSC on BEL. A DCS or APC rest that
     ///   holds one ends the opener there, and what follows the BEL prints.
-    /// - **The 8-bit ST.** SwiftTerm, like libghostty, reads 0x9C inside an OSC as content, so the
-    ///   opener does not end on it. libghostty does end an APC, SOS or PM on 0x9C, so after one that
-    ///   ends that way the opener takes in the output up to the next ESC or BEL.
-    /// - **The next attach.** The opener lasts only until a viewer attaches again. The daemon's
-    ///   attach preamble asks its live SwiftTerm emulator for each mode with DECRQM, fed into it as
-    ///   `CSI ? Pd $ p`, and on an alternate screen also feeds it `?1049l` and a repaint. The first
-    ///   ESC of those ends the opener, so if the program is still writing the sequence when a
-    ///   viewer attaches, the rest after that point prints as text.
+    /// - **The 8-bit ST.** libghostty reads 0x9C inside an OSC as content, so the opener does not
+    ///   end on it, but it does end an APC, SOS or PM on 0x9C. After one that ends that way the
+    ///   opener takes in the output up to the next ESC or BEL.
+    /// - **The next hand-over.** The receiver stays inside the opener until the rest ends. A
+    ///   handback or snapshot it writes before then ends inside the open sequence too, so the next
+    ///   receiver drops the rest as well.
     package static let overlongSequenceSink: [UInt8] = Array("\u{1b}]9999;".utf8)
 
     /// Whether a handback written now would end with `overlongSequenceSink`: the terminal stopped
@@ -176,10 +171,10 @@ public enum GhosttySnapshotWriter {
                 // Its ESC cancels any sequence the clone was left inside, which nothing reads after.
                 // On a screen entered with `?47h` or `?1047h` it puts back a cursor DECSC saved, or
                 // the defaults, where the program's own `?47l` or `?1047l` would carry the
-                // alternate screen's cursor over. A SwiftTerm receiver never shows the difference:
-                // its `?47l` and `?1047l` carry its alternate cursor over too, and its pen and
-                // charsets belong to neither screen, so after the switch they are the alternate
-                // screen's.
+                // alternate screen's cursor over. The receiver never shows the difference: its
+                // `?47l` and `?1047l` copy the alternate screen's cursor, pen included, to the
+                // primary, and every switch carries the charsets over, so after the program's
+                // switch they are the alternate screen's there as in the live terminal.
                 clone.feed(Array("\(esc)[?1049l".utf8))
                 // The origin mode saved with the primary's cursor. It is set before the primary is
                 // written, where the full-screen region makes it move nothing, so a receiver's
@@ -265,11 +260,12 @@ public enum GhosttySnapshotWriter {
         var liveOrigin: Bool
     }
 
-    /// The modes run at the head of the formatter's output, reordered for a SwiftTerm receiver.
+    /// The modes run at the head of the formatter's output, reordered so the receiver ends up as
+    /// the live terminal is.
     ///
     /// The formatter writes every mode that differs from its default, in its own enum order, before
-    /// the tab stops (`CSI 3 g`) and the contents. A SwiftTerm receiver reads four things in that
-    /// run differently from libghostty:
+    /// the tab stops (`CSI 3 g`) and the contents. Written as it stands, that run would leave the
+    /// receiver different from the live terminal in four ways:
     /// 1. One mouse tracking mode and one report encoding are in effect, the ones set last, but
     ///    libghostty's table keeps a mode set when a later one replaces it, and the run writes them
     ///    in number order. After `?1003h ?1000h` the receiver would track any motion, and after
@@ -278,8 +274,7 @@ public enum GhosttySnapshotWriter {
     /// 2. Autowrap off and insert mode change how the contents print. The formatter writes a soft
     ///    wrapped line as one run, which lays out only with autowrap on, and its contents and its
     ///    pending-wrap cursor assume a printed character replaces the cell under it. So `?7l` and
-    ///    `CSI 4 h` go after everything the formatter writes. That also lands `?45h` while
-    ///    autowrap is on, which SwiftTerm needs: it refuses reverse wrap while autowrap is off.
+    ///    `CSI 4 h` go after everything the formatter writes.
     /// 3. The switch modes say nothing about which screen is active. libghostty's `?47`, `?1047`
     ///    and `?1049` each set or reset only their own bit, so a `?1049h` from the daemon's
     ///    preamble stays set after the program leaves with `?47l` or `?1047l`, and the run would
@@ -288,14 +283,13 @@ public enum GhosttySnapshotWriter {
     ///    starts with one `?1049h`. Whichever mode the program entered with, `?1049h` is the one to
     ///    write: it saves the primary cursor the handback wrote for a `?1049l` to put back, and a
     ///    receiver's `?47l` and `?1047l` carry its alternate cursor over whatever it saved.
-    /// 4. On an alternate screen, SwiftTerm shows the cursor on every switch, and it saves origin
-    ///    mode, autowrap, reverse wrap and DECLRMM with the cursor on `?1049h` and puts them back on
-    ///    `?1049l`. libghostty keeps one value of each of the last three for both screens and saves
-    ///    only origin mode with its cursor, so it has no record of the primary's other three.
-    ///    Written before the switch, the alternate screen's values would be saved as the primary's,
-    ///    and stay after the program left. So every mode comes after the switch: `?25l` hides the
-    ///    cursor the switch showed, and the receiver saves the primary's origin mode, put back from
-    ///    libghostty's saved cursor, and the prelude's defaults for the other three.
+    /// 4. On an alternate screen, the receiver's `?1049h` saves origin mode with the primary's
+    ///    cursor, for the program's `?1049l` to put back. Written before the switch, the alternate
+    ///    screen's origin mode would be saved as the primary's, and stay after the program left. So
+    ///    every mode comes after the switch, and the receiver saves the primary's origin mode, put
+    ///    back from libghostty's saved cursor. libghostty keeps one value of autowrap, reverse wrap
+    ///    and DECLRMM for both screens and saves none of them with the cursor, so those three end
+    ///    up the same on either side of the switch.
     /// A run that does not parse as mode tokens is written as the formatter wrote it.
     static func reorderModes(_ formatted: [UInt8], live: VtTerminal, alternate: AlternateEntry?) -> [UInt8] {
         let tabClear: [UInt8] = Array("\u{1b}[3g".utf8)

@@ -20,14 +20,13 @@
 // hold it. Colour glyphs are bitmaps and unaffected.
 //
 // It is off by default, as Ghostty's own `font-thicken` is. TBD's "Thin strokes" setting, on by
-// default, is what decides it: thin strokes leave it off, and turning thin strokes off turns it on,
-// just as SwiftTerm turns CoreGraphics font smoothing off and on for the same setting. With it on, a
-// 2x screenshot shows every stroke about one device pixel heavier than SwiftTerm's thin strokes,
-// with a grey fringe, and beside a SwiftTerm terminal that reads as soft, non-Retina text.
+// default, is what decides it: thin strokes leave it off, and turning thin strokes off turns it on.
+// With it on, a 2x screenshot shows every stroke about one device pixel heavier than with thin
+// strokes, with a grey fringe, which reads as soft, non-Retina text.
 //
 // Known gap with it on: CoreGraphics dilates a glyph by an amount that depends on the text colour,
-// and this context draws every glyph with a white fill. Light text matches SwiftTerm's smoothed
-// text; dark text comes out heavier than SwiftTerm's.
+// and this context draws every glyph with a white fill. Light text comes out as CoreGraphics smooths
+// it in its own colour; dark text comes out heavier.
 
 import CoreGraphics
 import CoreText
@@ -67,8 +66,7 @@ final class GlyphRasterizer {
     let thicken: Bool
 
     // sRGB, the colour space the Metal layer is tagged with, so a colour glyph's pixels are converted
-    // once, by Core Animation, and not first into a device space as well. SwiftTerm's Metal glyph
-    // rasterizer draws into sRGB too.
+    // once, by Core Animation, and not first into a device space as well.
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     // Ignored for an alpha-only context, but Swift's CGContext initializer requires a non-nil space.
     private let grayColorSpace = CGColorSpaceCreateDeviceGray()
@@ -218,34 +216,34 @@ final class GlyphRasterizer {
     ///
     /// A wide glyph or a colour glyph is scaled to fit its cells whenever its ink overflows them.
     /// A narrow monochrome glyph, from the terminal's font or from a fallback font, is drawn at its
-    /// natural size, as SwiftTerm draws it: SwiftTerm fits only multi-cell glyphs, and Ghostty too
-    /// lets ordinary text overflow its rounded cell. With the cell width rounded to the nearest
-    /// pixel, `%&@` in Monaco 12 pt and `#WX_w~` in Menlo 12 pt have ink up to 0.6 px wider than
-    /// their 14 px cell at 2x, Menlo's italic `WX` and Monaco's fake bold reach further, and
-    /// fallback symbols such as `●` and `⧉` are wider still. Scaling them down would make them
-    /// smaller and softer than SwiftTerm draws them. The overhang is not clipped: the background
-    /// pass paints every cell before any glyph is drawn. Only ink more than twice its cell, which
-    /// takes a stack of combining marks or an outsized icon, is scaled, to keep its bitmap bounded.
+    /// natural size: only multi-cell glyphs are fitted, and Ghostty too lets ordinary text overflow
+    /// its rounded cell. With the cell width rounded to the nearest pixel, `%&@` in Monaco 12 pt
+    /// and `#WX_w~` in Menlo 12 pt have ink up to 0.6 px wider than their 14 px cell at 2x, Menlo's
+    /// italic `WX` and Monaco's fake bold reach further, and fallback symbols such as `●` and `⧉`
+    /// are wider still. Scaling them down would make them smaller and softer than their font draws
+    /// them. The overhang is not clipped: the background pass paints every cell before any glyph is
+    /// drawn. Only ink more than twice its cell, which takes a stack of combining marks or an
+    /// outsized icon, is scaled, to keep its bitmap bounded.
     ///
-    /// The allowance holds vertically too, because SwiftTerm leaves every one-cell glyph as drawn: a
-    /// narrow glyph taller than its row, such as stacked combining marks or a tall fallback symbol,
-    /// draws over the rows above and below it rather than being shrunk into its own.
+    /// The allowance holds vertically too, because every one-cell glyph is left as drawn: a narrow
+    /// glyph taller than its row, such as stacked combining marks or a tall fallback symbol, draws
+    /// over the rows above and below it rather than being shrunk into its own.
     ///
-    /// Colour glyphs are the one place this departs from SwiftTerm, which also draws a one-cell
-    /// emoji at its natural size: an emoji spilling over its neighbour reads as a rendering fault.
+    /// Colour glyphs are the exception: a one-cell emoji is fitted to its cell too, because an emoji
+    /// spilling over its neighbour reads as a rendering fault.
     static let narrowTextOverhang: CGFloat = 2
 
     /// How far right a wide cluster moves so that its advance, scaled by `scale`, plus a fake bold's
     /// `shift`, is centred in its `slotWidth`-pixel slot.
     ///
+    /// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza) b4db5b0, AppleTerminalView.swift GlyphSlotFit
+    ///
     /// Pinned to the slot's left edge, a CJK ideograph whose advance is narrower than its two cells
-    /// leaves all the slack on its right, a gap SwiftTerm calls the phantom gap. This splits it
-    /// evenly, as the horizontal half of SwiftTerm's `GlyphSlotFit` does (adapted from SwiftTerm,
-    /// MIT, Copyright (c) 2019-2026 Miguel de Icaza, Sources/SwiftTerm/Apple/AppleTerminalView.swift
-    /// at cheapsteak/SwiftTerm b4db5b0). Rounded to a whole pixel, because the pen sits on one and
-    /// the atlas is sampled without filtering. Narrow glyphs stay at their cell's left edge, as in
-    /// SwiftTerm. `GlyphSlotFit` also centres a scaled-down wide glyph vertically, which this does
-    /// not: a scaled wide glyph keeps its baseline.
+    /// leaves all the slack on its right, a phantom gap. This splits it evenly, as the horizontal
+    /// half of `GlyphSlotFit` does. Rounded to a whole pixel, because the pen sits on one and the
+    /// atlas is sampled without filtering. Narrow glyphs stay at their cell's left edge.
+    /// `GlyphSlotFit` also centres a scaled-down wide glyph vertically, which this does not: a
+    /// scaled wide glyph keeps its baseline.
     ///
     /// A fake bold's second draw reaches `shift` device pixels past the first, so its ink is that
     /// much wider than the scaled advance, and the two are centred together. Centred on the advance

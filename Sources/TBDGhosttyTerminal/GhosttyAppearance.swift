@@ -29,16 +29,16 @@ public struct GhosttyAppearance: @unchecked Sendable, Equatable {
     /// family, as when the family has no bold face or this font is a bold face, is drawn as a fake
     /// bold (see `FontSet`).
     public var font: NSFont
-    /// Draws glyphs at the font's own stroke weight, as SwiftTerm does with font smoothing off.
-    /// False draws them heavier, with CoreText's stem darkening (`GlyphRasterizer.thicken`), as
-    /// SwiftTerm does with font smoothing on. Changing it rebuilds the glyph atlas.
+    /// Draws glyphs at the font's own stroke weight, with font smoothing off. False draws them
+    /// heavier, with CoreText's stem darkening (`GlyphRasterizer.thicken`). Changing it rebuilds
+    /// the glyph atlas.
     public var thinStrokes: Bool
     public var foreground: RGB
     public var background: RGB
     public var cursor: RGB
-    /// The background of selected cells, in place of their own, as the theme's selection colour is
-    /// in SwiftTerm. Nil keeps `FrameBuilder.defaultSelectionColor`, a white tint, which shows on a
-    /// dark background and not on a light one.
+    /// The background of selected cells, in place of their own: the theme's selection colour. Nil
+    /// keeps `FrameBuilder.defaultSelectionColor`, a white tint, which shows on a dark background
+    /// and not on a light one.
     public var selection: RGB?
     /// The 256-colour palette. A shorter array sets the first entries and keeps libghostty's
     /// defaults for the rest; extra entries are ignored.

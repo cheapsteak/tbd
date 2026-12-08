@@ -34,7 +34,7 @@ struct HolderLockTests {
     ///
     /// The retry exists for somebody else's child, not for ours. Every test
     /// target links into one process and Swift Testing runs suites in
-    /// parallel; SwiftTerm's `startProcess` in the app suites is a `forkpty`,
+    /// parallel; the app suites' `PTYProcess` starts its child with `forkpty`,
     /// and a fork copies every open descriptor — O_CLOEXEC only drops it at
     /// the child's `exec`. `flock` lives on the open file description, so a
     /// sibling that forks between our `acquire` and our `release` holds this

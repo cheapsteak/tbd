@@ -18,8 +18,8 @@ extension Pipe {
     /// A `Pipe` whose two ends are both close-on-exec.
     ///
     /// `Pipe()` creates both descriptors inheritable, so any child another
-    /// thread starts through a path that closes nothing — a `forkpty`, such as
-    /// SwiftTerm's, or a `posix_spawn` without `POSIX_SPAWN_CLOEXEC_DEFAULT` —
+    /// thread starts through a path that closes nothing — a bare `forkpty`,
+    /// or a `posix_spawn` without `POSIX_SPAWN_CLOEXEC_DEFAULT` —
     /// while the pipe is open takes a copy of both ends. That is the same hazard
     /// `HolderSpawner.makeLaunchSocketPair` documents for the launch channel.
     /// For a pipe that feeds a child's stdin, the stray copy of the write end is

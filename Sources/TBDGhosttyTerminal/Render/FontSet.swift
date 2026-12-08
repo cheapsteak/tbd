@@ -148,8 +148,8 @@ final class FontSet {
 
     /// `font`'s sibling with `traits` added, or `nil` when its family has no such face.
     ///
-    /// The lookup is adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza,
-    /// Sources/SwiftTerm/Mac/MacTerminalView.swift `FontSet.init` at cheapsteak/SwiftTerm b4db5b0).
+    /// Adapted from SwiftTerm (MIT, Copyright (c) 2019-2026 Miguel de Icaza) b4db5b0, MacTerminalView.swift FontSet.init
+    ///
     /// `NSFontManager.convert(_:toHaveTrait:)` returns the font it was given, unchanged, when the
     /// family has no face with all of `traits`, so a converted font with the same PostScript name
     /// means there is none. CoreText's own trait lookup, `CTFontCreateCopyWithSymbolicTraits`, is
