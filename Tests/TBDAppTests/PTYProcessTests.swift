@@ -652,8 +652,9 @@ private final class PTYRecorder: PTYProcessDelegate, @unchecked Sendable {
 
 /// What a start that failed with ENXIO ("Device not configured") needs to be
 /// diagnosed on a repeat: the machine's pty limit, and how many pty devices
-/// exist. The start is still thrown, never retried or skipped; this only
-/// records the numbers beside it.
+/// exist. `startProcess` has already retried the ENXIO (`PTYAllocation`), so
+/// one that reaches here outlasted every attempt. The test throws it, never
+/// retrying or skipping; this only records the numbers beside it.
 private struct PTYDeviceDiagnostic: CustomStringConvertible {
     let step: String
     let ptmxMax: Int32?
@@ -672,8 +673,10 @@ private struct PTYDeviceDiagnostic: CustomStringConvertible {
 
     var description: String {
         let limit = ptmxMax.map(String.init) ?? "unreadable"
-        return "pty start failed with ENXIO at \(step): kern.tty.ptmx_max is \(limit), "
-            + "\(ttyDeviceCount) /dev/ttys* devices exist. No free pty device on this machine."
+        return "pty start failed with ENXIO at \(step) on every attempt: kern.tty.ptmx_max is "
+            + "\(limit), \(ttyDeviceCount) /dev/ttys* devices exist. A count near the limit means "
+            + "the machine ran out of ptys; one far below it means a pty number stayed in its "
+            + "revoke through every retry."
     }
 }
 

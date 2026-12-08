@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import os
+import TBDKernel
 
 private let logger = Logger(subsystem: "com.tbd.daemon", category: "BoundedProcessRunner")
 
@@ -504,8 +505,20 @@ func runBoundedProcess(
                 ws_col: PseudoTerminalGeometry.columns,
                 ws_xpixel: 0,
                 ws_ypixel: 0)
-            guard openpty(&primary, &replica, nil, &term, &size) == 0 else {
-                continuation.resume(throwing: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+            // `PTYAllocation` asks again when the pty number `openpty` picked
+            // is still being revoked.
+            let opened = PTYAllocation.retryingENXIO({
+                let result = openpty(&primary, &replica, nil, &term, &size)
+                return (result, result < 0 ? errno : 0)
+            }, onRetry: { attempt in
+                logger.debug(
+                    """
+                    openpty answered ENXIO on attempt \(attempt, privacy: .public) of \
+                    \(PTYAllocation.attempts, privacy: .public); its pty is still being revoked, retrying
+                    """)
+            })
+            guard opened.result == 0 else {
+                continuation.resume(throwing: POSIXError(POSIXErrorCode(rawValue: opened.errno) ?? .EIO))
                 return
             }
             // Non-blocking primary. `readAvailableRaw` runs on a GCD worker and
