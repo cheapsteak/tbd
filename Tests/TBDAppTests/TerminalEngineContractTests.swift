@@ -313,7 +313,7 @@ struct TerminalEngineContractTests {
     /// a coloured attribute open and its modes set. After `prepareForPreamble`,
     /// the preamble must leave it exactly as it leaves a fresh engine.
     /// `prepareForPreamble` ends any open sequence and resets the terminal,
-    /// both muted, and the handback opens with the snapshot writer's reset
+    /// both muted, and the attach preamble opens with the snapshot writer's reset
     /// prelude.
     @Test("prepareForPreamble on a reused engine gives the preamble a fresh screen",
           arguments: TerminalEngineFactory.availableKinds)
