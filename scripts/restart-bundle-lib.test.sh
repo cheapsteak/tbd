@@ -527,23 +527,23 @@ test_assemble_bundle_drops_a_stale_sidecar() {
 
 # The app binary is hard-linked into the .app, so `Bundle.main` is TBD.app and
 # a dependency that looks its own bundle up by name finds only what was staged
-# there. Staging just the app's own bundle is what left SwiftTerm's Metal
-# renderer without Shaders.metal and silently on CoreGraphics.
+# there. Staging just the app's own bundle would leave Highlightr without
+# highlight.min.js, and every code block silently without syntax colours.
 test_assemble_bundle_stages_every_dependency_resource_bundle() {
     local repo build bundle
     repo="$(mkrepo)"
     build="$repo/.build/release"
     mkbuild "$build"
-    mkdir -p "$build/SwiftTerm_SwiftTerm.bundle" "$build/OtherDep_OtherDep.bundle"
-    printf 'shaders' > "$build/SwiftTerm_SwiftTerm.bundle/Shaders.metal"
+    mkdir -p "$build/Highlightr_Highlightr.bundle" "$build/OtherDep_OtherDep.bundle"
+    printf 'hljs' > "$build/Highlightr_Highlightr.bundle/highlight.min.js"
     printf 'asset' > "$build/OtherDep_OtherDep.bundle/Asset.txt"
 
     assert_ok "assemble_app_bundle succeeds with several resource bundles" \
         assemble_app_bundle "$repo" "$build" "/usr/bin:/bin"
 
     bundle="$(bundle_dir_for_build "$build")"
-    assert_file "the bundle carrying the Metal shaders is staged" \
-        "$bundle/Contents/Resources/SwiftTerm_SwiftTerm.bundle/Shaders.metal"
+    assert_file "the bundle carrying the syntax highlighter is staged" \
+        "$bundle/Contents/Resources/Highlightr_Highlightr.bundle/highlight.min.js"
     assert_file "a second dependency bundle is staged too" \
         "$bundle/Contents/Resources/OtherDep_OtherDep.bundle/Asset.txt"
     # Copying everything must not come at the cost of the one bundle whose
@@ -557,9 +557,9 @@ test_assemble_bundle_skips_test_fixture_bundles() {
     repo="$(mkrepo)"
     build="$repo/.build/release"
     mkbuild "$build"
-    mkdir -p "$build/TBD_TBDAppTests.bundle" "$build/SwiftTerm_SwiftTerm.bundle"
+    mkdir -p "$build/TBD_TBDAppTests.bundle" "$build/Highlightr_Highlightr.bundle"
     printf 'fixture' > "$build/TBD_TBDAppTests.bundle/Fixture.json"
-    printf 'shaders' > "$build/SwiftTerm_SwiftTerm.bundle/Shaders.metal"
+    printf 'hljs' > "$build/Highlightr_Highlightr.bundle/highlight.min.js"
 
     assemble_app_bundle "$repo" "$build" "/usr/bin:/bin" >/dev/null 2>&1
 
@@ -569,7 +569,7 @@ test_assemble_bundle_skips_test_fixture_bundles() {
     # Paired with the exclusion so a copy loop that stages nothing at all
     # cannot pass this case by accident.
     assert_file "a real dependency bundle beside the fixture is still staged" \
-        "$bundle/Contents/Resources/SwiftTerm_SwiftTerm.bundle/Shaders.metal"
+        "$bundle/Contents/Resources/Highlightr_Highlightr.bundle/highlight.min.js"
 }
 
 test_assemble_bundle_clears_a_dropped_resource_bundle() {

@@ -287,15 +287,14 @@ assemble_app_bundle() {
     # absolute `.build/.../<Pkg>_<Target>.bundle` path baked in at compile time, which
     # happens to resolve on the machine that built the binary — so a missing
     # bundle looks fine here and breaks anywhere else. Code that probes for its
-    # bundle by name instead (SwiftTerm's Metal renderer does, deliberately,
+    # bundle by name instead (TBD's Highlightr fork does, deliberately,
     # because the generated accessor `fatalError`s) looks only at `Bundle.main`
     # — its `resourceURL` and its `bundleURL` — and finds nothing when the
     # bundle is staged nowhere. The app binary is hard-linked INTO the bundle,
-    # so `Bundle.main` is TBD.app, and `SwiftTerm_SwiftTerm.bundle`, which
-    # carries `Shaders.metal`, was not there. The result was `setUseMetal(true)`
-    # throwing `shaderSourceMissing` and the terminal quietly staying on
-    # CoreGraphics: a GPU renderer that reports itself unavailable on a machine
-    # with a GPU.
+    # so `Bundle.main` is TBD.app, and without `Highlightr_Highlightr.bundle`,
+    # which carries `highlight.min.js`, there, `Highlightr()` returns nil and
+    # every code block and diff shows without syntax colours, with nothing on
+    # screen saying why.
     #
     # Copying all of them is both shorter than naming two and the right
     # invariant: an .app must carry every resource bundle its executable may
