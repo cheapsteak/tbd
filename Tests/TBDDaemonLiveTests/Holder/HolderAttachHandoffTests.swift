@@ -778,9 +778,12 @@ private final class HeadlessReplay {
             cols: columns, rows: rows, scrollbackLines: 500, callbacks: GhosttyTerminalCallbacks())
     }
 
-    /// The preamble, fed muted, as the app's engine ingests a snapshot.
+    /// The preamble, fed muted, as the app's engine ingests a snapshot: after its CAN and full reset.
     func ingestSnapshot(_ data: Data) {
         terminal.isMuted = true
+        // The engine's `prepareForPreamble`: CAN ends any sequence in progress, then a full reset.
+        terminal.feed([UInt8]([0x18])[...])
+        terminal.reset()
         terminal.feed([UInt8](data)[...])
         terminal.isMuted = false
     }

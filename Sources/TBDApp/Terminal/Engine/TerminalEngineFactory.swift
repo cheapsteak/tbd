@@ -7,10 +7,8 @@ private let engineLogger = Logger(subsystem: "com.tbd.app", category: "terminalE
 /// A `.notice` line on `com.tbd.app` / `terminalEngine`: which engine a
 /// terminal was built on, or why it has none.
 ///
-/// `message` is the one place these words live.
-/// `scripts/diag/terminal-latency-probe.py` matches them word for word, and
-/// `TerminalEngineFactoryTests` pins them, so a change here must change the
-/// probe's patterns too.
+/// `message` is the one place these words live, and
+/// `TerminalEngineFactoryTests` pins them.
 enum TerminalEngineNotice: Equatable, Sendable {
     /// A terminal built on `kind`. `terminal` is its id, or "a local PTY".
     case active(TerminalEngineKind, terminal: String)

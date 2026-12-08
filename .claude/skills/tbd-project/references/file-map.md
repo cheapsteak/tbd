@@ -128,7 +128,7 @@ The bottom folder: code that several daemon folders share and that uses no other
 ### Holder/
 - `HolderSpawner.swift` — starts one `TBDHolder` per session, the launch request on a descriptor rather than argv, and handshakes over its rendezvous socket
 - `HolderRegistry.swift` — the single owner of every live `HolderReader`; re-adopts every live holder at daemon startup
-- `HolderReader.swift` — the daemon's drain loop and headless emulator for one holder-backed session (`HolderEmulator`: SwiftTerm or libghostty)
+- `HolderReader.swift` — the daemon's drain loop and headless emulator for one holder-backed session (`HolderEmulator`, backed by libghostty)
 - `HolderClient.swift` — the daemon's end of one holder's Unix socket
 - `HolderScreenResolver.swift` — answers `terminal.output` from whichever store is live: the daemon's reader, or the app's screen pulled over the fd sidecar
 - `HolderInjectionCourier.swift` — delivers a daemon-originated write to a session, through the app while a viewer holds the pty
