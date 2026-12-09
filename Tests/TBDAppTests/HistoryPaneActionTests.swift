@@ -185,9 +185,32 @@ extension HistoryPaneActionTests {
         #expect(fullReads.values.count == 2)
     }
 
+    /// Every bounded wait here spans at most one turn on the main actor. In the
+    /// app test pass the main thread is held by other tests' main-actor work
+    /// for 40–100 s at a time (Tests/CLAUDE.md, "Work that must stay on the
+    /// main actor turns it over"), so a wait spanning several turns can sit
+    /// behind several such holds and outlive its deadline. Both refreshes
+    /// start with `Task.immediate`, so neither costs a turn to begin. While
+    /// the older reply is held, its handler waits for the newer refresh's
+    /// requests one at a time, and each wait spans the single newer turn that
+    /// sends the next request. The newer held request's gate is released by
+    /// the older refresh's own task, in the turn the stale response lands in,
+    /// after it has captured the state the test asserts on.
+    @available(macOS 26, *)
     @Test("stale refresh responses cannot invalidate a newer transcript load",
           arguments: ["unavailable", "removed", "error", "closed"], [false, true])
     func overlappingRefreshKeepsNewerLoad(staleResult: String, afterTail: Bool) async throws {
+        struct Snapshot: Sendable {
+            var transcripts: [String: [TranscriptItem]]
+            var requestKeys: Set<String>
+            var loading: Set<String>
+            var incomplete: Set<String>
+            var selections: [UUID: String]
+            var sessionIDs: [String]?
+            var firstAvailable: Bool?
+            var closedHistories: [TerminalHistoryEntry]?
+            var listCallCount: Int
+        }
         let suite = TestDefaultsSuite("history-refresh-ownership")
         defer { suite.tearDown() }
         let worktreeID = UUID()
@@ -197,70 +220,91 @@ extension HistoryPaneActionTests {
         let tail: [TranscriptItem] = [.userPrompt(id: "tail", text: "Recent", timestamp: nil)]
         let full: [TranscriptItem] = [.userPrompt(id: "older", text: "Older", timestamp: nil)] + tail
         let oldStarted = FireRecorder<Int>()
-        let newerStarted = FireRecorder<Int>()
         let listCalls = FireRecorder<Int>()
         let closedCalls = FireRecorder<Int>()
-        let oldRelease = DispatchSemaphore(value: 0)
+        // One signal per request the newer refresh sends while the older
+        // reply is held, in order; the last is the newer held request.
+        let newerSteps = ["newer refresh's closed-history request", "newer refresh's session-list request",
+                          "newer load's tail read"] + (afterTail ? ["newer load's full read"] : [])
+        let newerProgress = DispatchSemaphore(value: 0)
         let newerRelease = DispatchSemaphore(value: 0)
-        defer { oldRelease.signal(); newerRelease.signal() }
+        defer {
+            for _ in 0..<4 { newerProgress.signal() }
+            newerRelease.signal()
+        }
+        @Sendable func holdOlderReply() {
+            for step in newerSteps where !newerProgress.waitForGate(step) { break }
+        }
         let server = try HistoryRPCServer { request in
             switch request.method {
             case RPCMethod.terminalHistoryList:
                 closedCalls.record(1)
                 if staleResult == "closed", closedCalls.values.count == 1 {
                     oldStarted.record(1)
-                    oldRelease.waitForGate("older closed-history refresh response")
+                    holdOlderReply()
                     return try RPCResponse(result: [closed])
                 }
+                if !oldStarted.values.isEmpty { newerProgress.signal() }
                 return try RPCResponse(result: [TerminalHistoryEntry]())
             case RPCMethod.sessionList:
                 listCalls.record(1)
                 if staleResult != "closed", listCalls.values.count == 1 {
                     oldStarted.record(1)
-                    oldRelease.waitForGate("older session-list refresh response")
+                    holdOlderReply()
                     switch staleResult {
                     case "error": return RPCResponse(error: "older refresh failed")
                     case "removed": return try RPCResponse(result: [SessionSummary]())
                     default: return try RPCResponse(result: [unavailable])
                     }
                 }
+                if !oldStarted.values.isEmpty { newerProgress.signal() }
                 return try RPCResponse(result: [summary])
             case RPCMethod.sessionMessages:
+                if !oldStarted.values.isEmpty { newerProgress.signal() }
                 let params = try JSONDecoder().decode(SessionMessagesParams.self, from: request.paramsData)
                 if (params.tailLimit == nil) == afterTail {
-                    newerStarted.record(1)
                     newerRelease.waitForGate("newer transcript load response")
                 }
                 return try RPCResponse(result: params.tailLimit == nil ? full : tail)
-            default: return RPCResponse(error: "unexpected request")
+            default:
+                if !oldStarted.values.isEmpty { newerProgress.signal() }
+                return RPCResponse(error: "unexpected request")
             }
         }
         defer { server.stop() }
         let state = AppState(userDefaults: suite.defaults, daemonClient: server.holdingClient())
         state.historyLoadStates[worktreeID] = .loaded([summary])
-        let older = Task { await state.fetchSessions(worktreeID: worktreeID) }
-        _ = try await oldStarted.next(timeout: TestDeadlines.saturatedPass)
-        let newer = Task { await state.fetchSessions(worktreeID: worktreeID) }
-        _ = try await newerStarted.next(timeout: TestDeadlines.saturatedPass)
-        let cache = state.sessionTranscripts
-        let tokens = state.historyTranscriptRequests
-        let loading = state.sessionTranscriptLoading
-        let incomplete = state.incompleteHistoryTranscripts
-        let selections = state.selectedSessionIDs
-        #expect(loading.contains(summary.id) == !afterTail)
-        #expect(incomplete.contains(summary.id) == afterTail)
-        oldRelease.signal()
-        await older.value
-        #expect(state.historyLoadStates[worktreeID]?.currentSessions.map(\.id) == [summary.id])
-        #expect(state.historyLoadStates[worktreeID]?.currentSessions.first?.transcriptAvailable == true)
-        #expect(state.sessionTranscripts == cache)
-        #expect(state.historyTranscriptRequests == tokens)
-        #expect(state.sessionTranscriptLoading == loading)
-        #expect(state.incompleteHistoryTranscripts == incomplete)
-        #expect(state.selectedSessionIDs == selections)
-        #expect(state.closedTerminalHistories[worktreeID] == [])
-        if staleResult == "closed" { #expect(listCalls.values.count == 1) }
-        newerRelease.signal()
+        let older = Task.immediate { @MainActor in
+            await state.fetchSessions(worktreeID: worktreeID)
+            // Still in the turn the stale response landed in, so the newer
+            // load is still parked on its held request.
+            let snapshot = Snapshot(
+                transcripts: state.sessionTranscripts,
+                requestKeys: Set(state.historyTranscriptRequests.keys),
+                loading: state.sessionTranscriptLoading,
+                incomplete: state.incompleteHistoryTranscripts,
+                selections: state.selectedSessionIDs,
+                sessionIDs: state.historyLoadStates[worktreeID]?.currentSessions.map(\.id),
+                firstAvailable: state.historyLoadStates[worktreeID]?.currentSessions.first?.transcriptAvailable,
+                closedHistories: state.closedTerminalHistories[worktreeID],
+                listCallCount: listCalls.values.count)
+            newerRelease.signal()
+            return snapshot
+        }
+        _ = await oldStarted.next(timeout: TestDeadlines.saturatedPass)
+        let newer = Task.immediate { @MainActor in
+            await state.fetchSessions(worktreeID: worktreeID)
+        }
+        let afterOld = await older.value
+        #expect(afterOld.transcripts == (afterTail ? [summary.id: tail] : [:]))
+        #expect(afterOld.requestKeys == [summary.id])
+        #expect(afterOld.loading == (afterTail ? [] : [summary.id]))
+        #expect(afterOld.incomplete == (afterTail ? [summary.id] : []))
+        #expect(afterOld.selections == [worktreeID: summary.id])
+        #expect(afterOld.sessionIDs == [summary.id])
+        #expect(afterOld.firstAvailable == true)
+        #expect(afterOld.closedHistories == [])
+        if staleResult == "closed" { #expect(afterOld.listCallCount == 1) }
         await newer.value
         #expect(state.sessionTranscripts[summary.id] == full, "replies sent: \(server.replies)")
         #expect(!state.incompleteHistoryTranscripts.contains(summary.id))
