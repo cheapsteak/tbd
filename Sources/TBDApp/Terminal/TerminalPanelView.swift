@@ -2031,18 +2031,24 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// second install on the same coordinator never leaves two monitors
         /// claiming the same events.
         ///
-        /// Visibility filter: the `tv.window != nil` guard inside the
-        /// closure rejects events when the terminal isn't currently part of
-        /// the visible UI. This is load-bearing for the worktree keep-alive
-        /// system (see WorktreePager + TerminalContainerView): inactive
-        /// worktrees keep their terminal NSViews alive but detached from the
-        /// window. Without the guard, every kept-alive terminal's monitor
-        /// would still fire for every app-wide scroll-wheel event, and the
-        /// `bounds.contains(point)` check below wouldn't filter them out
-        /// (bounds-space math works fine on detached views) — events would
-        /// be silently consumed and forwarded to hidden terminals' sessions,
-        /// scrolling them invisibly. tv.window == nil ⇒ this terminal isn't
-        /// visible right now ⇒ no-op the monitor.
+        /// Window filter: the monitor sees every wheel event in the app, so
+        /// `consumeScrollWheel` claims one only when it came from the
+        /// terminal view's own window. Two cases depend on it:
+        ///
+        /// - **Another window.** The Settings window, sheets and SwiftUI
+        ///   popovers are windows of their own, and `locationInWindow` is in
+        ///   the coordinates of the event's window. Converted through the
+        ///   terminal view, a point from another window lands anywhere, often
+        ///   inside the terminal, which fills most of the main window, so a
+        ///   scroll in Settings would be claimed and sent to the session.
+        /// - **No window.** The worktree keep-alive system (see
+        ///   WorktreePager + TerminalContainerView) keeps inactive worktrees'
+        ///   terminal NSViews alive but detached from the window. A detached
+        ///   view has no window, so it matches no event and claims nothing.
+        ///   The `bounds.contains(point)` check alone would not stop it,
+        ///   since bounds-space math works on detached views: every
+        ///   kept-alive terminal would claim events and scroll its session
+        ///   invisibly.
         @MainActor
         private func installScrollMonitor(on engine: any TerminalEngine) {
             if let monitor = scrollMonitor {
@@ -2060,10 +2066,14 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
                         phase: event.phase, momentumPhase: event.momentumPhase),
                     timestamp: event.timestamp)
                 let location = event.locationInWindow
+                // The window's identity, not the event: `NSEvent` is not
+                // Sendable, so it cannot cross into `assumeIsolated`.
+                let eventWindow = event.window.map { ObjectIdentifier($0) }
 
                 let consumed = MainActor.assumeIsolated { [weak self] in
                     guard let self, let engine = ref.engine else { return false }
-                    return self.consumeScrollWheel(wheelEvent, atWindowLocation: location, on: engine)
+                    return self.consumeScrollWheel(
+                        wheelEvent, atWindowLocation: location, inWindow: eventWindow, on: engine)
                 }
                 return consumed ? nil : event
             }
@@ -2080,14 +2090,23 @@ struct TerminalPanelRepresentable: NSViewRepresentable {
         /// for an event this passes through. Split from the monitor so a test
         /// can drive it, since a local monitor sees only events the run loop
         /// dequeues.
+        ///
+        /// `eventWindow` identifies the window the event came from, and only
+        /// an event from the view's own window can be claimed. `location` is
+        /// in that window's coordinates, so converting it through the view is
+        /// meaningful only there: an event from the Settings window, a sheet
+        /// or a popover passes through even at a point that maps inside the
+        /// terminal. A view with no window (a kept-alive terminal of an
+        /// inactive worktree) and an event with no window claim nothing.
         @MainActor
         func consumeScrollWheel(
             _ wheelEvent: ScrollWheelAccumulator.Event,
             atWindowLocation location: CGPoint,
+            inWindow eventWindow: ObjectIdentifier?,
             on engine: any TerminalEngine
         ) -> Bool {
             let tv = engine.view
-            guard tv.window != nil else { return false }
+            guard let window = tv.window, eventWindow == ObjectIdentifier(window) else { return false }
             // Short-circuit when a SwiftUI overlay is open on top of this
             // terminal — pass the event through so the overlay can handle it.
             if shouldSuppressEvents() { return false }

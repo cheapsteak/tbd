@@ -172,7 +172,8 @@ struct TerminalEngineInputTests {
         for step in 0..<3 {
             let wheelDown = ScrollWheelAccumulator.Event(
                 deltaY: -3, precise: false, phase: .unphased, timestamp: 1 + Double(step))
-            claims.append(coordinator.consumeScrollWheel(wheelDown, atWindowLocation: location, on: fixture.engine))
+            claims.append(coordinator.consumeScrollWheel(
+                wheelDown, atWindowLocation: location, inWindow: ObjectIdentifier(window), on: fixture.engine))
         }
         await EngineTestSupport.settle()
         #expect(claims == [true, true, true], "\(kind): the monitor passed a wheel through to the view: \(claims)")
@@ -205,7 +206,8 @@ struct TerminalEngineInputTests {
         let reporting = fixture.engine.withScreen { $0.mouseReporting }
         try #require(reporting, "?1000h ?1006h did not turn mouse reporting on")
         let wheelDown = ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 10)
-        let claimed = coordinator.consumeScrollWheel(wheelDown, atWindowLocation: location, on: fixture.engine)
+        let claimed = coordinator.consumeScrollWheel(
+            wheelDown, atWindowLocation: location, inWindow: ObjectIdentifier(window), on: fixture.engine)
         #expect(claimed, "\(kind): the monitor passed a wheel through with reporting on")
         let reported = await EngineTestSupport.waitUntil(
             "a wheel report to reach send", observed: { fixture.recorder.summary }
@@ -215,6 +217,121 @@ struct TerminalEngineInputTests {
         guard reported else { return }
         #expect(fixture.recorder.sent.starts(with: Array("\u{1b}[<65;".utf8)),
                 "\(kind): with reporting on the wheel sent \(EngineTestSupport.describe(fixture.recorder.sent))")
+    }
+
+    /// The scroll monitor is app-wide, and an event's location is in its own
+    /// window's coordinates, so a scroll in the Settings window, a sheet or a
+    /// popover can map to a point inside the terminal. With mouse reporting
+    /// on, where any wheel over the terminal is claimed, the monitor still
+    /// passes through an event from another window, or from no window, and
+    /// sends nothing; the same event from the terminal's own window is the
+    /// control.
+    @Test("A wheel from another window passes through the scroll monitor even at a point over the terminal",
+          arguments: TerminalEngineFactory.availableKinds)
+    func wheelFromAnotherWindowPassesThrough(kind: TerminalEngineKind) async throws {
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInput.WheelOtherWindow")
+        defer { fixture.tearDown() }
+        let view = fixture.engine.view
+        let window = EngineTestSupport.mount(view)
+        defer { EngineTestSupport.unmount(window) }
+        // Stands in for the Settings window: a window of its own, built as
+        // `EngineTestSupport.mount` builds the terminal's, with no content.
+        let otherWindow = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        otherWindow.isReleasedWhenClosed = false
+        defer { otherWindow.close() }
+        let coordinator = TerminalPanelRepresentable.Coordinator()
+
+        fixture.feed("\u{1b}[?1000h\u{1b}[?1006h")
+        await EngineTestSupport.settle()
+        let reporting = fixture.engine.withScreen { $0.mouseReporting }
+        try #require(reporting, "?1000h ?1006h did not turn mouse reporting on")
+        fixture.recorder.reset()
+
+        let location = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        let fromOtherWindow = coordinator.consumeScrollWheel(
+            ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 1),
+            atWindowLocation: location, inWindow: ObjectIdentifier(otherWindow), on: fixture.engine)
+        #expect(!fromOtherWindow, "\(kind): the monitor claimed a wheel from another window")
+        let fromNoWindow = coordinator.consumeScrollWheel(
+            ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 2),
+            atWindowLocation: location, inWindow: nil, on: fixture.engine)
+        #expect(!fromNoWindow, "\(kind): the monitor claimed a wheel from no window")
+        await EngineTestSupport.settle()
+        #expect(fixture.recorder.sent.isEmpty,
+                "\(kind): a wheel from another window reached the pty as \(EngineTestSupport.describe(fixture.recorder.sent))")
+
+        // Control: the same wheel from the terminal's own window is claimed
+        // and sends a wheel-down report.
+        let fromOwnWindow = coordinator.consumeScrollWheel(
+            ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 3),
+            atWindowLocation: location, inWindow: ObjectIdentifier(window), on: fixture.engine)
+        #expect(fromOwnWindow, "\(kind): the monitor passed through a wheel from the terminal's own window")
+        let reported = await EngineTestSupport.waitUntil(
+            "a wheel report to reach send", observed: { fixture.recorder.summary }
+        ) {
+            !fixture.recorder.sent.isEmpty
+        }
+        guard reported else { return }
+        #expect(fixture.recorder.sent.starts(with: Array("\u{1b}[<65;".utf8)),
+                "\(kind): from its own window the wheel sent \(EngineTestSupport.describe(fixture.recorder.sent))")
+    }
+
+    /// An inactive worktree keeps its terminal view alive but detached, so
+    /// the view has no window, while its monitor still sees every wheel in
+    /// the app and a window point still converts into its bounds. With mouse
+    /// reporting on, a wheel from the window the view left, or from no
+    /// window, passes through and sends nothing; the same wheel once the view
+    /// is back in its window is the control.
+    @Test("A detached terminal's scroll monitor claims no wheel",
+          arguments: TerminalEngineFactory.availableKinds)
+    func detachedTerminalClaimsNoWheel(kind: TerminalEngineKind) async throws {
+        let fixture = try EngineUnderTest(kind: kind, label: "EngineInput.WheelDetached")
+        defer { fixture.tearDown() }
+        let view = fixture.engine.view
+        let window = EngineTestSupport.mount(view)
+        defer { EngineTestSupport.unmount(window) }
+        let coordinator = TerminalPanelRepresentable.Coordinator()
+
+        fixture.feed("\u{1b}[?1000h\u{1b}[?1006h")
+        await EngineTestSupport.settle()
+        let reporting = fixture.engine.withScreen { $0.mouseReporting }
+        try #require(reporting, "?1000h ?1006h did not turn mouse reporting on")
+
+        let location = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        let ground = try #require(view.superview, "the mounted view has no superview")
+        view.removeFromSuperview()
+        try #require(view.window == nil, "the detached view still has a window")
+        fixture.recorder.reset()
+
+        let fromFormerWindow = coordinator.consumeScrollWheel(
+            ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 1),
+            atWindowLocation: location, inWindow: ObjectIdentifier(window), on: fixture.engine)
+        #expect(!fromFormerWindow, "\(kind): a detached terminal claimed a wheel from the window it left")
+        let fromNoWindow = coordinator.consumeScrollWheel(
+            ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 2),
+            atWindowLocation: location, inWindow: nil, on: fixture.engine)
+        #expect(!fromNoWindow, "\(kind): a detached terminal claimed a wheel from no window")
+        await EngineTestSupport.settle()
+        #expect(fixture.recorder.sent.isEmpty,
+                "\(kind): a wheel over a detached terminal reached the pty as \(EngineTestSupport.describe(fixture.recorder.sent))")
+
+        // Control: back in its window, the terminal claims the same wheel
+        // and sends a wheel-down report.
+        ground.addSubview(view)
+        let reattached = coordinator.consumeScrollWheel(
+            ScrollWheelAccumulator.Event(deltaY: -3, precise: false, phase: .unphased, timestamp: 3),
+            atWindowLocation: location, inWindow: ObjectIdentifier(window), on: fixture.engine)
+        #expect(reattached, "\(kind): the reattached terminal passed through a wheel from its own window")
+        let reported = await EngineTestSupport.waitUntil(
+            "a wheel report to reach send", observed: { fixture.recorder.summary }
+        ) {
+            !fixture.recorder.sent.isEmpty
+        }
+        guard reported else { return }
+        #expect(fixture.recorder.sent.starts(with: Array("\u{1b}[<65;".utf8)),
+                "\(kind): back in its window the wheel sent \(EngineTestSupport.describe(fixture.recorder.sent))")
     }
 }
 
