@@ -102,6 +102,12 @@ enum ClaudeSpawnCommandBuilder {
     /// The flag both Claude branches carry when the caller passes `chrome: true`.
     static let chromeFlag = "--chrome"
 
+    /// The two launch settings' shipped defaults, worded for the error a spawn
+    /// site logs when its config read failed and it falls back to them.
+    static let shippedLaunchDefaultsSummary =
+        "skip-permissions \(Config.claudeSkipPermissionsEnabledDefault ? "on" : "off"), "
+        + "Chrome \(Config.claudeChromeEnabledDefault ? "on" : "off")"
+
     /// The permission class a session `build` launches starts in, for a given
     /// skip-permissions setting: `bypass` when the setting is on, because both
     /// Claude branches then carry `skipPermissionsFlag`; `prompting` when it is

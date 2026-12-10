@@ -58,7 +58,8 @@ toggle already claims to do.
   branches are not Claude and never carried it.
 - Each call site that builds a Claude command passes `config.claudeSkipPermissionsEnabled`. A
   call site whose config read can fail passes `Config.claudeSkipPermissionsEnabledDefault` when
-  it fails, the same way those sites treat `autoTrustWorktrees`.
+  it fails, the same way those sites treat `autoTrustWorktrees`, and logs an error that names
+  the failed read and the defaults the spawn used.
 
 ### The peer roster
 
