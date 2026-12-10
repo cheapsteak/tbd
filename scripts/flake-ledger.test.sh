@@ -91,12 +91,14 @@ erased_run() {
   cp "$FIX/xunit/pass2-swift-testing.xml" "$work/artifacts/${id}1/xunit-app-swift-testing.xml"
 }
 
-# A nightly run on DATE whose FastPassWhole arm failed TEST once.
+# A nightly run on DATE whose fast-pass arm failed TEST once, in pass 2b of its
+# first iteration: the file the stress script writes for that run, in the
+# directory it names for the pass.
 nightly_run() {
   local work="$1" id="$2" date="$3" test="$4"; shift 4
   build run "$work" --id "$id" --workflow nightly --branch main \
     --attempt "1|${date}T11:00:00Z|failure" --artifact "${id}1|nightly-xunit|${date}T13:00:00Z" "$@"
-  build xunit "$work/artifacts/${id}1/FastPassWhole-1-swift-testing.xml" "$test" "nightly failure"
+  build xunit "$work/artifacts/${id}1/fast-pass-app-b/CIFastPasses-1-swift-testing.xml" "$test" "nightly failure"
 }
 
 newwork() { local w; w="$(mktmpd)"; build init "$w" "$@"; printf '%s' "$w"; }
@@ -439,7 +441,7 @@ test_a_nightly_dispatched_on_a_branch_is_excluded() {
   w="$(newwork)"
   build run "$w" --id 1011 --workflow nightly --branch feature-x \
     --attempt "1|2026-10-05T11:00:00Z|failure" --artifact "10111|nightly-xunit|2026-10-05T13:00:00Z"
-  build xunit "$w/artifacts/10111/FastPassWhole-1-swift-testing.xml" "$HOLDER"
+  build xunit "$w/artifacts/10111/fast-pass-app-b/CIFastPasses-1-swift-testing.xml" "$HOLDER"
   out="$(analyze "$w")"
   assert_eq "a branch nightly says nothing about flakiness" "0" "$(jq '.tests | length' <<< "$out")"
   mutant="$(mutant_of 's/^    if run.get\("workflow"\) == "nightly" and run.get\("head_branch"\) != "main":$/    if False:/' "$LEDGER")"
@@ -509,13 +511,24 @@ test_a_run_that_was_not_rerun_to_green_contributes_no_xunit_failures() {
   assert_eq "mutation: reading every red run's xunit plans it" "1" "$(jq '.tests | length' <<< "$out")"
 }
 
+# The fast-pass arm writes each pass's files into a directory named for the
+# pass. The target, and so the issue, comes from the file's own name; the
+# directory stays in the failure's key, which is how a record names its pass.
 test_nightly_failures_carry_the_target_issue() {
-  local w out
+  local w out mutant
   w="$(newwork)"
   nightly_run "$w" 2001 2026-10-05 "$HOLDER"
   out="$(analyze "$w")"
   assert_eq "night key" "night:2026-10-05" "$(jq -r '.tests[0].distinct[0]' <<< "$out")"
   assert_contains "the entry names the stress target's issue" "$(watch_body "$out")" '"suite_issue":962'
+  assert_contains "and its key names the pass" "$(watch_body "$out")" '"key":"2001:1:fast-pass-app-b/CIFastPasses-1-swift-testing.xml"'
+  mutant="$(mutant_of 's/NIGHTLY_FILE\.match\(path\.name\)/NIGHTLY_FILE.match(relative)/' "$LEDGER")"
+  out="$(analyze "$w" "$mutant")"
+  assert_eq "mutation: matching the path rather than the name loses the issue" "no" \
+    "$([[ "$(watch_body "$out")" == *'"suite_issue":962'* ]] && echo yes || echo no)"
+  mutant="$(mutant_of 's/directory\.rglob\("\*\.xml"\)/directory.glob("*.xml")/' "$LIB")"
+  out="$(analyze "$w" "$mutant")"
+  assert_eq "mutation: reading only the artifact's top level loses the failure" "0" "$(jq '.tests | length' <<< "$out")"
 }
 
 test_threshold_one_and_two_keys_end_to_end() {

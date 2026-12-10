@@ -110,8 +110,10 @@ SEARCH_PAUSE_S = float(os.environ.get("FLAKE_SEARCH_PAUSE_S", "2.5"))
 # (up to four writes) every three seconds.
 WRITE_PAUSE_S = float(os.environ.get("FLAKE_WRITE_PAUSE_S", "3"))
 
-# A nightly xunit file is `<target>-<iteration>.xml` or its `-swift-testing`
-# twin (`nightly-flake-stress.sh --xunit-dir`).
+# A nightly xunit file is named `<target>-<iteration>.xml` or its
+# `-swift-testing` twin (`nightly-flake-stress.sh --xunit-dir`). The fast-pass
+# arm writes each pass's files into a directory named for the pass, so the
+# target is read from the file's name alone, and the pass stays in its key.
 NIGHTLY_FILE = re.compile(r"^(?P<target>.+?)-\d+(?:-swift-testing)?\.xml$")
 HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
 # GitHub's search returns at most this many results for one query, and

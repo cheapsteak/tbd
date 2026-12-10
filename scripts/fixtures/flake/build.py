@@ -67,7 +67,7 @@ def main(argv: list[str]) -> int:
         for name in ("pr_states.json", "ancestry.json"):
             _save(work / name, {})
         (work / "inventory.tsv").write_text("")
-        (work / "targets.tsv").write_text("GitManagerTimeout\t961\nFastPassWhole\t962\n")
+        (work / "targets.tsv").write_text("GitManagerTimeout\t961\nCIFastPasses\t962\n")
         return 0
     if command == "run":
         p = argparse.ArgumentParser()

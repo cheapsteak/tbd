@@ -138,20 +138,33 @@ key carries the flags, so it never restores an entry compiled with others.
 
 The nightly's exact key, which carries no flags, can therefore never hit: its restore
 always takes a fallback entry, and its stress harness compiles the whole package at
-two jobs. That costs it a few minutes at most, and none of its limits needs to move:
+two jobs. That costs the nightly minutes from a tight step budget. The figures,
+each labelled with what it measured:
 
-- **What it paid already** – over the nine nightlies from 2026-10-16 to 2026-10-25 the
-  harness build took 13.5 to 20.1 minutes after an exact-key hit every night, because
-  the nightly does not restore source mtimes and so recompiled most of the package
-  anyway.
-- **What it pays now** – a cold build at two jobs, measured at 1167 s (run 37686691741)
-  and 1198 s (run 40183850233), about 19.5 to 21 minutes. The harness's own build
-  deadline, `BUILD_DEADLINE_S`, is 1800 s.
-- **The stress step's 120 minutes** – healthy nights took 47 to 63 minutes end to end,
-  and nights with one wedged whole-fast-pass iteration (about 44 minutes each) took
-  96, so up to seven more minutes of build leaves both inside the bound. Two wedges
-  overrun it whatever the build costs: 2026-10-20 timed out after a 15.8-minute build.
-  The job's 180 minutes sit above the step's.
+- **The nightly's build on an exact-key hit: 13.5 to 20.1 minutes** – the stress
+  harness's build in the nightly's stress step, over the nine nightlies from
+  2026-10-16 to 2026-10-25, each an exact-key hit. A hit spares less than a whole
+  build, because the nightly does not restore source mtimes and so recompiles most of
+  the package anyway.
+- **The nightly's build on a fallback entry: 21.0 to 33.0 minutes** – the same build
+  in the same step, over the eight nightlies from 2026-12-02 to 2026-12-10. Its
+  slowest is about 13 minutes over the slowest exact-key build.
+- **A cold build at two jobs outside the nightly: about 19.5 to 21 minutes** –
+  1167 s in the "Measure flake stress timing" workflow (run 37686691741) and 1198 s
+  for the Flake fixer workflow's verification tree (run 40183850233). The nightly's
+  fallback builds ran longer than both.
+- **The build's own limit** – the harness gives its build an execution budget,
+  `BUILD_DEADLINE_S`, of 1800 s, and kills it only at its outer deadline, which adds
+  the lock-wait allowance and the grace, 1800 + 1800 + 30 = 3630 s. The slowest
+  fallback build, 1980 s, completed.
+- **The stress step's 120 minutes** – `scripts/nightly-flake-stress.sh` works out the
+  step's budget where it sets its deadlines, with the build at the slowest fallback
+  figure, 33.0 minutes. At that script's estimate a healthy night takes about 71
+  minutes, and a night with one wedged run about 115, which leaves 5. The fallback's
+  cost over an exact-key hit, up to about 13 minutes, is more than twice that margin,
+  so a build slower than any measured can overrun a night with one wedged run. A
+  night with two wedged runs overruns the step whatever the build costs: 2026-10-20
+  timed out after a 15.8-minute build. The job's 180 minutes sit above the step's.
 
 ## What it costs and what it returns
 
