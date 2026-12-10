@@ -5259,6 +5259,28 @@ final class AppState {
     /// makes the pane appear enabled to one caller and disabled to another.
     static let enableTranscriptDefault = true
 
+    /// UserDefaults key for the "Quieter tool rows" toggle in Settings →
+    /// Claude: the transcript draws its tool-activity groups and rows as plain
+    /// gray text, counts only tool calls in a group's title, and leaves a
+    /// group with a failed step closed
+    /// (`docs/specs/2026-12-10-quiet-tool-rows-design.md`). App-only: it
+    /// changes how the app draws rows it already has, so no daemon column.
+    /// Settings and the three transcript panes read it through `@AppStorage`,
+    /// spelling the default with `quietToolRowsDefault`; `quietToolRows(in:)`
+    /// is the same read for non-View callers.
+    static let quietToolRowsKey = "quietToolRows"
+
+    /// The one default for `quietToolRowsKey`. On. An unset key follows this
+    /// constant, so changing it reaches everyone who never touched the
+    /// toggle, and an explicit choice survives the change.
+    static let quietToolRowsDefault = true
+
+    /// Read of the quiet-tool-rows toggle for non-View callers. An unset key
+    /// reads as `quietToolRowsDefault`, matching every `@AppStorage` site.
+    static func quietToolRows(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: quietToolRowsKey) as? Bool ?? quietToolRowsDefault
+    }
+
     /// UserDefaults key for the usage reset-time display preference
     /// (Settings → Claude → "Usage reset times"). Stores the raw value of
     /// `ProfileUsagePresentation.ResetTimeStyle`; defaults to `.timeOfReset`.
