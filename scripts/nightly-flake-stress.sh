@@ -115,12 +115,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # at a median of 192–330 s and a maximum of 227–390 s an iteration, with
 # 2,782–3,032 of about 3,100 over 120 s. A 120 s wait expires there on healthy
 # runs: in every failing instance examined, the awaited event arrived after the
-# bound and every assertion after the timed-out wait passed. Three fixes aimed
-# at the reported tests (#1604, #1607, #1615) changed nothing in that regime,
-# because what failed was the bound under that load, not the tests' logic; the
-# flake fixer's verification of them at pass scope under the same load (runs
-# 47281156013, 47532354665 and 48386507306) saw 0 failures in 15 runs. Run as
-# CI runs them, every failure the arm reports is one that can occur on CI. What
+# bound and every assertion after the timed-out wait passed. What fails in that
+# regime is the bound, not the tests' logic: three of the tests that failed
+# there, run at pass scope under the same load in the flake fixer's
+# verification runs (47281156013, 47532354665 and 48386507306), did not fail in
+# 15 runs. Run as CI runs them, every failure the arm reports is one that can
+# occur on CI. What
 # the arm does not exercise is every fast-pass test in one process.
 #
 # WHAT IS NOT MEASURED: the four passes' tail under induced load on the nightly

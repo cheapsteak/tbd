@@ -193,12 +193,11 @@ the sort-order undercount in §1.
   to 390, with 2,782 to 3,032 of about 3,100 over 120 seconds. A 120-second
   wait expires there on healthy runs: in every failing instance examined, the
   awaited event arrived after the bound and every assertion after the wait
-  passed. Three fixes aimed at the reported tests (#1604, #1607 and #1615)
-  changed nothing in that regime, because what failed was the bound under
-  that load, not the tests' logic; the verifier's runs of them at pass scope
-  under the same load (runs 47281156013, 47532354665 and 48386507306) saw no
-  failure in 15. A failure in a run of one CI pass is one that can happen on
-  CI. What the arm does not exercise is every fast-pass test in one process.
+  passed. What fails in that regime is the bound, not the tests' logic: three
+  of the tests that failed there, run at pass scope under the same load in the
+  flake fixer's verification runs (47281156013, 47532354665 and 48386507306),
+  did not fail in 15 runs. A failure in a run of one CI pass is one that can
+  happen on CI. What the arm does not exercise is every fast-pass test in one process.
 
   **Not measured:** the tail of the four passes under induced load on the
   nightly runner. The evidence is indirect – the verifier's pass-scope runs
