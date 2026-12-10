@@ -185,6 +185,12 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     /// so `nil` means "never chose". Resolve it through
     /// `Config.sessionRestoreDefault`, never through `?? false`.
     var session_restore_enabled: Bool?
+    /// Whether every Claude command TBD builds carries `--chrome`.
+    /// **Genuinely tri-state**: the
+    /// `20261209225555_config_claude_chrome_enabled` migration carries no SQL
+    /// default, so `nil` means "never chose". Resolve it through
+    /// `Config.claudeChromeEnabledDefault`, never through `?? true`.
+    var claude_chrome_enabled: Bool?
     /// Phone control gate. **Genuinely tri-state**: the `phone_control`
     /// migration carries no SQL default, so `nil` means "never chose". Resolve
     /// it through `Config.phoneControlEnabledDefault`, never through `?? false`.
@@ -275,6 +281,8 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     ///   `session_restore_enabled` — the restore pass's gate.
     /// - Parameter phoneControlDefault: same shape again, for
     ///   `phone_control_enabled` — the phone bridge's gate.
+    /// - Parameter claudeChromeDefault: same shape again, for
+    ///   `claude_chrome_enabled` — whether Claude spawns carry `--chrome`.
     /// - Parameter worktreeParksOnMerge: whether a worktree that is not
     ///   archived overrides park-on-merge to true. It lives in the `worktree`
     ///   table, so `ConfigStore.get()` reads it with one query beside this row;
@@ -303,6 +311,7 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         cloneCheckoutDefault: Bool = Config.cloneCheckoutDefault,
         sessionRestoreDefault: Bool = Config.sessionRestoreDefault,
         phoneControlDefault: Bool = Config.phoneControlEnabledDefault,
+        claudeChromeDefault: Bool = Config.claudeChromeEnabledDefault,
         worktreeParksOnMerge: Bool = false
     ) -> Config {
         // Assembled in two steps rather than one literal, and deliberately so:
@@ -423,6 +432,9 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         config.sessionRestoreEnabled = session_restore_enabled ?? sessionRestoreDefault
         // Phone control gate — NOT `?? false`.
         config.phoneControlEnabled = phone_control_enabled ?? phoneControlDefault
+        // Claude `--chrome` preference — NOT `?? true`: NULL follows the
+        // shipped default, an explicit choice survives a change to it.
+        config.claudeChromeEnabled = claude_chrome_enabled ?? claudeChromeDefault
         config.phoneRelayURL = phone_relay_url
         config.phoneLoaderURL = phone_loader_url
         return config
@@ -741,6 +753,21 @@ public struct ConfigStore: Sendable {
         try await writer.write { db in
             try db.execute(
                 sql: "UPDATE config SET auto_close_setup_enabled = ? WHERE id = ?",
+                arguments: [enabled, Self.singletonID]
+            )
+        }
+    }
+
+    /// Persist whether every Claude command TBD builds carries `--chrome`. On
+    /// is the shipped default. Writing either value is an explicit gesture that
+    /// leaves the column non-NULL forever after, so an operator who turns it
+    /// off keeps it off whatever the shipped default later becomes. Every spawn
+    /// path reads it when it builds the command, so the next start or resume
+    /// picks it up; a running session keeps what it started with.
+    public func setClaudeChromeEnabled(_ enabled: Bool) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE config SET claude_chrome_enabled = ? WHERE id = ?",
                 arguments: [enabled, Self.singletonID]
             )
         }

@@ -45,6 +45,14 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 /// text, so the name is sanitized here rather than at the rename handler (see
 /// `sanitizedSessionName`) — renaming must keep meaning what the user typed.
 ///
+/// `chrome: true` adds ` --chrome` to both claude branches, right after the
+/// permission flag, and never to `cmd` / `shellFallback`. Callers pass the
+/// operator's `Config.claudeChromeEnabled` (on by default), so every Claude
+/// session TBD starts — a new tab, a resume after hibernation, a revive, a
+/// profile swap, a fork — opens with Claude in Chrome whichever profile it
+/// runs under. `false` adds nothing, never `--no-chrome`: each profile's own
+/// "Enabled by default" setting in its `.claude.json` then decides.
+///
 /// If we built a claude command (resume or fresh), `sensitiveEnv` carries the
 /// auth + routing env vars for the spawned session (plus
 /// `DISABLE_AUTO_UPDATE=true`, an rc-affecting toggle that must reach the
@@ -75,6 +83,9 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 enum ClaudeSpawnCommandBuilder {
     /// The permission flag both Claude branches carry, unconditionally.
     static let skipPermissionsFlag = "--dangerously-skip-permissions"
+
+    /// The flag both Claude branches carry when the caller passes `chrome: true`.
+    static let chromeFlag = "--chrome"
 
     /// The permission class `skipPermissionsFlag` starts a session in.
     ///
@@ -115,6 +126,7 @@ enum ClaudeSpawnCommandBuilder {
         extraPluginDirs: [String] = [],
         envSettingOverrides: [String: ClaudeEnvValue] = [:],
         sessionName: String? = nil,
+        chrome: Bool = false,
         sessionModEnvironment: [String: String] = [:],
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> Result {
@@ -185,14 +197,20 @@ enum ClaudeSpawnCommandBuilder {
             promptArgument = ""
         }
 
+        // Claude in Chrome, by the operator's setting. Only ever added: with
+        // the setting off, each profile's own default decides.
+        let chromeFlagText = chrome ? " \(chromeFlag)" : ""
+
         let base: String
         if let resumeID {
             let forkFlag = forkSession ? " --fork-session" : ""
-            var b = "claude --resume \(resumeID)\(forkFlag) \(skipPermissionsFlag)\(nameFlag)\(settingsFlag)\(pluginFlag)"
+            var b = "claude --resume \(resumeID)\(forkFlag) \(skipPermissionsFlag)\(chromeFlagText)"
+                + "\(nameFlag)\(settingsFlag)\(pluginFlag)"
             b += promptArgument
             base = b
         } else if let sessionID = freshSessionID {
-            var b = "claude --session-id \(sessionID) \(skipPermissionsFlag)\(nameFlag)\(settingsFlag)\(pluginFlag)"
+            var b = "claude --session-id \(sessionID) \(skipPermissionsFlag)\(chromeFlagText)"
+                + "\(nameFlag)\(settingsFlag)\(pluginFlag)"
             if let prompt = appendSystemPrompt {
                 b += " --append-system-prompt \(shellEscape(prompt))"
             }

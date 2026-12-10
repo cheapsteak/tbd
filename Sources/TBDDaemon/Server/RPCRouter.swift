@@ -1058,6 +1058,8 @@ public final class RPCRouter: Sendable {
                 return try await handleConfigSetAutoCloseSetup(request.paramsData)
             case RPCMethod.configSetAutoTrustWorktrees:
                 return try await handleConfigSetAutoTrustWorktrees(request.paramsData)
+            case RPCMethod.configSetClaudeChromeEnabled:
+                return try await handleConfigSetClaudeChromeEnabled(request.paramsData)
             case RPCMethod.configSetGCEnabled:
                 return try await handleConfigSetGCEnabled(request.paramsData)
             case RPCMethod.configSetGCProfileDirsEnabled:
@@ -1220,6 +1222,7 @@ public final class RPCRouter: Sendable {
         result.profileBalancingMaxReadingAgeSeconds = config.profileBalancingMaxReadingAgeSeconds
         result.remoteTranscriptLiveSyncEnabled = config.remoteTranscriptLiveSyncEnabled
         result.sessionRestoreEnabled = config.sessionRestoreEnabled
+        result.claudeChromeEnabled = config.claudeChromeEnabled
         return try RPCResponse(result: result)
     }
 

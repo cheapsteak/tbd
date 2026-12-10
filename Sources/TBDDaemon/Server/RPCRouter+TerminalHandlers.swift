@@ -650,6 +650,9 @@ extension RPCRouter {
             extraPluginDirs: spawnExtras?.pluginDirs ?? [],
             envSettingOverrides: claudeEnvOverrides,
             sessionName: spawnTitle?.name,
+            // Only the Claude branches read it. `createConfig` is a `try?`
+            // read; fall back to the shipped default.
+            chrome: createConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
             sessionModEnvironment: sessionMod?.environment ?? [:]
         )
 
@@ -1277,6 +1280,8 @@ extension RPCRouter {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: reviveSpawnTitle.name,
+                // `reviveConfig` is a `try?` read; fall back to the shipped default.
+                chrome: reviveConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 sessionModEnvironment: sessionMod?.environment ?? [:]
             )
             let env: [String: String] = [
@@ -2664,6 +2669,9 @@ extension RPCRouter {
     /// - Parameter sessionModEnvironment: the session mod's variables, for the
     ///   one arm that is a fresh spawn (a fork of a blank session); empty for
     ///   every other arm.
+    /// - Parameter swapConfig: the config the swap read, a `try?` read; both
+    ///   arms take `--chrome` from it, or from the shipped default when the
+    ///   read failed.
     private func swapSpawn(
         plan: SwapSpawnPlan,
         mode: TerminalSwapMode,
@@ -2702,6 +2710,7 @@ extension RPCRouter {
                 extraPluginDirs: extraPluginDirs,
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: sessionName,
+                chrome: swapConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 sessionModEnvironment: sessionModEnvironment,
                 fileExists: overlay.commandFileExists
             )
@@ -2729,6 +2738,7 @@ extension RPCRouter {
                 extraPluginDirs: extraPluginDirs,
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: sessionName,
+                chrome: swapConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 sessionModEnvironment: sessionModEnvironment,
                 fileExists: overlay.commandFileExists
             )

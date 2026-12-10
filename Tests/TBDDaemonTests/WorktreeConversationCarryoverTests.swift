@@ -254,6 +254,49 @@ struct WorktreeConversationCarryoverTests {
         )
     }
 
+    /// A real spawn path carries `--chrome` exactly when the operator's
+    /// setting resolves on: untouched (NULL, the shipped default), chosen on,
+    /// and chosen off. `chrome:` defaults to false on the builder, so a call
+    /// site that dropped it would compile and pass every builder unit test.
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func archivedSessionResumeFollowsTheChromeSetting(_ choice: Bool?) async throws {
+        let (_, cleanup) = isolateTBDHome()
+        defer { cleanup() }
+        let (tempDir, repoDir) = try await createTestRepo()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = try TBDDatabase(inMemory: true)
+        if let choice { try await db.config.setClaudeChromeEnabled(choice) }
+        let holder = FakeHolderLaunch()
+        let claudeHome = tempDir.appendingPathComponent("claude-home", isDirectory: true)
+        let lifecycle = makeCarryoverLifecycle(
+            db: db, holder: holder, claudeHome: claudeHome
+        )
+        let repo = try await makeTestRepo(db: db, tempDir: tempDir, repoDir: repoDir)
+        let worktree = try await db.worktrees.create(
+            repoID: repo.id,
+            name: "chrome-source",
+            displayName: "Chrome Source",
+            branch: "tbd/chrome-source",
+            path: tempDir.appendingPathComponent("chrome-source").path,
+            tmuxServer: "tbd-test"
+        )
+
+        _ = try await lifecycle.spawnPrimaryTerminals(
+            worktree: worktree,
+            repo: repo,
+            skipClaude: false,
+            archivedClaudeSessions: ["ARCHIVED-1"],
+            initialPrompt: nil,
+            preSessionTerminalID: nil
+        )
+
+        let command = try #require(claudeCommandLine(holder))
+        let expected = choice ?? Config.claudeChromeEnabledDefault
+        #expect(command.contains(" --chrome") == expected, "\(command)")
+        #expect(!command.contains("--no-chrome"), "\(command)")
+    }
+
     /// The other side of the same expression: a fresh Claude create still
     /// delivers the caller's initial prompt as its trailing argument.
     @Test func freshClaudeCreateStillSendsItsInitialPrompt() async throws {
@@ -316,6 +359,14 @@ struct WorktreeConversationCarryoverTests {
         #expect(isPromptFreeResumeInvocation(escaped, forkSession: true))
         #expect(!isPromptFreeResumeInvocation(escaped + " 'You have been moved.'", forkSession: true))
         #expect(!isPromptFreeResumeInvocation(escaped + " 'anything at all'", forkSession: true))
+
+        // `--chrome` is a permitted flag (on by default), not a positional:
+        // with it present the trailing-argument rejection still has to hold.
+        let chrome = "export CLAUDE_CONFIG_DIR='/tmp/cfg'; claude --resume ABC-123"
+            + " --fork-session --dangerously-skip-permissions --chrome --name 'acme-worker'"
+            + " --settings '/tmp/overlay.json'"
+        #expect(isPromptFreeResumeInvocation(chrome, forkSession: true))
+        #expect(!isPromptFreeResumeInvocation(chrome + " 'You have been moved.'", forkSession: true))
     }
 
     /// Spawns go to the holder spawn double (`holder.launches`), and a hook
@@ -408,7 +459,8 @@ struct WorktreeConversationCarryoverTests {
 
 /// Whitelists the permitted shape of a resumed Claude spawn rather than
 /// blacklisting a phrase: the claude invocation may consist only of its
-/// resume/fork/permission flags plus the optional `--name` and file-path flags.
+/// resume/fork/permission flags plus the optional `--chrome`, `--name` and
+/// file-path flags.
 /// Any trailing positional argument — whatever its wording — falls outside the
 /// shape and fails. Shared by the carryover and fresh-branch revive suites;
 /// `WorktreeConversationCarryoverTests.promptFreeGuardRejectsATrailingPromptArgument`
@@ -417,7 +469,7 @@ func isPromptFreeResumeInvocation(_ command: String, forkSession: Bool) -> Bool 
     guard let start = command.range(of: "claude --resume") else { return false }
     let invocation = String(command[start.lowerBound...])
     let fork = forkSession ? " --fork-session" : ""
-    let permitted = "^claude --resume [-0-9A-Za-z]+\(fork) --dangerously-skip-permissions"
+    let permitted = "^claude --resume [-0-9A-Za-z]+\(fork) --dangerously-skip-permissions( --chrome)?"
         + "( --name \(shellEscapedWordPattern))?( --settings '[^']*')?( --plugin-dir '[^']*')?$"
     return invocation.range(of: permitted, options: .regularExpression) != nil
 }

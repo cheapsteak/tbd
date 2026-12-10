@@ -2343,6 +2343,10 @@ final class AppState {
     /// same reason as `autoCloseSetupSetter`.
     @ObservationIgnored lazy var autoTrustWorktreesSetter: @MainActor (Bool) async throws -> Void =
         { [daemonClient] enabled in try await daemonClient.setAutoTrustWorktrees(enabled: enabled) }
+    /// How `setClaudeChromeEnabled` persists the `--chrome` preference —
+    /// injectable for the same reason as `autoCloseSetupSetter`.
+    @ObservationIgnored lazy var claudeChromeFlagSetter: @MainActor (Bool) async throws -> Void =
+        { [daemonClient] enabled in try await daemonClient.setClaudeChromeEnabled(enabled) }
     /// How `setGCCollectorEnabled` persists one opt-in GC collector's switch —
     /// injectable for the same reason as `autoCloseSetupSetter`.
     @ObservationIgnored lazy var gcCollectorSetter: @MainActor (GCCollector, Bool) async throws -> Void =

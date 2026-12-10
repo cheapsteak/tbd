@@ -222,6 +222,7 @@ struct GeneralSettingsTab: View {
             Section("Claude") {
                 Toggle("Launch claude with --dangerously-skip-permissions", isOn: $skipPermissions)
                     .help("Skip the interactive permission prompt when launching claude in new worktrees")
+                claudeChromeToggle
                 autoTrustWorktreesToggle
                 Toggle("Auto-resume Claude sessions when the usage limit resets",
                        isOn: Binding(
@@ -567,6 +568,25 @@ struct GeneralSettingsTab: View {
         ))
         .help("When a repo's setup hook exits cleanly, close its tab automatically. A failed hook keeps the tab open with a shell for debugging. On by default. Applies to newly created worktrees.")
     }
+
+    /// Whether every Claude session TBD starts or resumes gets `--chrome`.
+    /// Reads the persisted value from `daemon.capabilities` and writes via
+    /// `config.setClaudeChromeEnabled`. On by default.
+    @ViewBuilder
+    private var claudeChromeToggle: some View {
+        let capabilities = appState.daemonCapabilities
+        Toggle("Launch claude with --chrome", isOn: Binding(
+            get: { capabilities?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault },
+            set: { newValue in Task { await appState.setClaudeChromeEnabled(newValue) } }
+        ))
+        .help(Self.claudeChromeHelp)
+    }
+
+    static let claudeChromeHelp =
+        "On: TBD adds --chrome to every Claude session it starts or resumes, so each one opens "
+        + "with Claude in Chrome whichever profile it runs under. Off: TBD adds nothing, and each "
+        + "profile's own \u{201C}Enabled by default\u{201D} Chrome setting decides. A change "
+        + "applies from the next start; running sessions keep what they started with. On by default."
 
     /// Pre-accept Claude's folder-trust dialog for the worktrees of registered
     /// repos. Reads the persisted flag from `daemon.capabilities` and writes via

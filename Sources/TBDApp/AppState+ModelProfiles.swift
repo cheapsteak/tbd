@@ -379,6 +379,20 @@ extension AppState {
         }
     }
 
+    /// Persist whether every Claude command TBD builds carries `--chrome`,
+    /// then re-fetch capabilities so the Settings toggle reflects the daemon's
+    /// persisted state. Applies to the next Claude start or resume; a running
+    /// session keeps what it started with.
+    func setClaudeChromeEnabled(_ enabled: Bool) async {
+        do {
+            try await claudeChromeFlagSetter(enabled)
+            await refreshDaemonCapabilities()
+        } catch {
+            logger.error("Failed to set Claude in Chrome: \(error, privacy: .public)")
+            showAlert("Failed to set Claude in Chrome: \(error.localizedDescription)", isError: true)
+        }
+    }
+
     /// Set or clear a per-repo model profile override.
     func setRepoProfileOverride(repoID: UUID, profileID: UUID?) async {
         do {

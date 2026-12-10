@@ -1446,6 +1446,15 @@ actor DaemonClient {
         )
     }
 
+    /// Persist whether every Claude command TBD builds carries `--chrome`
+    /// (default ON). Applies to the next Claude start or resume.
+    func setClaudeChromeEnabled(_ enabled: Bool) async throws {
+        try await callVoidAsync(
+            method: RPCMethod.configSetClaudeChromeEnabled,
+            params: ConfigSetClaudeChromeEnabledParams(enabled: enabled)
+        )
+    }
+
     /// Set or clear a repo's free-form env overrides.
     func setRepoEnvOverrides(repoID: UUID, overrides: [String: String]) async throws {
         try await callVoidAsync(

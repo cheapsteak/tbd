@@ -1968,6 +1968,15 @@ public struct Config: Codable, Sendable, Equatable {
     /// it off stops a running pass.
     /// Assigned after construction by the daemon, like `composerDraftEnabled`.
     public var sessionRestoreEnabled: Bool = Config.sessionRestoreDefault
+    /// Whether every Claude command TBD builds carries `--chrome`, so a session
+    /// starts with Claude in Chrome on whichever profile it runs under. Off adds
+    /// nothing, never `--no-chrome`: each profile's own "Enabled by default"
+    /// setting then decides. Resolved as
+    /// `claude_chrome_enabled ?? Config.claudeChromeEnabledDefault`, and read
+    /// by every spawn path when it builds the command, so a change applies at
+    /// the next start or resume.
+    /// Assigned after construction by the daemon, like `sessionRestoreEnabled`.
+    public var claudeChromeEnabled: Bool = Config.claudeChromeEnabledDefault
     /// Phone control: the daemon's bridge to a paired phone through a relay.
     /// Resolved as `phone_control_enabled ?? Config.phoneControlEnabledDefault`.
     public var phoneControlEnabled: Bool = Config.phoneControlEnabledDefault
@@ -2126,6 +2135,11 @@ public struct Config: Codable, Sendable, Equatable {
     /// is a change to this constant, reaching everyone who never chose and
     /// keeping every explicit choice.
     public static let sessionRestoreDefault = false
+    /// The shipped default for `claudeChromeEnabled`, and the single place it
+    /// lives. Ships on: an operator preference, not a soak flag. The backing
+    /// column has no SQL default, so a change here reaches everyone who never
+    /// chose and keeps every explicit choice.
+    public static let claudeChromeEnabledDefault = true
     /// The shipped default for `phoneControlEnabled`, and the single place it
     /// lives. Ships off; the backing column has no SQL default, so graduation
     /// is a change to this constant.
@@ -2177,7 +2191,8 @@ public struct Config: Codable, Sendable, Equatable {
                 prPollScheduleEnabled: Bool = Config.prPollScheduleDefault,
                 remoteCreateDefaults: [String: String] = [:],
                 holderOwnerToken: String? = nil,
-                sessionRestoreEnabled: Bool = Config.sessionRestoreDefault) {
+                sessionRestoreEnabled: Bool = Config.sessionRestoreDefault,
+                claudeChromeEnabled: Bool = Config.claudeChromeEnabledDefault) {
         self.defaultProfileID = defaultProfileID
         self.primaryAgentPreference = primaryAgentPreference
         self.envSettingOverrides = envSettingOverrides
@@ -2212,6 +2227,7 @@ public struct Config: Codable, Sendable, Equatable {
         self.remoteCreateDefaults = remoteCreateDefaults
         self.holderOwnerToken = holderOwnerToken
         self.sessionRestoreEnabled = sessionRestoreEnabled
+        self.claudeChromeEnabled = claudeChromeEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -2332,6 +2348,10 @@ public struct Config: Codable, Sendable, Equatable {
             Bool.self, forKey: .cloneCheckoutEnabled) ?? Config.cloneCheckoutDefault
         sessionRestoreEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .sessionRestoreEnabled) ?? Config.sessionRestoreDefault
+        // Absent means the sender knew nothing about the preference, the NULL
+        // column's situation: follow the shipped default.
+        claudeChromeEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .claudeChromeEnabled) ?? Config.claudeChromeEnabledDefault
         phoneControlEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .phoneControlEnabled) ?? Config.phoneControlEnabledDefault
         phoneRelayURL = try c.decodeIfPresent(String.self, forKey: .phoneRelayURL)

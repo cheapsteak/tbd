@@ -143,6 +143,27 @@ struct DaemonFlagSettingsTests {
         #expect(Config.sessionRestoreDefault == false, "the flag ships off while it soaks")
     }
 
+    @Test("a daemon that does not report the --chrome preference reads it as on")
+    func unreportedClaudeChromeReadsOn() throws {
+        let decoded = try JSONDecoder().decode(
+            DaemonCapabilitiesResult.self, from: Data(#"{"controlModeEnabled":false}"#.utf8))
+        #expect(decoded.claudeChromeEnabled == Config.claudeChromeEnabledDefault)
+        #expect(Config.claudeChromeEnabledDefault == true, "the preference ships on")
+    }
+
+    /// The help is the toggle's whole explanation. It carries what each
+    /// position does and when a change takes effect, so a rewrite that drops
+    /// any of them has to be deliberate.
+    @Test("the --chrome toggle help says what on and off do and when a change applies")
+    func claudeChromeHelpStatesBothPositionsAndWhenAChangeApplies() {
+        let help = GeneralSettingsTab.claudeChromeHelp
+        #expect(help.contains("adds --chrome to every Claude session it starts or resumes"))
+        #expect(help.contains("Off: TBD adds nothing"))
+        #expect(help.contains("Enabled by default"))
+        #expect(help.contains("applies from the next start"))
+        #expect(help.contains("On by default."))
+    }
+
     @Test("a daemon that does not report remote transcript live sync reads it as off")
     func unreportedRemoteTranscriptLiveSyncReadsOff() throws {
         let decoded = try JSONDecoder().decode(
@@ -162,6 +183,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
     case transcriptStreaming
     case remoteTranscriptLiveSync
     case sessionRestore
+    case claudeChrome
 
     var testDescription: String { rawValue }
 
@@ -175,6 +197,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .transcriptStreaming: state.transcriptStreamingFlagSetter = setter
         case .remoteTranscriptLiveSync: state.remoteTranscriptLiveSyncFlagSetter = setter
         case .sessionRestore: state.sessionRestoreFlagSetter = setter
+        case .claudeChrome: state.claudeChromeFlagSetter = setter
         }
     }
 
@@ -188,6 +211,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .transcriptStreaming: await state.setTranscriptStreamingEnabled(enabled)
         case .remoteTranscriptLiveSync: await state.setRemoteTranscriptLiveSyncEnabled(enabled)
         case .sessionRestore: await state.setSessionRestoreEnabled(enabled)
+        case .claudeChrome: await state.setClaudeChromeEnabled(enabled)
         }
     }
 
@@ -201,6 +225,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .transcriptStreaming: result.transcriptStreamingEnabled = enabled
         case .remoteTranscriptLiveSync: result.remoteTranscriptLiveSyncEnabled = enabled
         case .sessionRestore: result.sessionRestoreEnabled = enabled
+        case .claudeChrome: result.claudeChromeEnabled = enabled
         }
         return result
     }
@@ -215,6 +240,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .transcriptStreaming: return capabilities.transcriptStreamingEnabled
         case .remoteTranscriptLiveSync: return capabilities.remoteTranscriptLiveSyncEnabled
         case .sessionRestore: return capabilities.sessionRestoreEnabled
+        case .claudeChrome: return capabilities.claudeChromeEnabled
         }
     }
 }

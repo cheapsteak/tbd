@@ -461,6 +461,12 @@ public enum RPCMethod {
     public static let worktreeSetPendingPrompt = "worktree.setPendingPrompt"
     public static let configSetAutoCloseSetup = "config.setAutoCloseSetup"
     public static let configSetAutoTrustWorktrees = "config.setAutoTrustWorktrees"
+    /// Whether every Claude command TBD builds carries `--chrome`
+    /// (`claude_chrome_enabled`, default ON). Read when each spawn path builds
+    /// its command, so a change applies at the next start or resume. Reading
+    /// needs no method of its own: `config.get` and `daemon.capabilities`
+    /// carry the resolved value.
+    public static let configSetClaudeChromeEnabled = "config.setClaudeChromeEnabled"
     public static let gcList = "gc.list"
     public static let gcRestore = "gc.restore"
     public static let gcSweepNow = "gc.sweepNow"
@@ -3798,6 +3804,20 @@ public struct ConfigSetAutoTrustWorktreesParams: Codable, Sendable {
     public init(enabled: Bool) { self.enabled = enabled }
 }
 
+/// Params for `config.setClaudeChromeEnabled` — whether every Claude command
+/// TBD builds carries `--chrome` (default ON, design 2026-12-09). Off adds
+/// nothing, so each profile's own "Enabled by default" Chrome setting decides.
+/// Read when each spawn path builds its command, so the change applies at the
+/// next start or resume; no daemon restart needed.
+///
+/// Sending either value is an explicit gesture: the backing column is NULL
+/// until this verb writes to it, and a written value survives any later change
+/// to the shipped default.
+public struct ConfigSetClaudeChromeEnabledParams: Codable, Sendable {
+    public let enabled: Bool
+    public init(enabled: Bool) { self.enabled = enabled }
+}
+
 /// Params for `config.setGCEnabled` — the orphan-GC master switch.
 public struct ConfigSetGCEnabledParams: Codable, Sendable {
     public var enabled: Bool
@@ -4402,6 +4422,14 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
     /// parameter out and assigns this after construction, for the type-checker
     /// reason `profileBalancingEnabled` gives.
     public var sessionRestoreEnabled: Bool = Config.sessionRestoreDefault
+    /// Whether every Claude command TBD builds carries `--chrome`
+    /// (`claude_chrome_enabled`). Default ON. Resolved through
+    /// `Config.claudeChromeEnabledDefault`. Settings reads the toggle back
+    /// from it.
+    ///
+    /// Assigned after construction rather than passed to the initializer, for
+    /// the type-checker reason `profileBalancingEnabled` gives.
+    public var claudeChromeEnabled: Bool = Config.claudeChromeEnabledDefault
     /// Balancing's usage ceiling and maximum reading age as stored, nil when
     /// never set, so the app runs the picker under the daemon's thresholds.
     /// Assigned after construction, for the type-checker reason
@@ -4531,6 +4559,10 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
         // through to the shipped default.
         sessionRestoreEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .sessionRestoreEnabled) ?? Config.sessionRestoreDefault
+        // A daemon that does not send it knows nothing about the preference,
+        // so fall through to the shipped default.
+        claudeChromeEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .claudeChromeEnabled) ?? Config.claudeChromeEnabledDefault
         // Absent from a daemon that predates the thresholds: the shipped ones.
         profileBalancingUsageCeilingPercent = try c.decodeIfPresent(
             Int.self, forKey: .profileBalancingUsageCeilingPercent)
