@@ -89,6 +89,109 @@ struct ClaudeSpawnCommandBuilderTests {
         }
     }
 
+    // MARK: - The skip-permissions setting
+
+    /// The setting on puts the flag on the fresh command, the resume and the
+    /// fork, in the place the default always put it.
+    @Test func skipPermissionsOnAddsTheFlagToFreshAndResume() {
+        let resumed = ClaudeSpawnCommandBuilder.build(
+            resumeID: "abc-123", freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: true)
+        let forked = ClaudeSpawnCommandBuilder.build(
+            resumeID: "abc-123", forkSession: true, freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: true)
+        let fresh = ClaudeSpawnCommandBuilder.build(
+            resumeID: nil, freshSessionID: "sid-1", appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: true)
+
+        #expect(resumed.command == "claude --resume abc-123 --dangerously-skip-permissions")
+        #expect(forked.command == "claude --resume abc-123 --fork-session --dangerously-skip-permissions")
+        #expect(fresh.command == "claude --session-id sid-1 --dangerously-skip-permissions")
+    }
+
+    /// The setting off leaves the flag out of the fresh command, the resume
+    /// and the fork, and changes nothing else about them: the flags around it
+    /// keep their order and the prompt still follows its `--`.
+    @Test func skipPermissionsOffOmitsTheFlagFromFreshAndResume() {
+        let resumed = ClaudeSpawnCommandBuilder.build(
+            resumeID: "abc-123", freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: "go on", profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            sessionName: "acme", skipPermissions: false)
+        let forked = ClaudeSpawnCommandBuilder.build(
+            resumeID: "abc-123", forkSession: true, freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: false)
+        let fresh = ClaudeSpawnCommandBuilder.build(
+            resumeID: nil, freshSessionID: "sid-1", appendSystemPrompt: "be brief",
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: false)
+
+        #expect(resumed.command == "claude --resume abc-123 --name 'acme' -- 'go on'")
+        #expect(forked.command == "claude --resume abc-123 --fork-session")
+        #expect(fresh.command == "claude --session-id sid-1 --append-system-prompt 'be brief'")
+        for command in [resumed.command, forked.command, fresh.command] {
+            #expect(!command.contains(ClaudeSpawnCommandBuilder.skipPermissionsFlag), "\(command)")
+        }
+        // The rest of the Claude spawn is untouched: the env still comes along.
+        #expect(fresh.sensitiveEnv["DISABLE_AUTO_UPDATE"] == "true")
+    }
+
+    /// `cmd` and `shellFallback` are not Claude, so neither value of the
+    /// setting puts the flag on them.
+    @Test(arguments: [true, false])
+    func cmdAndShellFallbackNeverCarryTheFlag(_ skipPermissions: Bool) {
+        let cmd = ClaudeSpawnCommandBuilder.build(
+            resumeID: nil, freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: "htop", shellFallback: "/bin/zsh",
+            skipPermissions: skipPermissions)
+        let shell = ClaudeSpawnCommandBuilder.build(
+            resumeID: nil, freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: skipPermissions)
+
+        #expect(cmd.command == "htop")
+        #expect(shell.command == "/bin/zsh")
+        #expect(cmd.sensitiveEnv.isEmpty)
+        #expect(shell.sensitiveEnv.isEmpty)
+    }
+
+    /// The class the roster stamps follows the setting: the flag starts a
+    /// session in `bypass`, its absence in `prompting`.
+    @Test func spawnedPermissionClassFollowsTheSetting() {
+        #expect(ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: true) == .bypass)
+        #expect(ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: false) == .prompting)
+        #expect(
+            ClaudeSpawnCommandBuilder.spawnedPermissionClass(
+                skipPermissions: Config.claudeSkipPermissionsEnabledDefault) == .bypass)
+    }
+
+    /// The two settings are independent: with skip-permissions off and Chrome
+    /// on, `--chrome` takes the permission flag's place right after the
+    /// session flags, and with both off neither appears.
+    @Test func skipPermissionsOffKeepsChromeInPlace() {
+        let resumed = ClaudeSpawnCommandBuilder.build(
+            resumeID: "abc-123", forkSession: true, freshSessionID: nil, appendSystemPrompt: nil,
+            initialPrompt: "go", profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            sessionName: "acme-worker", skipPermissions: false, chrome: true)
+        let fresh = ClaudeSpawnCommandBuilder.build(
+            resumeID: nil, freshSessionID: "sid-1", appendSystemPrompt: "be brief",
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: false, chrome: true)
+        let bothOff = ClaudeSpawnCommandBuilder.build(
+            resumeID: nil, freshSessionID: "sid-1", appendSystemPrompt: nil,
+            initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+            skipPermissions: false, chrome: false)
+
+        #expect(resumed.command
+            == "claude --resume abc-123 --fork-session --chrome --name 'acme-worker' -- 'go'")
+        #expect(fresh.command
+            == "claude --session-id sid-1 --chrome --append-system-prompt 'be brief'")
+        #expect(bothOff.command == "claude --session-id sid-1")
+    }
+
     // MARK: - Session mod
 
     /// The session mod's variables ride in the process environment of both

@@ -144,6 +144,28 @@ struct ModelProfileSpawnTests {
         #expect(!holder.spawned().contains("CLAUDE_CONFIG_DIR"))
     }
 
+    // MARK: - Spawn: the skip-permissions setting
+
+    /// `terminal.create` reads the skip-permissions setting from config when
+    /// it builds the command: on, the Claude command carries
+    /// `--dangerously-skip-permissions`; off, it does not.
+    @Test("spawn: the skip-permissions setting decides the flag", arguments: [true, false])
+    func spawnFollowsTheSkipPermissionsSetting(_ skipPermissions: Bool) async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        try await db.config.setClaudeSkipPermissionsEnabled(skipPermissions)
+
+        let resp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalCreate,
+            params: TerminalCreateParams(worktreeID: wt.id, type: .claude)
+        ))
+        #expect(resp.success)
+        let argv = holder.spawnedArgv()
+        #expect(argv.contains("claude --session-id"))
+        #expect(argv.contains("--dangerously-skip-permissions") == skipPermissions)
+    }
+
     // MARK: - Spawn: global default
 
     @Test("spawn: global default oauth → CLAUDE_CONFIG_DIR + profileID, no token")
