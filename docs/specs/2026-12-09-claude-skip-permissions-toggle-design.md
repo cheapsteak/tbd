@@ -39,7 +39,7 @@ flag, and the peer roster reports the permission class that follows from it.
 - **Model:** `Config.claudeSkipPermissionsEnabled: Bool`, decoded with the default when absent.
   The migration, the GRDB record and the shared model change in one commit.
 - **RPC:** `config.setClaudeSkipPermissionsEnabled` with
-  `ConfigSetClaudeSkipPermissionsEnabledParams { enabled }`, and `claudeSkipPermissionsEnabled`
+  `ConfigSetClaudeSkipPermissionsParams { enabled }`, and `claudeSkipPermissionsEnabled`
   in `DaemonCapabilitiesResult`. Both follow the "Trust repos you add…" setting
   (`config.setAutoTrustWorktrees`, `DaemonCapabilitiesResult.autoTrustWorktrees`).
 - **The old app value is ignored.** The app stops reading and writing the `skipPermissions`
