@@ -85,7 +85,10 @@ types into a new session is pasted after the `SessionStart` hook plus a one-seco
 the column that holds it is cleared on the paste. If the info screen is still open then, the
 paste lands in the screen, and that message is lost rather than kept for recovery. This can
 happen at most once per profile: on the first TBD session with Chrome on, for a profile that has
-never shown the screen, and only when that session gets a typed first message. Whether the
+never shown the screen, and only when that session gets a typed first message.
+A session that TBD starts with nobody watching, such as one the opt-in session restore brings back
+after a restart, types nothing into the pane, so it loses nothing: it waits on the screen until
+someone opens it and presses Enter. Whether the
 screen opens before or after `SessionStart` was not measured. TBD does not pre-answer this screen
 the way it pre-answers folder trust: the screen is Claude Code's notice about what Chrome access
 allows, and the operator should read it once.
