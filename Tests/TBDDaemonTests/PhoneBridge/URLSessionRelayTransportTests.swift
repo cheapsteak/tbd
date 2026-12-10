@@ -25,10 +25,61 @@ private func withRoomSocket(
     await socket.close(code: 1000)
 }
 
-/// Runs `body` with a production info client. Each check makes and
-/// invalidates a session of its own, so there is nothing to tear down.
+/// Runs `body` with a production info client, on threads the tests own
+/// rather than on the cooperative pool. Each check makes and invalidates a
+/// session of its own, so there is nothing to tear down.
+///
+/// **What the threads are for.** A check has production's
+/// `PhoneBridgeConstants.relayInfoTimeoutSeconds`, 10 s, to finish: the
+/// client sets it as its session's request and resource timeouts and as the
+/// request's own. The loopback server answers within milliseconds, but
+/// URLSession hands the answer to this task from a queue of its own, and a
+/// task on the pool then waits for a turn behind every runnable job in the
+/// pass. CI's pool is three threads wide, the pass keeps thousands of tasks
+/// runnable, and one such turn can cost tens of seconds (`Tests/CLAUDE.md`,
+/// "Population is the scheduler"). So the 10 s races the pass's backlog, not
+/// the relay.
+///
+/// **Which checks lost that race.** A redirect or an HTTP 500 throws before
+/// any body is read, so a late wake changes nothing for it, and those checks
+/// never failed; nor did an oversized answer that declares its length, which
+/// is refused unread, nor any WebSocket test. A 200 goes on to read its body,
+/// and when the task's turns came more than 10 s after the request started,
+/// that read threw "The request timed out.", on ordinary CI and in the
+/// nightly stress run alike. That URLSession hands the body out on demand,
+/// and so holds the request open until the reader takes it, is inferred from
+/// which checks failed, not read from Apple's source.
+///
+/// **Why move the work rather than lengthen the timeout.** The 10 s is
+/// production's, and these tests exist to exercise it. A longer one would
+/// only bet on the next pass's backlog: a bound cannot buy a hop its turn
+/// (`Tests/CLAUDE.md`, "What starves such a handshake is hop count"). With a
+/// preference for `GateExecutor`, every resumption of the test's own task
+/// between sending the request and reading the body's last byte runs on a
+/// thread started for it, whatever thread resumed it, not in the pool's
+/// queue. SE-0417 carries the preference into nonisolated code, and the
+/// whole path is nonisolated: the check, its body read, the tests' bodies
+/// and `#expect(throws:)`, and Foundation's `bytes(for:delegate:)` and byte
+/// reader as its interface declares them. Nothing in the client or the tests
+/// starts an unstructured task or calls an actor.
+/// `withInfoClientRunsItsBodyOnTheTestsExecutor` pins the preference.
+/// Starting and stopping the server stay on the pool, outside the 10 s.
+///
+/// **What this does not cover.** How Foundation delivers the response and
+/// the body internally is not visible from here, and no test covers it. If
+/// that path itself queued on the pool, the timeouts could recur, with the
+/// same signature: "The request timed out." on a body-reading path only.
 private func withInfoClient(_ body: (URLSessionRelayInfoClient) async throws -> Void) async throws {
-    try await body(URLSessionRelayInfoClient())
+    try await withTaskExecutorPreference(GateExecutor.shared) {
+        try await body(URLSessionRelayInfoClient())
+    }
+}
+
+/// Which thread is running this code. Synchronous on purpose: `Thread.current`
+/// is unavailable from an async context, because the answer can change across
+/// a suspension point.
+private func runningThreadName() -> String? {
+    Thread.current.name
 }
 
 /// A loopback URL nothing listens on: a server's address after it has shut
@@ -224,6 +275,19 @@ struct URLSessionRelayTransportTests {
     }
 
     // MARK: The relay info check
+
+    /// `withInfoClient` runs its body with the tests' executor as the task's
+    /// preference: the body runs on one of `GateExecutor`'s threads. Drop the
+    /// preference from `withInfoClient` and this goes red, rather than leaving
+    /// the info tests to race the pass's backlog against the 10 s timeout
+    /// unseen.
+    @Test func withInfoClientRunsItsBodyOnTheTestsExecutor() async throws {
+        try await withInfoClient { _ in
+            let thread = runningThreadName()
+            #expect(thread == GateExecutor.threadName,
+                    "withInfoClient ran its body on \(thread ?? "an unnamed thread"), not a thread the tests own")
+        }
+    }
 
     @Test func infoReadsATBDRelay() async throws {
         try await withLoopbackRelay { server in
