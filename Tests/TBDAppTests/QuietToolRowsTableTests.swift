@@ -204,23 +204,29 @@ struct QuietToolRowsTableTests {
         #expect(scene.tableView.rect(ofRow: 2).height - spacing == Self.quietHeight)
     }
 
-    @Test("a reader at the bottom stays at the bottom when the setting changes")
+    /// The direction matters. Turning quiet ON only shrinks rows, and a clip
+    /// past the shrunken content clamps to the bottom whether or not the
+    /// tail-follow runs, so that direction cannot fail. Turning it OFF grows
+    /// every activity row by 4 pt: without the tail-follow the clip stays put
+    /// and the bottom moves away by 4 pt per row, which is what this test sees.
+    @Test("a reader at the bottom stays at the bottom when the setting turns off")
     func readerAtBottomStaysAtBottom() async throws {
         let suite = TestDefaultsSuite("quiet-rows-bottom")
         defer { suite.tearDown() }
         let appState = AppState(userDefaults: suite.defaults)
 
-        let nodes = Self.loneRowNodes(exchanges: 20)
+        // 40 lone rows grow 160 pt together, past the 120 pt follow threshold.
+        let nodes = Self.loneRowNodes(exchanges: 40)
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: nodes)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        await scene.primeYielding(nodes: nodes)
+        await scene.primeYielding(nodes: nodes, quietToolRows: true)
         scene.coordinator.scrollToEnd(animated: false)
         await scene.settleYielding()
         #expect(scene.gapToBottom <= 120, "precondition: the viewport starts at the bottom")
 
         scene.coordinator.update(
             nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
-            quietToolRows: true)
+            quietToolRows: false)
         scene.tableView.layoutSubtreeIfNeeded()
         await drainMainQueue()
         await scene.settleYielding()
