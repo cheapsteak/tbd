@@ -75,19 +75,36 @@ struct TranscriptRenderNode: Identifiable, Equatable {
     /// out of its activity group.
     let pendingPrompt: PendingPromptPresentation?
 
+    /// True for a row `TranscriptPresentation` shows under an open activity
+    /// group's title while the quiet-tool-rows setting is on, so the native
+    /// cell indents it past the start of that title. False everywhere else,
+    /// including every row built with the setting off. Hashed into
+    /// `contentVersion`, so a row that gains or loses the mark is a changed
+    /// row and is drawn again.
+    let isGroupMember: Bool
+
     init(id: String, kind: Kind, badgeUsage: TokenUsage?, isProvisional: Bool = false,
-         pendingPrompt: PendingPromptPresentation? = nil) {
+         pendingPrompt: PendingPromptPresentation? = nil, isGroupMember: Bool = false) {
         self.id = id
         self.kind = kind
         self.badgeUsage = badgeUsage
         self.isProvisional = isProvisional
         self.pendingPrompt = pendingPrompt
+        self.isGroupMember = isGroupMember
         var hasher = Hasher()
         hasher.combine(kind)
         hasher.combine(badgeUsage)
         hasher.combine(isProvisional)
         hasher.combine(pendingPrompt)
+        hasher.combine(isGroupMember)
         self.contentVersion = UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+
+    /// This row, marked as shown under an open activity group's title.
+    nonisolated func markedAsGroupMember() -> TranscriptRenderNode {
+        TranscriptRenderNode(
+            id: id, kind: kind, badgeUsage: badgeUsage, isProvisional: isProvisional,
+            pendingPrompt: pendingPrompt, isGroupMember: true)
     }
 
     /// O(1) equality: compares identity then a precomputed content version.
