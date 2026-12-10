@@ -221,6 +221,7 @@ struct ModelProfileSpawnTests {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         try await setting.choose(choice, in: db)
 
         let resp = await router.handle(try RPCRequest(
@@ -244,6 +245,7 @@ struct ModelProfileSpawnTests {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         try await setting.choose(choice, in: db)
         // A Claude tab written straight to the database, so nothing was ever
         // spawned for it, then closed into history.
@@ -274,11 +276,17 @@ struct ModelProfileSpawnTests {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         let a = try await seedOAuthProfile(db, name: "A")
         let b = try await seedOAuthProfile(db, name: "B")
         try await db.config.setDefaultProfileID(a.id)
         try await setting.choose(choice, in: db)
         let source = try await seedNonBlankClaudeTerminal(router, db, worktreeID: wt.id)
+        let transcriptPath = try #require(try await db.terminals.get(id: source.id)?.transcriptPath)
+        defer {
+            try? FileManager.default.removeItem(
+                at: URL(fileURLWithPath: transcriptPath).deletingLastPathComponent())
+        }
         let sessionID = try #require(source.claudeSessionID)
         let beforeSwap = holder.launches.count
 
@@ -304,6 +312,7 @@ struct ModelProfileSpawnTests {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         let a = try await seedOAuthProfile(db, name: "A")
         let b = try await seedOAuthProfile(db, name: "B")
         try await db.config.setDefaultProfileID(a.id)
@@ -342,6 +351,7 @@ struct ModelProfileSpawnTests {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         try await setting.choose(choice, in: db)
         // A holder row parked the way hibernation leaves one, written straight
         // to the database: it names no process, so the wake starts a new one.
@@ -371,6 +381,7 @@ struct ModelProfileSpawnTests {
         let (lifecycle, db, holder) = makeLifecycleFixture()
         defer { Task { await cleanup(db) } }
         let (repo, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         try await db.config.setPrimaryAgentPreference(.claude)
         try await setting.choose(choice, in: db)
 
@@ -395,6 +406,7 @@ struct ModelProfileSpawnTests {
         let (lifecycle, db, holder) = makeLifecycleFixture()
         defer { Task { await cleanup(db) } }
         let (repo, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
         try await db.config.setPrimaryAgentPreference(.claude)
         try await setting.choose(choice, in: db)
 
@@ -409,6 +421,125 @@ struct ModelProfileSpawnTests {
         #expect(commands.contains { $0.contains("claude --resume ARCHIVED-1") }, "\(commands)")
         #expect(commands.contains { $0.contains("claude --resume ARCHIVED-2") }, "\(commands)")
         expectLaunchSetting(setting, choice, in: commands)
+    }
+
+    // MARK: - Spawn paths: a config read that fails
+
+    /// Each command in `commands` carries neither launch flag: no
+    /// `--dangerously-skip-permissions` and no `--chrome`, as a spawn path
+    /// passes when it cannot read config. Both settings are on before the read
+    /// starts to fail, and both shipped defaults are on, so a path that fell
+    /// back to either would carry the flags.
+    private func expectNeitherLaunchFlag(
+        in commands: [String], sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        for setting in ClaudeLaunchSetting.allCases {
+            expectLaunchSetting(setting, false, in: commands, sourceLocation: sourceLocation)
+        }
+    }
+
+    /// Both settings chosen on, then the config made unreadable.
+    private func chooseBothOnThenFailTheConfigRead(_ db: TBDDatabase) async throws {
+        try await db.config.setClaudeSkipPermissionsEnabled(true)
+        try await db.config.setClaudeChromeEnabled(true)
+        try await db.makeConfigUnreadable()
+    }
+
+    @Test("terminal.create: a failed config read starts Claude with neither launch flag")
+    func terminalCreateFailsSafeOnAFailedConfigRead() async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        try await chooseBothOnThenFailTheConfigRead(db)
+
+        let resp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalCreate,
+            params: TerminalCreateParams(worktreeID: wt.id, type: .claude)
+        ))
+        #expect(resp.success, "\(resp.error ?? "")")
+        let commands = holder.claudeCommands()
+        #expect(commands.count == 1)
+        #expect(commands.allSatisfy { $0.contains("claude --session-id") }, "\(commands)")
+        expectNeitherLaunchFlag(in: commands)
+    }
+
+    @Test("revive: a failed config read reopens Claude with neither launch flag")
+    func reviveFailsSafeOnAFailedConfigRead() async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        let sessionID = UUID().uuidString
+        let closing = try await db.terminals.create(
+            worktreeID: wt.id, tmuxWindowID: "@\(sessionID)", tmuxPaneID: "%\(sessionID)",
+            label: TerminalLabel.claudeCode, claudeSessionID: sessionID, kind: .claude)
+        await db.terminalHistory.recordOnClose(terminal: closing, capture: nil)
+        try await db.terminals.delete(id: closing.id)
+        try await chooseBothOnThenFailTheConfigRead(db)
+
+        let resp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalHistoryRevive,
+            params: TerminalHistoryReviveParams(worktreeID: wt.id, id: closing.id)))
+        #expect(resp.success, "\(resp.error ?? "")")
+        let reopened = try resp.decodeResult(Terminal.self)
+        let command = try #require(holder.launch(for: reopened.id)?.commandLine)
+        #expect(command.contains("claude --resume \(sessionID)"), "\(command)")
+        expectNeitherLaunchFlag(in: [command])
+    }
+
+    @Test("swap resume: a failed config read forks Claude with neither launch flag")
+    func swapResumeFailsSafeOnAFailedConfigRead() async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        let a = try await seedOAuthProfile(db, name: "A")
+        let b = try await seedOAuthProfile(db, name: "B")
+        try await db.config.setDefaultProfileID(a.id)
+        let source = try await seedNonBlankClaudeTerminal(router, db, worktreeID: wt.id)
+        let transcriptPath = try #require(try await db.terminals.get(id: source.id)?.transcriptPath)
+        defer {
+            try? FileManager.default.removeItem(
+                at: URL(fileURLWithPath: transcriptPath).deletingLastPathComponent())
+        }
+        let sessionID = try #require(source.claudeSessionID)
+        try await chooseBothOnThenFailTheConfigRead(db)
+        let beforeSwap = holder.launches.count
+
+        let swapResp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalSwapProfile,
+            params: TerminalSwapProfileParams(terminalID: source.id, newProfileID: b.id, mode: .fork)
+        ))
+        #expect(swapResp.success, "\(swapResp.error ?? "")")
+        let commands = holder.claudeCommands(from: beforeSwap)
+        #expect(commands.count == 1)
+        #expect(commands.allSatisfy { $0.contains("claude --resume \(sessionID) --fork-session") },
+                "\(commands)")
+        expectNeitherLaunchFlag(in: commands)
+    }
+
+    @Test("wake: a failed config read resumes Claude with neither launch flag")
+    func wakeFailsSafeOnAFailedConfigRead() async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        let sessionID = UUID().uuidString
+        let parked = try await db.terminals.create(
+            worktreeID: wt.id, tmuxWindowID: "", tmuxPaneID: "",
+            label: TerminalLabel.claudeCode, claudeSessionID: sessionID, kind: .claude,
+            transport: .holder)
+        try await db.terminals.setHibernated(id: parked.id, sessionID: sessionID)
+        await router.hibernationCoordinator.setHolderRegistry(router.holderRegistry)
+        try await chooseBothOnThenFailTheConfigRead(db)
+
+        let result = await router.hibernationCoordinator.wake(terminalID: parked.id)
+        #expect(result.isOk, "\(result)")
+        let commands = holder.claudeCommands()
+        #expect(commands.count == 1)
+        #expect(commands.allSatisfy { $0.contains("claude --resume \(sessionID)") }, "\(commands)")
+        expectNeitherLaunchFlag(in: commands)
     }
 
     // MARK: - Spawn: global default

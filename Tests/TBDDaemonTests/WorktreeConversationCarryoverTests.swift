@@ -254,49 +254,6 @@ struct WorktreeConversationCarryoverTests {
         )
     }
 
-    /// A real spawn path carries `--chrome` exactly when the operator's
-    /// setting resolves on: untouched (NULL, the shipped default), chosen on,
-    /// and chosen off. The builder unit tests pass `chrome:` themselves, so
-    /// only a real spawn path shows that a call site passes the setting it read.
-    @Test(arguments: [nil, true, false] as [Bool?])
-    func archivedSessionResumeFollowsTheChromeSetting(_ choice: Bool?) async throws {
-        let (_, cleanup) = isolateTBDHome()
-        defer { cleanup() }
-        let (tempDir, repoDir) = try await createTestRepo()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let db = try TBDDatabase(inMemory: true)
-        if let choice { try await db.config.setClaudeChromeEnabled(choice) }
-        let holder = FakeHolderLaunch()
-        let claudeHome = tempDir.appendingPathComponent("claude-home", isDirectory: true)
-        let lifecycle = makeCarryoverLifecycle(
-            db: db, holder: holder, claudeHome: claudeHome
-        )
-        let repo = try await makeTestRepo(db: db, tempDir: tempDir, repoDir: repoDir)
-        let worktree = try await db.worktrees.create(
-            repoID: repo.id,
-            name: "chrome-source",
-            displayName: "Chrome Source",
-            branch: "tbd/chrome-source",
-            path: tempDir.appendingPathComponent("chrome-source").path,
-            tmuxServer: "tbd-test"
-        )
-
-        _ = try await lifecycle.spawnPrimaryTerminals(
-            worktree: worktree,
-            repo: repo,
-            skipClaude: false,
-            archivedClaudeSessions: ["ARCHIVED-1"],
-            initialPrompt: nil,
-            preSessionTerminalID: nil
-        )
-
-        let command = try #require(claudeCommandLine(holder))
-        let expected = choice ?? Config.claudeChromeEnabledDefault
-        #expect(command.contains(" --chrome") == expected, "\(command)")
-        #expect(!command.contains("--no-chrome"), "\(command)")
-    }
-
     /// The other side of the same expression: a fresh Claude create still
     /// delivers the caller's initial prompt as its trailing argument.
     @Test func freshClaudeCreateStillSendsItsInitialPrompt() async throws {

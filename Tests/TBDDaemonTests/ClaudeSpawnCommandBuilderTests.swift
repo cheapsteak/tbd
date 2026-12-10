@@ -11,11 +11,12 @@ struct ClaudeSpawnCommandBuilderTests {
     // MARK: - The permission class the spawn vouches for
 
     /// The peer roster stamps remote messages into a TBD-spawned session with
-    /// `spawnedPermissionClass(skipPermissions:)`, so with the setting at its
-    /// default the class must be the one the flag both Claude branches carry
-    /// actually starts a session in.
-    @Test func bothClaudeBranchesCarryTheFlagTheVouchedClassNames() {
-        let setting = Config.claudeSkipPermissionsEnabledDefault
+    /// `spawnedPermissionClass(skipPermissions:)`, so for either value of the
+    /// setting the class must be the one the command `build` makes for that
+    /// value starts a session in: `bypass` exactly when both Claude branches
+    /// carry the permission flag, `prompting` when neither does.
+    @Test(arguments: [true, false])
+    func bothClaudeBranchesCarryTheFlagTheVouchedClassNames(_ setting: Bool) {
         let resumed = ClaudeSpawnCommandBuilder.build(
             resumeID: "abc-123", freshSessionID: nil, appendSystemPrompt: nil,
             initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
@@ -24,11 +25,13 @@ struct ClaudeSpawnCommandBuilderTests {
             resumeID: nil, freshSessionID: "sid-1", appendSystemPrompt: nil,
             initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
             skipPermissions: setting, chrome: false)
+        let vouched = ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: setting)
+        let expectedClass: ShadowPeerPermissionClass = setting ? .bypass : .prompting
 
         #expect(ClaudeSpawnCommandBuilder.skipPermissionsFlag == "--dangerously-skip-permissions")
-        #expect(resumed.command.contains(" --dangerously-skip-permissions"))
-        #expect(fresh.command.contains(" --dangerously-skip-permissions"))
-        #expect(ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: setting) == .bypass)
+        #expect(resumed.command.contains(" --dangerously-skip-permissions") == setting)
+        #expect(fresh.command.contains(" --dangerously-skip-permissions") == setting)
+        #expect(vouched == expectedClass)
     }
 
     // MARK: - Claude in Chrome
@@ -55,7 +58,9 @@ struct ClaudeSpawnCommandBuilderTests {
     }
 
     /// Off adds nothing — not `--chrome`, and never `--no-chrome` — so each
-    /// profile's own default decides. Nothing else in the command changes.
+    /// profile's own default decides. Nothing else changes: the command is the
+    /// rest of the Claude command, and the process environment is the same as
+    /// with Chrome on.
     @Test func chromeOffAddsNothingToEitherClaudeBranch() {
         let cases: [(resumeID: String?, freshID: String?, expected: String)] = [
             ("abc-123", nil, "claude --resume abc-123 --dangerously-skip-permissions"),
@@ -66,9 +71,15 @@ struct ClaudeSpawnCommandBuilderTests {
                 resumeID: resumeID, freshSessionID: freshID, appendSystemPrompt: nil,
                 initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
                 skipPermissions: true, chrome: false)
+            let on = ClaudeSpawnCommandBuilder.build(
+                resumeID: resumeID, freshSessionID: freshID, appendSystemPrompt: nil,
+                initialPrompt: nil, profileSecret: nil, cmd: nil, shellFallback: "/bin/zsh",
+                skipPermissions: true, chrome: true)
 
             #expect(!off.command.contains("chrome"), "\(off.command)")
             #expect(off.command == expected)
+            #expect(!off.sensitiveEnv.isEmpty)
+            #expect(off.sensitiveEnv == on.sensitiveEnv)
         }
     }
 
