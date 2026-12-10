@@ -80,9 +80,14 @@ relying on them.
   platform binary tested returns argv but no environment, and so do a few
   other apps. A process running as another user gets `EINVAL`. Measured on
   macOS 27.
-- **TBD spawns every Claude session with `--dangerously-skip-permissions`.**
-  Permission dialogs appear only after the person leaves bypass mode, so
-  questions are the common case.
+- **TBD spawns Claude sessions with `--dangerously-skip-permissions` by
+  default.** The flag follows the "Launch claude with
+  --dangerously-skip-permissions" setting, which is on unless the operator
+  turns it off
+  ([`2026-12-09-claude-skip-permissions-toggle-design.md`](2026-12-09-claude-skip-permissions-toggle-design.md)).
+  With it on, permission dialogs appear only after the person leaves bypass
+  mode, so questions are the common case. With it off, every tool use that
+  needs approval raises a dialog.
 
 ## The channel
 

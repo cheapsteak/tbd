@@ -356,9 +356,14 @@ this rests on: an inbound frame is stamped only when it comes from a shadow TBD
 published, and TBD publishes shadows only for repositories with the switch on.
 
 TBD learns the receiver's class from its own spawn command, the one fact about
-the session's mode TBD wrote itself. Every Claude session TBD spawns is
-launched with `--dangerously-skip-permissions`, so every session the roster
-announces is stamped `bypass`. Claude Code's peer registry record carries no
+the session's mode TBD wrote itself. TBD's skip-permissions setting decides
+whether a Claude session it spawns carries `--dangerously-skip-permissions`
+([`2026-12-09-claude-skip-permissions-toggle-design.md`](2026-12-09-claude-skip-permissions-toggle-design.md)),
+so the roster stamps every session it announces with the class the setting's
+current value gives: `bypass` while it is on, which is the default, and
+`prompting` while it is off. A session started before the setting changed keeps
+its old class until it restarts, so its stamp mismatches and its messages are
+held, the same failure as a drifted mode below. Claude Code's peer registry record carries no
 permission field, and reading the rendered screen is ruled out. A receiver whose
 class TBD cannot vouch for is stamped `prompting`: a prompting receiver
 delivers it, and a bypass receiver holds it for approval — late, never wrong.

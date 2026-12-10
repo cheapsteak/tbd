@@ -49,9 +49,12 @@ TBD spawn path:
   locally.
 - **Permission classes** — with no `crossSessionInbound` value set,
   Claude Code delivers a message when sender and receiver are in the
-  same permission class. TBD spawns every Claude session with
-  `--dangerously-skip-permissions`, so TBD↔TBD messages deliver with no
-  approval dialogs out of the box.
+  same permission class. TBD's skip-permissions setting decides whether
+  the Claude sessions it spawns carry `--dangerously-skip-permissions`
+  ([`2026-12-09-claude-skip-permissions-toggle-design.md`](2026-12-09-claude-skip-permissions-toggle-design.md)).
+  It is on by default, so TBD↔TBD messages deliver with no approval
+  dialogs out of the box. Sessions started under the same value of the
+  setting share a class either way.
 - **Beyond the machine** — cross-machine and web sessions are reachable
   through Anthropic servers, same account only, and reply-only: a local
   session can answer a message from one but never initiate.
