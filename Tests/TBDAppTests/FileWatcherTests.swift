@@ -377,16 +377,17 @@ struct FileWatcherTests {
     /// pass without a notification.
     ///
     /// The second `writeUntilArmed` is what makes this sound rather than
-    /// hopeful, but only up to what it actually establishes: the FS event was
-    /// delivered and a *new* sleep is armed at the restarted deadline, so the
-    /// advance below cannot cross the original deadline before the late write
-    /// has taken effect. It does **not** establish that the superseded timer is
-    /// already cancelled — `RecordingClock` records the arm on *entry* to
-    /// `sleep`, while the old task's `cancel()` happens in
-    /// `scheduleDebouncedNotify`'s `inner.withLock` on the dispatch queue,
-    /// concurrently with the new task's body. Residual, named because it is
-    /// real: a pathologically delayed cancel could still let the old deadline
-    /// fire. It would fail RED here, not pass silently.
+    /// hopeful: it waits until a *new* sleep is armed, at the restarted
+    /// deadline, before the advance below crosses the original one. Production
+    /// cancels the pending timer before it creates the replacement, in one
+    /// critical section, so if the arm the test saw was recorded by the late
+    /// write's replacement timer, the original timer was cancelled before that
+    /// arm, however late the dispatch queue's thread handled the write. Virtual
+    /// time is still short of the original deadline then, so the original
+    /// timer has not passed its guard and cannot notify. Returning does not
+    /// prove that the arm it saw is that timer's, nor that every event the late
+    /// write produced has been handled; `writeUntilArmed` explains both. Either
+    /// gap would fail RED here, not pass silently.
     @Test func lateWriteRestartsTheWindow() async throws {
         try await Self.withWatchedFile { f in
             await Self.writeUntilArmed(f, firstWriteAfterResume: true)
@@ -723,17 +724,26 @@ struct FileWatcherTests {
     /// debounce is trailing-edge, so each extra write merely re-arms a timer at
     /// the same virtual deadline.
     ///
-    /// **What returning establishes, exactly**: the FS event was delivered and
-    /// production entered `clock.sleep` for a *new* timer — `RecordingClock`
-    /// records the arm on ENTRY to `sleep`. It does **not** establish that a
-    /// superseded timer has already been cancelled: that `cancel()` happens in
-    /// `scheduleDebouncedNotify`'s `inner.withLock` on the dispatch queue,
-    /// concurrently with the new task's body. Nor does the counter discriminate
-    /// producers — it counts *every* sleep armed on the clock, re-open sleeps
-    /// included, so it conflates them the same way a raw yield count would.
-    /// Measured here, one `appendByte` usually arms **twice**, because `.write`
-    /// and `.extend` arrive as two handler invocations. So this is a liveness
-    /// signal, not a write count; only "strictly more than before" is meaningful.
+    /// **What returning establishes, exactly**: production entered
+    /// `clock.sleep` for a *new* timer — `RecordingClock` records the arm on
+    /// ENTRY to `sleep`. Production cancels the timer it replaces before it
+    /// creates the new one, under one lock, so a task that records an arm was
+    /// created after the timer it replaces was cancelled. Returning does
+    /// **not** establish two things:
+    ///
+    /// - That the new arm came from this write's event. `RecordingClock`
+    ///   records on entry to `sleep` even for a task that was cancelled before
+    ///   it ran, so a task an earlier event created, starting late, counts just
+    ///   the same.
+    /// - That every event this write produces has been handled. Measured here,
+    ///   one `appendByte` usually arms **twice**, because `.write` and
+    ///   `.extend` arrive as two handler invocations, and the second can be
+    ///   handled after the caller has moved virtual time.
+    ///
+    /// Nor does the counter discriminate producers — it counts *every* sleep
+    /// armed on the clock, re-open sleeps included, so it conflates them the
+    /// same way a raw yield count would. So this is a liveness signal, not a
+    /// write count; only "strictly more than before" is meaningful.
     ///
     /// - Parameter firstWriteAfterResume: pass `true` only for the first write
     ///   against a freshly-`resume()`d dispatch source (stream start, or just

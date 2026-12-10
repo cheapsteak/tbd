@@ -288,54 +288,71 @@ private final class StreamState: @unchecked Sendable {
 
     private func scheduleDebouncedNotify() {
         let clock = self.clock
-        let task = Task { [weak self] in
-            try? await clock.sleep(for: FileWatcher.debounceInterval)
-            // The `Task.isCancelled` re-check is load-bearing, not belt-and-braces:
-            // `try?` swallows the `CancellationError` and falls through, and a
-            // sleep that already *resumed* can no longer throw at all. So
-            // cancelling the superseded task is not by itself enough to stop it —
-            // this guard is the only thing that keeps a replaced debounce from
-            // firing a stale notification. Removing it re-introduces
-            // notify-per-write.
-            guard !Task.isCancelled, let self else { return }
-            self.yieldIfActive()
-        }
-        // The task is armed BEFORE it is installed below, so under a virtual
-        // clock the sleep can resume before this lock is even taken. That is
-        // safe only because `yieldIfActive()` re-checks `terminated` under the
-        // lock — it stops being safe the moment that re-check is removed or
-        // hoisted out of the lock.
+        // Cancel, then create, in one critical section, so at most one
+        // uncancelled debounce timer exists at any moment: a replacement is
+        // never live alongside the timer it replaces.
+        //
+        // The invariant is for a caller that drives an injected clock. Such a
+        // caller moves time once it sees the replacement sleeping. Were the
+        // replacement created first, it could be seen sleeping while the timer
+        // it replaces was still uncancelled — this queue runs at utility QoS,
+        // and its thread can sit descheduled between the two steps for a long
+        // time — and moving time would then fire the superseded timer.
+        // `FileWatcherTests` waits on exactly that signal (`writeUntilArmed`).
+        //
+        // On the wall clock the order changes nothing a consumer can observe.
+        // A handler that runs late lets the old deadline pass before its
+        // cancel whichever step comes first, and that notification is
+        // correct: a late handler is indistinguishable from a late event.
+        //
+        // Holding the lock across both steps also keeps `terminate()` out of
+        // the gap, so a terminated stream creates no task.
+        //
+        // Both steps are fine under the lock: `cancel()` sets a flag and runs
+        // at most the clock's cancellation handler for the pending sleep, and
+        // creating a `Task` only enqueues it. Neither blocks nor re-enters
+        // `inner`; the new task takes `inner` only later, from its own thread,
+        // in `yieldIfActive()`. That call re-checks `terminated` because a
+        // timer can pass its guard just before `terminate()` runs.
         inner.withLock { i in
-            if i.terminated {
-                task.cancel()
-                return
-            }
+            guard !i.terminated else { return }
             i.debounceTask?.cancel()
-            i.debounceTask = task
+            i.debounceTask = Task { [weak self] in
+                try? await clock.sleep(for: FileWatcher.debounceInterval)
+                // The `Task.isCancelled` re-check is load-bearing, not
+                // belt-and-braces: `try?` swallows the `CancellationError` and
+                // falls through, and a sleep that already *resumed* can no
+                // longer throw at all. So cancelling the superseded task is not
+                // by itself enough to stop it — this guard is the only thing
+                // that keeps a replaced debounce from firing a stale
+                // notification. Removing it re-introduces notify-per-write.
+                guard !Task.isCancelled, let self else { return }
+                self.yieldIfActive()
+            }
         }
     }
 
     private func scheduleReopen() {
         let clock = self.clock
-        let task = Task { [weak self] in
-            try? await clock.sleep(for: FileWatcher.reopenDelay)
-            // Same reasoning as `scheduleDebouncedNotify`: `try?` swallows
-            // cancellation and a resumed sleep cannot throw, so this guard —
-            // not `task.cancel()` — is what stops a superseded re-open from
-            // opening a second FD for the same stream.
-            guard !Task.isCancelled, let self else { return }
-            self.performReopen()
-        }
-        // Armed before installed (see `scheduleDebouncedNotify`): safe only
-        // because `performReopen()` re-checks `terminated` under the lock
-        // before doing anything, and stops being safe if that check moves.
+        // Cancel, then create, in one critical section, for the reason given
+        // in `scheduleDebouncedNotify`: at most one uncancelled re-open timer
+        // exists at any moment. Holding the lock across both steps also means
+        // a terminated stream creates no task. `performReopen()` re-checks
+        // `terminated` under the lock because a timer can pass its guard just
+        // before `terminate()` runs.
         inner.withLock { i in
-            if i.terminated {
-                task.cancel()
-                return
-            }
+            guard !i.terminated else { return }
             i.reopenTask?.cancel()
-            i.reopenTask = task
+            i.reopenTask = Task { [weak self] in
+                try? await clock.sleep(for: FileWatcher.reopenDelay)
+                // Same reasoning as `scheduleDebouncedNotify`: `try?` swallows
+                // cancellation and a resumed sleep cannot throw, so this
+                // guard — not the `cancel()` itself — is what stops a
+                // superseded re-open from opening a second FD for the same
+                // stream.
+                guard !Task.isCancelled, let self else { return }
+                self.performReopen()
+            }
         }
     }
 
