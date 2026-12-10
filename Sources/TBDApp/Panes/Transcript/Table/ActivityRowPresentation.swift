@@ -25,16 +25,35 @@ struct ActivityRowSegment: Equatable {
 /// A small capsule badge ("all", "failed", "error", "hook", …) attached to a
 /// row title. Neutral capsules reuse the SwiftUI cards' `quaternaryLabelColor`
 /// 0.5 fill; error capsules use red 0.2 fill + red text. (#129)
+///
+/// The quiet-tool-rows style draws the same badges as plain text with no
+/// capsule (`neutralText`, `errorText`). They stay badges rather than joining
+/// the title's runs because the title truncates and a badge does not, so a
+/// long Bash description can never push its "failed" off the row.
 struct ActivityRowBadge: Equatable {
     enum Kind: Equatable {
         /// Neutral capsule: quaternaryLabelColor 0.5 background, secondary text.
         case neutral
         /// Error capsule: red 0.2 background, red text.
         case error
+        /// Neutral detail as tertiary caption2 text, no capsule (quiet style).
+        case neutralText
+        /// Failure as system-red subheadline text, no capsule (quiet style).
+        case errorText
     }
 
     let text: String
     let kind: Kind
+
+    /// This badge as the quiet style draws it: a capsule becomes text of the
+    /// same tone, and a text badge stays as it is.
+    var asText: ActivityRowBadge {
+        switch kind {
+        case .neutral: return ActivityRowBadge(text: text, kind: .neutralText)
+        case .error: return ActivityRowBadge(text: text, kind: .errorText)
+        case .neutralText, .errorText: return self
+        }
+    }
 }
 
 /// A flattened, AppKit-renderable description of a non-bubble activity row
@@ -43,12 +62,19 @@ struct ActivityRowBadge: Equatable {
 /// `ActivityRowCellView`, replacing the per-row SwiftUI hosting cost with a
 /// single native cell behind the table-transcript gate. (#129)
 struct ActivityRowPresentation: Equatable {
-    /// Visual variant: the standard rounded "chrome" header, or the plain
+    /// Visual variant: the standard rounded "chrome" header, the plain
     /// indented subagent-summary line (no background, no timestamp, no
-    /// hover/scope, not clickable — matches `SubagentSummaryRow`).
+    /// hover/scope, not clickable — matches `SubagentSummaryRow`), or the
+    /// quiet-tool-rows line.
     enum RowStyle: Equatable {
         case chrome
         case plainSummary
+        /// The quiet-tool-rows look
+        /// (`docs/specs/2026-12-10-quiet-tool-rows-design.md` §4.4): a chrome
+        /// row's content with no box at rest (a hover fill still marks the
+        /// click target), 2 pt vertical insets instead of 4, no timestamp, and
+        /// badges drawn as text. Clickable and hover-scoped like `chrome`.
+        case quiet
     }
 
     /// Leading SF Symbol, or nil for a row that renders no icon at all. Nil
@@ -75,6 +101,13 @@ struct ActivityRowPresentation: Equatable {
     /// hover-only scope glyph; group summaries show a persistent chevron.
     let accessorySystemName: String?
     let accessoryAlwaysVisible: Bool
+    /// The accessory sits right after the title's words (and any badges)
+    /// rather than at the row's trailing edge: the quiet group title's
+    /// disclosure chevron, as Claude Desktop draws it.
+    let accessoryInline: Bool
+    /// The row sits under an open activity group's title and is indented so
+    /// its icon lines up past the start of that title. Quiet style only.
+    let indented: Bool
     let accessibilityLabel: String?
 
     init(
@@ -89,6 +122,8 @@ struct ActivityRowPresentation: Equatable {
         style: RowStyle = .chrome,
         accessorySystemName: String? = nil,
         accessoryAlwaysVisible: Bool = false,
+        accessoryInline: Bool = false,
+        indented: Bool = false,
         accessibilityLabel: String? = nil
     ) {
         self.iconSystemName = iconSystemName
@@ -102,7 +137,34 @@ struct ActivityRowPresentation: Equatable {
         self.style = style
         self.accessorySystemName = accessorySystemName
         self.accessoryAlwaysVisible = accessoryAlwaysVisible
+        self.accessoryInline = accessoryInline
+        self.indented = indented
         self.accessibilityLabel = accessibilityLabel
+    }
+
+    /// This row in the quiet-tool-rows style: the same icon, title, targets
+    /// and accessibility label, drawn with `RowStyle.quiet`, no timestamp
+    /// (the detail overlay a click opens still shows it), and every badge as
+    /// text. `indented` marks a row under an open group's title. A plain
+    /// summary keeps its own style.
+    func quieted(indented: Bool) -> ActivityRowPresentation {
+        guard style == .chrome else { return self }
+        return ActivityRowPresentation(
+            iconSystemName: iconSystemName,
+            titleSegments: titleSegments,
+            timestamp: nil,
+            isError: isError,
+            badges: badges.map(\.asText),
+            openTargetID: openTargetID,
+            titleTruncation: titleTruncation,
+            titleTooltip: titleTooltip,
+            style: .quiet,
+            accessorySystemName: accessorySystemName,
+            accessoryAlwaysVisible: accessoryAlwaysVisible,
+            accessoryInline: accessoryInline,
+            indented: indented,
+            accessibilityLabel: accessibilityLabel
+        )
     }
 }
 
@@ -114,29 +176,57 @@ struct ActivityRowPresentation: Equatable {
 enum ActivityRowFormatter {
     private static let decoder = JSONDecoder()
 
+    /// `quiet` is the app's quiet-tool-rows setting
+    /// (`docs/specs/2026-12-10-quiet-tool-rows-design.md` §4.4). On, every
+    /// chrome row comes out in `RowStyle.quiet` with no timestamp and its
+    /// badges as text (`ActivityRowPresentation.quieted(indented:)`), indented
+    /// when the node is a group member; a Bash or Agent row drops its tool
+    /// name, which the icon already gives; an injected row with a source drops
+    /// its kind badge; and a group title puts its failure count after the
+    /// phrase with the chevron inline. Off, the presentation is exactly the
+    /// one without the setting.
     @MainActor
-    static func presentation(for node: TranscriptRenderNode) -> ActivityRowPresentation? {
+    static func presentation(for node: TranscriptRenderNode, quiet: Bool = false) -> ActivityRowPresentation? {
         // A row with an answerable (or noted read-only) prompt behind it is a
         // hosted prompt card, not a one-line activity row.
         if node.pendingPrompt?.rendersAsPromptCard == true { return nil }
+        let presentation: ActivityRowPresentation?
         switch node.kind {
         case .chatBubble:
             return nil
         case let .systemReminder(id, kind, text, ts, source, truncatedTo):
-            return systemReminder(id: id, kind: kind, text: text, timestamp: ts,
-                                  source: source, truncatedTo: truncatedTo)
+            presentation = systemReminder(id: id, kind: kind, text: text, timestamp: ts,
+                                          source: source, truncatedTo: truncatedTo, quiet: quiet)
         case let .skillBody(id, text, ts):
-            return skillBody(id: id, text: text, timestamp: ts)
+            presentation = skillBody(id: id, text: text, timestamp: ts)
         case let .toolCall(id, name, inputJSON, inputTruncatedTo, result, ts):
-            return toolCall(
+            presentation = toolCall(
                 id: id, name: name, inputJSON: inputJSON,
-                inputTruncatedTo: inputTruncatedTo, result: result, timestamp: ts)
+                inputTruncatedTo: inputTruncatedTo, result: result, timestamp: ts, quiet: quiet)
         case let .activityGroupSummary(summary):
-            return activityGroup(summary)
+            presentation = activityGroup(summary, quiet: quiet)
         case let .subagentSummary(_, count, agentType):
-            return subagentSummary(count: count, agentType: agentType)
+            presentation = subagentSummary(count: count, agentType: agentType)
         case let .thinking(_, text):
-            return thinking(text: text, isProvisional: node.isProvisional)
+            presentation = thinking(text: text, isProvisional: node.isProvisional)
+        }
+        guard quiet else { return presentation }
+        return presentation?.quieted(indented: node.isGroupMember)
+    }
+
+    /// Whether `presentation(for:)` gives `node` a presentation, and so
+    /// whether `ActivityRowCellView` draws it, read without decoding anything.
+    /// The rows it is false for — chat bubbles and hosted cards — keep their
+    /// height under either row style.
+    static func drawsActivityRow(_ node: TranscriptRenderNode) -> Bool {
+        if node.pendingPrompt?.rendersAsPromptCard == true { return false }
+        switch node.kind {
+        case .chatBubble:
+            return false
+        case .toolCall(_, let name, _, _, _, _):
+            return name != "AskUserQuestion"
+        case .systemReminder, .skillBody, .activityGroupSummary, .subagentSummary, .thinking:
+            return true
         }
     }
 
@@ -160,7 +250,7 @@ enum ActivityRowFormatter {
         )
     }
 
-    private static func activityGroup(_ summary: ActivityGroupSummary) -> ActivityRowPresentation {
+    private static func activityGroup(_ summary: ActivityGroupSummary, quiet: Bool) -> ActivityRowPresentation {
         // The whole title is one sentence built by `ActivityGroupSummary`, so
         // this renderer and `ActivityGroupSummaryRow` cannot phrase it
         // differently. One `.secondary` run: the summary is chrome describing
@@ -173,12 +263,14 @@ enum ActivityRowFormatter {
         // Attention badges only. Successful groups say nothing (a "complete"
         // capsule was redundant chrome) and running groups say it in the title's
         // tense — "Running 2 shell commands…" — so no "active" capsule either.
+        //
+        // The quiet style ends the title with the count in red text, "· 1
+        // failed", and draws the chevron right after it (`accessoryInline`),
+        // as Claude Desktop draws its gray tool line.
         var badges: [ActivityRowBadge] = []
         if let status = summary.statusLabel {
-            badges.append(ActivityRowBadge(
-                text: summary.requiresResponse ? "needs response" : status.lowercased(),
-                kind: .error
-            ))
+            let text = summary.requiresResponse ? "needs response" : status.lowercased()
+            badges.append(ActivityRowBadge(text: quiet ? "· \(text)" : text, kind: .error))
         }
         return ActivityRowPresentation(
             // No icon: the group summary already announces itself with the
@@ -192,6 +284,7 @@ enum ActivityRowFormatter {
             openTargetID: summary.id,
             accessorySystemName: summary.isExpanded ? "chevron.down" : "chevron.right",
             accessoryAlwaysVisible: true,
+            accessoryInline: quiet,
             accessibilityLabel: "\(summary.isExpanded ? "Collapse" : "Expand") "
                 + summary.activityPhrase
                 + (summary.statusLabel.map { ", \($0)" } ?? "")
@@ -200,9 +293,12 @@ enum ActivityRowFormatter {
 
     // MARK: - Tool call dispatch (mirrors TranscriptRow.toolCard)
 
+    /// `quiet` reaches only the two kinds whose leading word Claude did not
+    /// write: Bash and Agent drop their tool name under the quiet setting.
+    /// Every other kind keeps its leading word, which says what happened.
     private static func toolCall(
         id: String, name: String, inputJSON: String,
-        inputTruncatedTo: Int?, result: ToolResult?, timestamp: Date?
+        inputTruncatedTo: Int?, result: ToolResult?, timestamp: Date?, quiet: Bool
     ) -> ActivityRowPresentation? {
         switch name {
         case "Read":
@@ -212,13 +308,13 @@ enum ActivityRowFormatter {
         case "Write":
             return writeTool(id: id, inputJSON: inputJSON, inputTruncatedTo: inputTruncatedTo, timestamp: timestamp)
         case "Bash":
-            return bashTool(id: id, inputJSON: inputJSON, result: result, timestamp: timestamp)
+            return bashTool(id: id, inputJSON: inputJSON, result: result, timestamp: timestamp, quiet: quiet)
         case "Grep":
             return patternTool(id: id, label: "Grep", icon: "magnifyingglass", inputJSON: inputJSON, timestamp: timestamp)
         case "Glob":
             return patternTool(id: id, label: "Glob", icon: "folder", inputJSON: inputJSON, timestamp: timestamp)
         case "Task", "Agent":
-            return agentTool(id: id, inputJSON: inputJSON, result: result, timestamp: timestamp)
+            return agentTool(id: id, inputJSON: inputJSON, result: result, timestamp: timestamp, quiet: quiet)
         case "WebFetch":
             return webTool(id: id, label: "WebFetch", icon: "globe",
                            inputJSON: inputJSON, result: result, timestamp: timestamp)
@@ -354,7 +450,7 @@ enum ActivityRowFormatter {
     }
 
     private static func bashTool(
-        id: String, inputJSON: String, result: ToolResult?, timestamp: Date?
+        id: String, inputJSON: String, result: ToolResult?, timestamp: Date?, quiet: Bool
     ) -> ActivityRowPresentation {
         let parsed = decode(BashInput.self, inputJSON)
         let summary: String = {
@@ -366,10 +462,14 @@ enum ActivityRowFormatter {
             }
             return "…"
         }()
-        let segments: [ActivityRowSegment] = [
-            ActivityRowSegment(text: "Bash", style: .secondary),
-            ActivityRowSegment(text: summary, style: .secondary)
-        ]
+        // Quiet: the description alone, as Claude wrote it; the terminal icon
+        // names the tool, and VoiceOver still hears it.
+        let segments: [ActivityRowSegment] = quiet
+            ? [ActivityRowSegment(text: summary, style: .secondary)]
+            : [
+                ActivityRowSegment(text: "Bash", style: .secondary),
+                ActivityRowSegment(text: summary, style: .secondary)
+            ]
         var badges: [ActivityRowBadge] = []
         if result?.isError == true {
             badges.append(ActivityRowBadge(text: "failed", kind: .error))
@@ -380,7 +480,8 @@ enum ActivityRowFormatter {
             timestamp: timestamp,
             isError: result?.isError == true,
             badges: badges,
-            openTargetID: id
+            openTargetID: id,
+            accessibilityLabel: quiet ? "Bash \(summary)" : nil
         )
     }
 
@@ -462,17 +563,21 @@ enum ActivityRowFormatter {
     }
 
     private static func agentTool(
-        id: String, inputJSON: String, result: ToolResult?, timestamp: Date?
+        id: String, inputJSON: String, result: ToolResult?, timestamp: Date?, quiet: Bool
     ) -> ActivityRowPresentation {
         let parsed = decode(AgentInput.self, inputJSON)
         let summary: String = {
             if let desc = parsed?.description, !desc.isEmpty { return desc }
             return "(no description)"
         }()
-        let segments: [ActivityRowSegment] = [
-            ActivityRowSegment(text: "Agent", style: .secondary),
-            ActivityRowSegment(text: summary, style: .secondary)
-        ]
+        // Quiet: the description alone, as Claude wrote it; the sparkles icon
+        // names the tool, and VoiceOver still hears it.
+        let segments: [ActivityRowSegment] = quiet
+            ? [ActivityRowSegment(text: summary, style: .secondary)]
+            : [
+                ActivityRowSegment(text: "Agent", style: .secondary),
+                ActivityRowSegment(text: summary, style: .secondary)
+            ]
         var badges: [ActivityRowBadge] = []
         if result?.isError == true {
             badges.append(ActivityRowBadge(text: "error", kind: .error))
@@ -483,7 +588,8 @@ enum ActivityRowFormatter {
             timestamp: timestamp,
             isError: result?.isError == true,
             badges: badges,
-            openTargetID: id
+            openTargetID: id,
+            accessibilityLabel: quiet ? "Agent \(summary)" : nil
         )
     }
 
@@ -515,9 +621,12 @@ enum ActivityRowFormatter {
 
     // MARK: System reminder (SystemReminderRow)
 
+    /// `quiet` drops the kind badge from a row that names its source: the
+    /// source and size say which injection it is, and the info icon marks it
+    /// as injected text. A row with no source keeps the kind, its only text.
     private static func systemReminder(
         id: String, kind: SystemKind, text: String, timestamp: Date?,
-        source: String?, truncatedTo: Int?
+        source: String?, truncatedTo: Int?, quiet: Bool
     ) -> ActivityRowPresentation {
         // Background-task notifications read as one gray sentence instead of a
         // labelled reminder — see `taskNotification` below.
@@ -557,13 +666,14 @@ enum ActivityRowFormatter {
                 ActivityRowSegment(text: injectedSize(text: text, truncatedTo: truncatedTo), style: .tertiary)
             ]
         }
+        let dropsKindBadge = quiet && !segments.isEmpty
 
         return ActivityRowPresentation(
             iconSystemName: "info.circle",
             titleSegments: segments,
             timestamp: timestamp,
             isError: false,
-            badges: [ActivityRowBadge(text: label, kind: .neutral)],
+            badges: dropsKindBadge ? [] : [ActivityRowBadge(text: label, kind: .neutral)],
             openTargetID: id,
             // Path sources head-truncate: the whole filename must survive, and
             // middle truncation kept a short tail that cut into it
