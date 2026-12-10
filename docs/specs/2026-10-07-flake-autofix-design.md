@@ -23,13 +23,14 @@ flagged the test on the day the second of them landed.
 The nightly stress loop catches some flakes, but its reporting cannot carry
 them:
 
-- **One arm reports everything to one issue.** The whole-fast-pass arm
-  (`FastPassWhole` in `scripts/nightly-flake-stress.sh`) failed on all 67 nights
-  it reported, and every failure went to #503 regardless of which test failed.
-  Unrelated flakes piled into one thread that nobody could act on. #503 is now
-  closed and split into #961 (GitManagerTimeout) and #962 (the whole-fast-pass
-  catch-all), and PR #963 repoints the nightly at them — but a catch-all issue
-  is still a catch-all.
+- **One arm reports everything to one issue.** The stress loop's fast-pass arm
+  (`CIFastPasses` in `scripts/nightly-flake-stress.sh`) sends every failure it
+  sees to one issue, #962, whichever test failed. #503, which holds both stress
+  targets' reports from 2026-07-27 to 2026-10-07, shows the cost: a run of
+  every fast-pass test in one process failed on all 67 nights reported there,
+  and unrelated flakes piled into one thread that nobody could act on. One
+  issue per target – #961 for GitManagerTimeout, #962 for the arm – does not
+  cure it: an arm that runs many suites is still a catch-all.
 - **The report undercounts.** Failure signatures are grepped from console
   output and capped at the first 12 detail lines in sort order, so a night with
   many failing tests names only the alphabetically first few.
@@ -161,12 +162,51 @@ greps console output: console text is what produced the 12-line truncation and
 the sort-order undercount in §1.
 
 - **The nightly stress loop.** `nightly-flake-stress.sh` gains an
-  `--xunit-dir DIR` option that passes `--xunit-output` to each iteration's
+  `--xunit-dir DIR` option that passes `--xunit-output` to each run's
   `scripts/test.sh` invocation, and the nightly workflow uploads the directory
-  as a `nightly-xunit` artifact with `retention-days: 7`. Every failing `<testcase>` in it is one
-  failure of that test on that night. This is what splits the whole-fast-pass
-  arm's catch-all: each test it fails gets its own count and its own issue. The
-  existing per-target report and its issue comment are unchanged.
+  as a `nightly-xunit` artifact with `retention-days: 7`. Every failing
+  `<testcase>` in it is one failure of that test in that run, on that night.
+  This is what splits the fast-pass arm's catch-all: each test it fails gets
+  its own count and its own issue. The existing per-target report and its
+  issue comment are unchanged.
+
+  The fast-pass arm runs CI's four fast passes each iteration – 1a, 1b, 2a and
+  2b, in `test.yml`'s order – each as a run of its own with `test.yml`'s
+  filter and floor, under the loop's induced load, and an iteration fails when
+  any pass does. A run's files sit in a directory named for its pass, as in
+  `fast-pass-app-b/CIFastPasses-2-swift-testing.xml`. The ledger reads the
+  target, and so the issue, from the file's name, so a failing test counts once
+  per pass-run, which is once per iteration, since a test belongs to one pass.
+  The directory stays in the failure's key,
+  `<run>:<attempt>:fast-pass-app-b/CIFastPasses-2-swift-testing.xml`, which
+  is how a record names its pass; its occurrence key is the night's, as for
+  any nightly failure.
+
+  The arm runs CI's passes because every shared bound in the suite is sized
+  against them: `TestDeadlines.saturatedPass` is 120 s against a worst healthy
+  pass-2 test of 101.7 s, and `.fastPassBounded` is 300 s. Every fast-pass
+  test in one process, about 16,700 of them, under the loop's load is a regime
+  those bounds do not describe. Runs of every fast-pass test in one process
+  under that load, 15 iterations in the `nightly-xunit` artifacts of the
+  nights from 2026-12-04 to 2026-12-10, measured passing `@MainActor` app
+  tests at a median of 192 to 330 seconds an iteration and a maximum of 227
+  to 390, with 2,782 to 3,032 of about 3,100 over 120 seconds. A 120-second
+  wait expires there on healthy runs: in every failing instance examined, the
+  awaited event arrived after the bound and every assertion after the wait
+  passed. Three fixes aimed at the reported tests (#1604, #1607 and #1615)
+  changed nothing in that regime, because what failed was the bound under
+  that load, not the tests' logic; the verifier's runs of them at pass scope
+  under the same load (runs 47281156013, 47532354665 and 48386507306) saw no
+  failure in 15. A failure in a run of one CI pass is one that can happen on
+  CI. What the arm does not exercise is every fast-pass test in one process.
+
+  **Not measured:** the tail of the four passes under induced load on the
+  nightly runner. The evidence is indirect – the verifier's pass-scope runs
+  under the same load, and CI's unloaded pass-2 tails, about 41 seconds in 2a
+  and 37.5 in 2b. After the first nights, compare each pass's slowest passing
+  test, read from its `nightly-xunit` files, with `saturatedPass`'s 120
+  seconds. The arm's timing against the nightly step's 120 minutes is worked
+  out where `nightly-flake-stress.sh` sets its deadlines.
 - **Rerun-erased CI failures.** A `test.yml` run qualifies when its attempt 1
   concluded `failure` and a later attempt on the same run concluded `success`.
   Same run means same commit, so the failure happened on code that then passed:
@@ -926,15 +966,18 @@ baseline (§6.3) chooses which:
 How many iterations each scope runs, `N`, is sized from the baseline (§6.3)
 and capped by the time budget (§9).
 
-`test.yml` runs four test steps, each through `scripts/ci/watched-test-pass.sh`.
+`test.yml` runs five test steps, each through `scripts/ci/watched-test-pass.sh`.
 Their filters partition the package with no gap and no overlap:
 
 - **Fast pass 1a** – `--parallel --filter '^TBDDaemonTests\.[A-O]'`, floor
   1200: the `TBDDaemonTests` suites whose names start with `A` through `O`.
 - **Fast pass 1b** – `--parallel --filter '^TBDDaemonTests\.' --skip
   '^TBDDaemonTests\.[A-O]'`, floor 1500: the rest of `TBDDaemonTests`.
-- **Fast pass 2** – `--parallel --skip '^(TBDDaemonTests|TBDDaemonLiveTests)\.'`,
-  floor 1900: every other target.
+- **Fast pass 2a** – `--parallel --filter '^TBDAppTests\.[A-P]'`, floor 1400:
+  the `TBDAppTests` suites whose names start with `A` through `P`.
+- **Fast pass 2b** – `--parallel --skip
+  '^(TBDDaemonTests\.|TBDDaemonLiveTests\.|TBDAppTests\.[A-P])'`, floor 3200:
+  the rest of `TBDAppTests`, and every other target.
 - **Quiet pass** – `--no-parallel --filter '^TBDDaemonLiveTests\.'`, floor 35:
   the tier-3 live suites, serially, on an otherwise idle machine. The verifier
   runs it the same way, without induced load (§6.4).
@@ -950,7 +993,7 @@ yet CI runs it in pass 1b, because its filter form starts `TBDDaemonTests.n`.
 The first character after `TBDDaemonTests.` decides between 1a and 1b, so a
 nested suite falls in 1b with its `TBDHomeSerialized` parent, exactly as CI
 places it. `TBDSharedTests.HolderLockTests/lockIsReacquirableAfterRelease()`,
-the #960 test, is in fast pass 2. `--pass-of` (§6.4) holds the four filters,
+the #960 test, is in fast pass 2b. `--pass-of` (§6.4) holds the five filters,
 parallelism flags, and floors as data, and its harness checks that data
 against the `watched-test-pass.sh` invocations in `test.yml`, so a change to a
 CI pass that the verifier does not follow fails the `script-harnesses` job. The verifier
@@ -1666,24 +1709,23 @@ The account allows five concurrent macOS jobs, shared by every workflow.
     trees' builds are this one: the session tree's restored entry was
     compiled with other flags (§6.1).
   - **A test-alone iteration** – 17 to 25 seconds.
-  - **Fast pass 2 at pass scope, under induced load** – 340 seconds for the
-    first iteration, then 171 seconds for each warm one.
+  - **Fast passes 2a and 2b as one pass, at pass scope, under induced load** –
+    340 seconds for the first iteration, then 171 seconds for each warm one.
   - **Incremental rebuild after a one-line test edit** – 26 seconds. The
     iterations after it took 279 seconds and then 164: a rebuild brings the
     first-iteration warm-up back, about 115 to 170 seconds of it.
   - **Fast passes 1a and 1b, and the quiet pass** – not measured. The caps
-    below use fast pass 2's figures for every pass. A 1a or 1b iteration may
-    be slower; if a run overruns its allotment, the verifier step's timeout
-    ends it and the
-    attempt fails closed, and that run's iteration times are the measurement
-    that resets the constants. The quiet pass's healthy CI run takes about 2
+    below use the figures for 2a and 2b as one pass for every pass. A 1a or
+    1b iteration may be slower; if a run overruns its allotment, the verifier
+    step's timeout ends it and the attempt fails closed, and that run's
+    iteration times are the measurement that resets the constants. The quiet pass's healthy CI run takes about 2
     minutes (117 seconds of tests), without induced load (§6.4).
 
-  Pass 2 is noisy under load. In one pass-2 iteration with 3 spinners,
-  several unrelated tests hit the 240-second per-test time limit and the
-  iteration failed for real. That is why the verdict at pass scope counts
-  only the target test (§6.4): a candidate is not failed by its neighbours'
-  flakes.
+  Passes 2a and 2b are noisy under load. In one iteration of the two as one
+  pass, with 3 spinners, several unrelated tests hit the 240-second per-test
+  time limit and the iteration failed for real. That is why the verdict at
+  pass scope counts only the target test (§6.4): a candidate is not failed by
+  its neighbours' flakes.
 
   The job's fixed costs, as ceilings:
   - session-tree build – 22 minutes, the cold build's ceiling, because it
@@ -1879,7 +1921,9 @@ supplied by environment variable, as `nightly-quarantine-audit.sh` does with
   skipped test cases; a run with two attempts and two same-named artifacts,
   assigned by timestamp; fork runs, `flakefix/*` runs, and the self-test ID,
   all excluded; runs and artifacts outside the 7-day read window ignored;
-  both xunit files of a pass read; `merged` and `closed-unmerged` recorded from
+  both xunit files of a pass read; a nightly file in a directory named for
+  its pass, whose issue comes from the file's name and whose key keeps the
+  pass; `merged` and `closed-unmerged` recorded from
   PR state, and recorded once; the fix commit taken from a `ClosedEvent` whose
   closer is a commit, one whose closer is a merged PR (the bot's and a
   human's), and a `merged` attempt record on an issue left open; a post-fix
@@ -2122,14 +2166,20 @@ supplied by environment variable, as `nightly-quarantine-audit.sh` does with
   filter built from a top-level, a nested, and a suite-less ID, escaped and
   anchored, and not matching a test whose name extends the target's),
   `--pass-of`, and `--xunit-dir`. The `--pass-of` cases map a test ID from
-  each of the four passes – including suites starting with `A`, `O`, and `P`,
+  each of the five passes – including suites starting with `A`, `O`, and `P`,
   a nested suite, the suite-less `TBDDaemonTests.nilPreferredKeepsOrder()`
   (pass 1b), and `TBDSharedTests.HolderLockTests/lockIsReacquirableAfterRelease()`
-  (pass 2) – check that `--pass-of` for the quiet pass starts no load
+  (pass 2b) – check that `--pass-of` for the quiet pass starts no load
   spinners while a fast pass and `--test`, a live-suite test included, start
   them, and check the pass table against the
-  `watched-test-pass.sh` invocations parsed from `test.yml`, so a fixture
-  `test.yml` with a changed filter or floor makes the check fail.
+  `watched-test-pass.sh` invocations parsed from `test.yml`, in order, so a
+  fixture `test.yml` with a changed filter or floor makes the check fail, and
+  so does a table in another order. Against a stub `test.sh`, the fast-pass
+  arm runs the four fast passes each iteration in `test.yml`'s order with
+  each pass's own args and floor, runs every pass after one fails, fails an
+  iteration when any pass fails, writes each run's xunit, metrics and log
+  files into a directory named for its pass, and fails when the table lists
+  no fast pass.
 - **`flake-bash32.test.sh`** – the one harness not on ubuntu: it runs
   in the macOS `lint` job, because the `fix` job's steps run under macOS's
   `/bin/bash`, GNU bash 3.2, which Linux does not have, and bash 5 parses and

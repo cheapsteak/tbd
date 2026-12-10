@@ -321,17 +321,20 @@ jobs:
     name: Script harnesses
     runs-on: ubuntu-latest
     # 10: the harness steps below took about 73 s in all on a green `main` run
-    # (job 123819217683, timed from its log timestamps). That run is a slow
-    # one: its harnesses, these and the flake bot's together, took about
-    # 360 s, the top of the 220 to 364 s range they have taken on `main`. The
-    # slowest are `nightly-flake-stress.test.sh` at about 26 s,
+    # (job 123819217683, timed from its log timestamps), measured before
+    # `nightly-flake-stress.test.sh` gained the fast-pass arm's cases. That run
+    # is a slow one: its harnesses, these and the flake bot's together, took
+    # about 360 s, the top of the 220 to 364 s range they have taken on `main`.
+    # Its slowest were `nightly-flake-stress.test.sh` at about 26 s,
     # `test-claude-stub.py` at 14 s and `test-swift-safe.py` at 12 s;
     # `remote-verify.test.sh` and the two sweep harnesses take 5 to 6 s each,
     # `lint-daemon-layers.test.sh` about 15 s on a heavily loaded Mac, and every other
-    # step under 2 s. The bound leaves room for a runner
-    # several times slower than that one; an unbounded wedge would occupy a
-    # Linux runner for six hours and leave this check unreported for the
-    # whole of it.
+    # step under 2 s. With the arm's cases, `nightly-flake-stress.test.sh` takes
+    # 80 to 81 s on a Mac (three runs); it has no CI figure yet. Were it to take
+    # that long here, about 55 s more than in that run, the bound would still
+    # leave room for a runner several times slower than that one; an unbounded
+    # wedge would occupy a Linux runner for six hours and leave this check
+    # unreported for the whole of it.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

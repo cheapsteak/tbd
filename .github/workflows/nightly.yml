@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       stress_iterations:
-        description: 'Iterations per stress target (whole-fast-pass arm uses its own smaller count)'
+        description: 'Iterations per stress target (the fast-pass arm, CI''s four fast passes an iteration, uses its own smaller count)'
         required: false
         default: '10'
       post_wire_fixture:
@@ -99,15 +99,18 @@ jobs:
         run: bash scripts/repair-spm-workspace.sh
 
       # ── Step 1: flake-ledger stress loop ────────────────────────────────────
-      # Attaches to #961 (GitManagerTimeout) and #962 (the whole-fast-pass
-      # catch-all).
+      # Attaches to #961 (GitManagerTimeout) and #962 (the fast-pass arm, which
+      # runs CI's fast passes 1a, 1b, 2a and 2b each iteration, each in its own
+      # process as test.yml runs them).
       # #503 is the archive of both #961's and #962's earlier reports.
       - name: Flake-ledger stress loop
         id: stress
         continue-on-error: true
         # An OUTER timeout is mandatory: `.clockDriven` was measured failing to
         # bound a hang, so neither a test trait nor the harness's own per-iteration
-        # deadline is allowed to be the only guard.
+        # deadline is allowed to be the only guard. What 120 minutes hold — a
+        # healthy night, and a night with one wedged run — is worked out where
+        # the script sets its deadlines (PASS_DEADLINE_S).
         timeout-minutes: 120
         run: |
           set -o pipefail
@@ -119,10 +122,13 @@ jobs:
 
       # The flake ledger (`scripts/flake-ledger.py`,
       # docs/specs/2026-10-07-flake-autofix-design.md §4.1) reads this artifact:
-      # one failing `<testcase>` per failure, per iteration, which splits the
-      # whole-fast-pass arm's catch-all into one count per test. Each iteration
-      # writes two files, `<target>-<i>.xml` (XCTest) and
-      # `<target>-<i>-swift-testing.xml` (Swift Testing); the glob takes both.
+      # one failing `<testcase>` per failure, per run, which gives every test
+      # that fails its own count. Each run writes two files, `<target>-<i>.xml`
+      # (XCTest) and `<target>-<i>-swift-testing.xml` (Swift Testing). The
+      # fast-pass arm's runs write theirs into a directory named for the pass,
+      # `<pass>/CIFastPasses-<i>.xml`, so the paths take the top level and one
+      # directory below it. Both search from /tmp/nightly-xunit, which makes it
+      # the artifact's root, and the artifact keeps each pass's directory.
       # `ignore`, not `warn`: a build failure legitimately leaves the directory
       # empty, and the ledger records nothing for it.
       - name: Upload stress xUnit results
@@ -130,7 +136,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nightly-xunit
-          path: /tmp/nightly-xunit/*.xml
+          path: |
+            /tmp/nightly-xunit/*.xml
+            /tmp/nightly-xunit/*/*.xml
           if-no-files-found: ignore
           retention-days: 7
 
@@ -142,9 +150,14 @@ jobs:
           shopt -s nullglob
           reports=("$STRESS_REPORT_DIR"/*.md)
           if [ ${#reports[@]} -eq 0 ]; then
-            # The step failed but produced no per-target report: that is a
-            # harness failure (build error, bad argument), not a flake. It still
-            # has to reach a human, so it goes to the tracking issue.
+            # The step failed but produced no per-target report: a harness
+            # failure (build error, bad argument), or the step's timeout ending
+            # it before a failing target wrote its report (the script's
+            # deadline comments size the 120 minutes). Neither is a flake
+            # verdict, and both have to reach a human, so the whole log goes
+            # to the tracking issue. A timeout after another target wrote its
+            # report takes the loop below instead, and the arm's failures that
+            # night reach no issue.
             bash scripts/nightly-report.sh \
               --issue "$TRACKING_ISSUE" \
               --title "Flake-ledger stress loop FAILED without producing a target report (harness error)" \

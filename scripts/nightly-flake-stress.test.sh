@@ -554,17 +554,27 @@ test_the_no_valve_decision_is_documented_in_the_script() {
 # Target table
 # ---------------------------------------------------------------------------
 
+# Read the way the flake ledger reads them (`_targets` in flake-ledger.py): a
+# plain `IFS='|' read`, so no TARGETS line may carry a `|` in its filter. The
+# fast-pass arm's floors are its passes' own, so its floor field is `per-pass`.
 test_every_target_names_an_issue_and_a_floor() {
-  local spec name filter floor issue desc bad=0
+  local spec name filter floor issue desc bad=0 arms=0
   for spec in "${TARGETS[@]}"; do
     # shellcheck disable=SC2034 # desc is read to consume the field, not used
     IFS='|' read -r name filter floor issue desc <<< "$spec"
     [[ -n "$name" && -n "$filter" && -n "$issue" ]] || { echo "     malformed: $spec"; bad=$((bad + 1)); }
-    [[ "$floor" =~ ^[0-9]+$ ]] || { echo "     non-numeric floor: $spec"; bad=$((bad + 1)); }
+    [[ "$(spec_field "$spec" 4)" == "$issue" ]] || { echo "     a | inside a field: $spec"; bad=$((bad + 1)); }
+    if [[ "$filter" == "$FAST_PASS_ARM" ]]; then
+      arms=$((arms + 1))
+      [[ "$floor" == per-pass ]] || { echo "     the arm's floor is not per-pass: $spec"; bad=$((bad + 1)); }
+    else
+      [[ "$floor" =~ ^[0-9]+$ ]] || { echo "     non-numeric floor: $spec"; bad=$((bad + 1)); }
+    fi
     [[ "$issue" =~ ^[0-9]+$ ]] || { echo "     non-numeric issue: $spec"; bad=$((bad + 1)); }
   done
-  assert_eq "every stress target carries a numeric floor and an issue number" "0" "$bad"
+  assert_eq "every stress target carries a floor and an issue number" "0" "$bad"
   assert_eq "and there are the two targets the ledger names" "2" "${#TARGETS[@]}"
+  assert_eq "one of them the fast-pass arm" "1" "$arms"
 }
 
 test_targets_reference_only_open_ledger_issues() {
@@ -584,10 +594,14 @@ test_targets_reference_only_open_ledger_issues() {
 
 test_xunit_dir_names_one_file_per_iteration() {
   local out
-  out="$(XUNIT_DIR=/x; iteration_args FastPassWhole 3 | tr '\n' ' ')"
-  assert_contains "xunit-dir passes --xunit-output per iteration" "$out" "--xunit-output /x/FastPassWhole-3.xml"
+  out="$(XUNIT_DIR=/x; iteration_args GitManagerTimeout 3 | tr '\n' ' ')"
+  assert_contains "xunit-dir passes --xunit-output per iteration" "$out" "--xunit-output /x/GitManagerTimeout-3.xml"
   assert_contains "and asks for failure messages inside the XML" "$out" "--experimental-xunit-message-failure"
-  out="$(XUNIT_DIR=""; iteration_args FastPassWhole 3)"
+  # A pass of the arm: the ledger reads the target from the file's own name and
+  # keeps the directory, which names the pass, in the failure's key.
+  out="$(XUNIT_DIR=/x; iteration_args fast-pass-app-b/CIFastPasses 3 | tr '\n' ' ')"
+  assert_contains "a pass of the arm writes into a directory named for the pass" "$out" "--xunit-output /x/fast-pass-app-b/CIFastPasses-3.xml"
+  out="$(XUNIT_DIR=""; iteration_args GitManagerTimeout 3)"
   assert_eq "no xunit-dir, no extra args" "" "$out"
 }
 
@@ -1155,10 +1169,11 @@ test_pass_of_filters_match_test_yml_verbatim() {
   assert_eq "harness 1a args" "--parallel --filter ^TBDDaemonTests\.[A-O]" "$(spec_field "$(pass_spec_of 'TBDDaemonTests.A/x()')" 2)"
 }
 
-test_pass_of_first_iteration_gets_the_warmup_deadline() {
+test_pass_of_gets_the_pass_deadlines() {
   pass_spec_of 'TBDSharedTests.X/y()' > /dev/null
-  assert_eq "first iteration" "$PASS_FIRST_ITERATION_DEADLINE_S" "$(iteration_deadline_for 1)"
-  assert_eq "later iteration" "$PASS_ITERATION_DEADLINE_S" "$(iteration_deadline_for 2)"
+  # One budget for every iteration of a fast pass, the arm's passes' own.
+  assert_eq "first iteration" "$PASS_DEADLINE_S" "$(iteration_deadline_for 1)"
+  assert_eq "later iteration" "$PASS_DEADLINE_S" "$(iteration_deadline_for 2)"
   pass_spec_of 'TBDDaemonLiveTests.X/y()' > /dev/null
   assert_eq "quiet pass first iteration" "$QUIET_FIRST_ITERATION_DEADLINE_S" "$(iteration_deadline_for 1)"
   assert_eq "quiet pass later iteration" "$QUIET_ITERATION_DEADLINE_S" "$(iteration_deadline_for 2)"
@@ -1191,13 +1206,213 @@ test_test_and_pass_of_are_exclusive() {
   assert_eq "both modes refused with exit 2" "2" "$rc"
   assert_contains "and says why" "$out" "mutually exclusive"
   rc=0
-  out="$(bash "$SCRIPT" --test 'A.B/c()' --target FastPassWhole 2>&1)" || rc=$?
+  out="$(bash "$SCRIPT" --test 'A.B/c()' --target CIFastPasses 2>&1)" || rc=$?
   assert_eq "--test with --target refused" "2" "$rc"
   assert_contains "and says why" "$out" "mutually exclusive"
   rc=0
   out="$(bash "$SCRIPT" --pass-of 'not-an-id' 2>&1)" || rc=$?
   assert_eq "an ID without a / is refused" "2" "$rc"
   assert_contains "and says what an ID looks like" "$out" "<xunit classname>/<name>"
+}
+
+# ---------------------------------------------------------------------------
+# The fast-pass arm: CI's four fast passes, each a run of its own
+# ---------------------------------------------------------------------------
+
+# Swap the 1a and 1b lines of CI_PASSES: the same passes, in another order.
+SWAP_1A_1B='/^  "fast-pass-daemon-a\|/{h;d;}; /^  "fast-pass-daemon-b\|/G'
+
+# The arm runs the passes in the table's order and promises test.yml's, so the
+# check compares the two in order: sorting them would let a reordered table by.
+test_the_pass_table_keeps_test_yml_order() {
+  local wf="$HERE/../.github/workflows/test.yml" mutant
+  # shellcheck disable=SC2031 # only another case's subshell modifies CI_PASSES
+  assert_eq "the table lists test.yml's passes in test.yml's order" \
+    "$(pass_table_from_workflow "$wf" | cut -d'|' -f1 | tr '\n' ' ')" \
+    "$(printf '%s\n' "${CI_PASSES[@]}" | cut -d'|' -f1 | tr '\n' ' ')"
+  mutant_of mutant check_pass_table "$SWAP_1A_1B" || return
+  assert_eq "a reordered table is caught" "1" \
+    "$(bash -c "source '$mutant'; check_pass_table '$wf'" >/dev/null 2>&1; echo $?)"
+  # MUTATION: compare the sorted tables, and the same swap passes the check.
+  mutant_of mutant check_pass_table "$SWAP_1A_1B"'; s/^(  (ours|theirs)="\$\(.*)\)"$/\1 | sort)"/' || return
+  assert_eq "mutation: a sorted comparison lets the reordered table by" "0" \
+    "$(bash -c "source '$mutant'; check_pass_table '$wf'" >/dev/null 2>&1; echo $?)"
+}
+
+# A scripts/test.sh stub for the arm. Each call appends its argv to
+# $STUB_CALLS and the metrics path it was handed to $STUB_CALLS.metrics, prints
+# a summary line of $STUB_COUNT tests, and exits 1 when its argv contains
+# $STUB_FAIL_ON, else 0.
+mk_pass_stub() {
+  mkdir -p "$1"
+  cat > "$1/test.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_CALLS"
+printf '%s\n' "${TBD_RETRY_METRICS_PATH-<unset>}" >> "$STUB_CALLS.metrics"
+echo "✔ Test run with $STUB_COUNT tests in 9 suites passed after 1.000 seconds."
+[[ -z "${STUB_FAIL_ON:-}" || "$*" != *"$STUB_FAIL_ON"* ]]
+EOF
+  chmod +x "$1/test.sh"
+}
+
+# Run the arm's own TARGETS line from script $1 against the stub, in directory
+# $2, asking for 10 iterations, in a child shell; prints run_target's status.
+# $3, when not empty, replaces FAST_PASS_ARM_ITERATIONS after the script is
+# sourced, as SCRIPT_DIR is: every stub run costs at least the 1 s poll in
+# run_with_deadline, so a case that does not test the count drives one
+# iteration. The remaining arguments are the stub's environment. As in main,
+# the output directories exist and the passes' subdirectories do not.
+run_stub_arm() {
+  local script="$1" d="$2" iterations="$3" rc=0; shift 3
+  mk_pass_stub "$d/scripts"
+  mkdir -p "$d/reports" "$d/work" "$d/x" "$d/m" "$d/logs"
+  env STUB_CALLS="$d/calls" "$@" bash -c "source '$script'
+    SCRIPT_DIR='$d/scripts'; REPORT_DIR='$d/reports'; NCPU=3
+    XUNIT_DIR='$d/x'; METRICS_DIR='$d/m'; LOG_DIR='$d/logs'; RESULTS_TSV='$d/r.tsv'
+    ${iterations:+FAST_PASS_ARM_ITERATIONS=$iterations}
+    for s in \"\${TARGETS[@]}\"; do [[ \"\${s%%|*}\" == CIFastPasses ]] && spec=\"\$s\"; done
+    run_target \"\$spec\" 10 '$d/work'" > "$d/console" 2>&1 || rc=$?
+  echo "$rc"
+}
+
+# `<pass> <iteration>` for each run the arm should make over N iterations, in
+# order, read from test.yml's own invocations.
+expected_arm_runs() {
+  local n="$1" i name rest
+  for ((i = 1; i <= n; i++)); do
+    while IFS='|' read -r name rest; do
+      [[ "$name" == quiet-pass ]] || echo "$name $i"
+    done < <(pass_table_from_workflow "$HERE/../.github/workflows/test.yml")
+  done
+}
+
+# The argv test.sh should get for each of those runs, in directory $1.
+expected_arm_argv() {
+  local d="$1" n="$2" pass i
+  while read -r pass i; do
+    echo "--no-fingerprint $(pass_args "$HERE/../.github/workflows/test.yml" "$pass") --xunit-output $d/x/$pass/CIFastPasses-$i.xml --experimental-xunit-message-failure"
+  done < <(expected_arm_runs "$n")
+}
+
+# How many of the arm's expected runs over N iterations in $1 lack their log,
+# their empty metrics file, or their xunit directory.
+arm_files_missing() {
+  local d="$1" n="$2" pass i missing=0
+  while read -r pass i; do
+    [[ -f "$d/logs/$pass/CIFastPasses-$i.log" ]] || missing=$((missing + 1))
+    [[ -f "$d/m/$pass/CIFastPasses-$i.jsonl" && ! -s "$d/m/$pass/CIFastPasses-$i.jsonl" ]] || missing=$((missing + 1))
+    [[ -d "$d/x/$pass" ]] || missing=$((missing + 1))
+  done < <(expected_arm_runs "$n")
+  echo "$missing"
+}
+
+test_the_arm_runs_each_fast_pass_as_its_own_run_in_test_yml_order() {
+  local d; d="$(mktmpd)"
+  # The script's own count, the one case that drives it: the arm's runs are
+  # four passes times FAST_PASS_ARM_ITERATIONS, 2, whatever --iterations asks.
+  assert_eq "every pass passing: the arm is clean" "0" "$(run_stub_arm "$SCRIPT" "$d" "" STUB_COUNT=99999)"
+  assert_eq "four passes an iteration, two iterations, whatever --iterations asked" "8" "$(grep -c . "$d/calls")"
+  assert_eq "each run hands test.sh its pass's args from test.yml, in test.yml's order" \
+    "$(expected_arm_argv "$d" 2)" "$(cat "$d/calls")"
+  assert_eq "one results row per run, named <pass>/CIFastPasses" \
+    "$(expected_arm_runs 2 | sed 's#^\([^ ]*\) #\1/CIFastPasses #')" "$(cut -f1,2 "$d/r.tsv" | tr '\t' ' ')"
+  assert_eq "every row a pass" "PASS" "$(cut -f3 "$d/r.tsv" | sort -u)"
+  assert_eq "each run's log, empty metrics file and xunit directory sit under its pass" "0" "$(arm_files_missing "$d" 2)"
+  assert_eq "and each run's own metrics path reached its process" \
+    "$(expected_arm_runs 2 | sed "s#^\([^ ]*\) \([0-9]*\)#$d/m/\1/CIFastPasses-\2.jsonl#")" "$(cat "$d/calls.metrics")"
+  assert_eq "a clean arm writes no report" "no" "$([[ -e "$d/reports/962.md" ]] && echo yes || echo no)"
+  assert_contains "the console names the pass and its seconds" "$(cat "$d/console")" " 1/2, fast-pass-daemon-a  pass (99999 tests in "
+
+  local e mutant
+  # MUTATION: 1a and 1b swapped in the table, and the arm runs them out of order.
+  e="$(mktmpd)"
+  mutant_of mutant run_target "$SWAP_1A_1B" || { rm -rf "$d" "$e"; return; }
+  run_stub_arm "$mutant" "$e" 1 STUB_COUNT=99999 > /dev/null
+  assert_eq "mutation: a reordered table changes the order the passes run in" "different" \
+    "$([[ "$(cat "$e/calls")" == "$(expected_arm_argv "$e" 1)" ]] && echo same || echo different)"
+  # MUTATION: every pass named for the target alone, so all four write one file.
+  e="$(mktmpd)"
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_target 's#runs\+=\("\$pass/\$name\|#runs+=("$name|#' || { rm -rf "$d" "$e"; return; }
+  run_stub_arm "$mutant" "$e" 1 STUB_COUNT=99999 > /dev/null
+  assert_eq "mutation: without the pass in the run's name the four passes share one xunit file" "1" \
+    "$(sed -n 's/.*--xunit-output \([^ ]*\).*/\1/p' "$e/calls" | sed 's/-[0-9]*\.xml$//' | sort -u | grep -c .)"
+  # MUTATION: no directory made for the pass, and no run gets its log.
+  e="$(mktmpd)"
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_target '/^  mkdir -p "\$\(dirname "\$RUN_LOG"\)"/{N;d;}' || { rm -rf "$d" "$e"; return; }
+  run_stub_arm "$mutant" "$e" 1 STUB_COUNT=99999 > /dev/null
+  assert_eq "mutation: without the pass directories the runs' files go missing" "yes" \
+    "$([[ "$(arm_files_missing "$e" 1)" -gt 0 ]] && echo yes || echo no)"
+  rm -rf "$d" "$e"
+}
+
+test_each_pass_of_the_arm_is_judged_against_its_own_floor() {
+  local d; d="$(mktmpd)"
+  # 1450 tests clears some fast passes' floors and not others'.
+  local want="" name floor rest
+  while IFS='|' read -r name floor rest; do
+    if [[ "$floor" -le 1450 ]]; then want="$want PASS"; else want="$want FAIL"; fi
+  done < <(fast_passes)
+  assert_contains "the count is above some floors and below others" "$want" "PASS"
+  assert_contains "and below others" "$want" "FAIL"
+  assert_eq "a pass below its own floor fails the arm" "1" "$(run_stub_arm "$SCRIPT" "$d" 1 STUB_COUNT=1450)"
+  assert_eq "each pass is judged against its floor in test.yml" "$want" \
+    "$(awk -F'\t' '$2 == 1 { printf " %s", $3 }' "$d/r.tsv")"
+  local report; report="$(cat "$d/reports/962.md")"
+  assert_contains "the report counts failing iterations" "$report" "failed 1 of 1 iteration(s)"
+  assert_contains "and names the pass that failed" "$report" "iteration 1, fast-pass-daemon-b (load1m"
+  assert_contains "with its floor" "$report" "below the measured floor of 1500"
+  assert_contains "and lists every pass with its filter and floor" "$report" "- \`fast-pass-app-b\`: \`--parallel --skip ^(TBDDaemonTests\\.|TBDDaemonLiveTests\\.|TBDAppTests\\.[A-P])\`, executed-test floor 3200"
+  assert_contains "with the per-pass budget" "$report" "Execution budget, per pass: ${PASS_DEADLINE_S}s every iteration"
+
+  # MUTATION: one floor of 1 for every pass, and the same runs all pass.
+  local e mutant; e="$(mktmpd)"
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_target 's#runs\+=\("\$pass/\$name\|\$pass_floor\|#runs+=("$pass/$name|1|#' || { rm -rf "$d" "$e"; return; }
+  assert_eq "mutation: without the pass's own floor the arm is clean" "0" "$(run_stub_arm "$mutant" "$e" 1 STUB_COUNT=1450)"
+  rm -rf "$d" "$e"
+}
+
+test_one_failing_pass_fails_its_iteration_and_the_rest_still_run() {
+  local d; d="$(mktmpd)"
+  # At the script's own count, so a failing iteration must not end the arm.
+  assert_eq "a failing 1a fails the arm" "1" \
+    "$(run_stub_arm "$SCRIPT" "$d" "" STUB_COUNT=99999 STUB_FAIL_ON=/fast-pass-daemon-a/)"
+  assert_eq "every pass after it still ran, and every iteration after it" "8" "$(grep -c . "$d/calls")"
+  assert_eq "the failing rows are 1a's, one an iteration" \
+    "$(printf 'fast-pass-daemon-a/CIFastPasses %s\n' 1 2)" \
+    "$(awk -F'\t' '$3 == "FAIL" { print $1, $2 }' "$d/r.tsv")"
+  assert_contains "each iteration with a failing pass is a failing iteration" "$(cat "$d/reports/962.md")" "failed 2 of 2 iteration(s)"
+
+  local e mutant
+  # MUTATION: no iteration counted as failed, and a failing pass goes unreported.
+  e="$(mktmpd)"
+  mutant_of mutant run_target '/failed_runs" -eq 0 \]\] \|\| failures=/d' || { rm -rf "$d" "$e"; return; }
+  assert_eq "mutation: without counting the iteration the arm reports clean" "0" \
+    "$(run_stub_arm "$mutant" "$e" 1 STUB_COUNT=99999 STUB_FAIL_ON=/fast-pass-daemon-a/)"
+  # MUTATION: the iteration stops at its first failing pass.
+  e="$(mktmpd)"
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_target 's/^( *failed_runs=\$\(\(failed_runs \+ 1\)\))$/\1; break/' || { rm -rf "$d" "$e"; return; }
+  run_stub_arm "$mutant" "$e" 1 STUB_COUNT=99999 STUB_FAIL_ON=/fast-pass-daemon-a/ > /dev/null
+  assert_eq "mutation: stopping at a failure skips the passes after it" "1" "$(grep -c . "$e/calls")"
+  rm -rf "$d" "$e"
+}
+
+# An arm with no fast pass to run would score clean having run nothing, as a
+# filter that matches nothing would.
+test_an_arm_with_no_fast_pass_fails_rather_than_running_nothing() {
+  local d e mutant; d="$(mktmpd)"; e="$(mktmpd)"
+  mutant_of mutant run_target '/^  "fast-pass-/d' || { rm -rf "$d" "$e"; return; }
+  assert_eq "no fast pass in the table: the arm fails" "1" "$(run_stub_arm "$mutant" "$d" 1 STUB_COUNT=99999)"
+  assert_eq "having run nothing" "0" "$(cat "$d/calls" 2>/dev/null | grep -c .)"
+  assert_contains "and says why" "$(cat "$d/reports/962.md")" "CI_PASSES lists no fast pass"
+  # MUTATION: the guard gone as well, and the empty arm reports clean.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_target '/^  "fast-pass-/d; /^  if \[\[ "\$arm" -eq 1 && "\$\{#runs\[@\]\}" -eq 0 \]\]; then$/,/^  fi$/d' || { rm -rf "$d" "$e"; return; }
+  assert_eq "mutation: without the guard an empty arm is clean" "0" "$(run_stub_arm "$mutant" "$e" 1 STUB_COUNT=99999)"
+  rm -rf "$d" "$e"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_' | sort); do

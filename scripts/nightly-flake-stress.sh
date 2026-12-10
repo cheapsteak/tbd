@@ -5,10 +5,13 @@
 #
 # Each target is attached to an OPEN issue that names the flake. A failure here
 # lands as a comment on that issue, so the evidence accumulates where the
-# diagnosis lives instead of in a log nobody reads.
+# diagnosis lives instead of in a log nobody reads. Two targets: one suite with a
+# known flake, and the fast-pass arm, which runs CI's four fast passes as
+# `test.yml` runs them, each in its own process (see "THE FAST-PASS ARM" below).
 #
 # WHAT THIS CANNOT TELL YOU, stated here because the report repeats it and the
-# tracking issue repeats it again: CI is ~4 cores on an otherwise idle runner.
+# tracking issue repeats it again: CI's nightly runner has 3 cores and runs
+# nothing but this.
 # The GitManagerTimeout flake's reproduction regime (#503, continued in #961) is
 # loadavg ~150 on a 12-core box shared by four agents. A zero-failure night is
 # NOT evidence that any of these flakes is fixed — it is one sample from a much
@@ -32,19 +35,22 @@
 #                  that runs ID, with deadlines sized for a whole pass. The quiet
 #                  pass runs without induced load, as it does in CI.
 #
-# Structured outputs, one per iteration i of target T (the flake ledger and the
-# flake fixer's verifier read these instead of console text —
-# docs/specs/2026-10-07-flake-autofix-design.md §4.1 and §6.4):
-#   --xunit-dir DIR      SwiftPM writes DIR/T-i.xml (XCTest cases) AND
-#                        DIR/T-i-swift-testing.xml (Swift Testing cases). A
-#                        reader that globs only T-i.xml sees no Swift Testing case.
-#   --metrics-dir DIR    the iteration runs with TBD_RETRY_METRICS_PATH=DIR/T-i.jsonl,
+# Structured outputs, one per RUN, a run being one `swift test` invocation (the
+# flake ledger and the flake fixer's verifier read these instead of console
+# text — docs/specs/2026-10-07-flake-autofix-design.md §4.1 and §6.4). Run R of
+# iteration i is named for its target T, R = T, except that each pass P of the
+# fast-pass arm is a run of its own, R = P/T, so its files sit in a
+# subdirectory named for the pass:
+#   --xunit-dir DIR      SwiftPM writes DIR/R-i.xml (XCTest cases) AND
+#                        DIR/R-i-swift-testing.xml (Swift Testing cases). A
+#                        reader that globs only R-i.xml sees no Swift Testing case.
+#   --metrics-dir DIR    the run has TBD_RETRY_METRICS_PATH=DIR/R-i.jsonl,
 #                        created EMPTY first: the writer opens it only on its first
 #                        record, so a missing file would not distinguish "no .flaky
 #                        test ran" from "the variable never reached the test process".
-#   --log-dir DIR        keep iteration logs at DIR/T-i.log (default: a mktemp dir).
-#   --results-tsv FILE   append one tab-separated row per iteration, no header:
-#                        target iteration PASS|FAIL count rc load1m spinners cores seconds reason
+#   --log-dir DIR        keep run logs at DIR/R-i.log (default: a mktemp dir).
+#   --results-tsv FILE   append one tab-separated row per run, no header:
+#                        R iteration PASS|FAIL count rc load1m spinners cores seconds reason
 #
 # Exit: 0 = every target clean, 1 = at least one target FAILED, 2 = harness error.
 #
@@ -74,41 +80,146 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #
 # Measured 2026-07-27 on this tree (swift 6.3.3, unloaded):
 #   GitManagerTimeout   6 tests
-#   whole fast pass  4308 tests
 #
-# The floors sit BELOW those, following test.yml's precedent: they exist to fire
-# when a pass collapses to near-nothing, not to break every time somebody adds or
-# deletes a test. A floor pinned to the exact count would make ordinary test
-# churn look like a filter defect.
+# The floor sits BELOW that, following test.yml's precedent: it exists to fire
+# when a target collapses to near-nothing, not to break every time somebody adds
+# or deletes a test. A floor pinned to the exact count would make ordinary test
+# churn look like a filter defect. The fast-pass arm's floors are test.yml's own,
+# one per pass, read from CI_PASSES below.
 #
 # No filter carries `-j`: the compile job count belongs to `scripts/swift-safe`,
 # which supplies it (2 by default) and refuses a command line asking for more
 # than TBD_SWIFT_JOBS allows. A hardcoded `-j 2` here would abort every
 # iteration on a box whose owner lowered that bound.
+#
+# No field may hold a `|` except a filter (spec_field reads one), and not even
+# that in TARGETS: the flake ledger reads each line's name and issue with a
+# plain `IFS='|' read` (`_targets` in scripts/flake-ledger.py).
+#
+# THE FAST-PASS ARM. `CIFastPasses` names no filter or floor of its own: its
+# filter field is FAST_PASS_ARM and its floor field `per-pass`. Each iteration
+# runs every fast pass in CI_PASSES — test.yml's 1a, 1b, 2a and 2b, in
+# test.yml's order — as its own `scripts/test.sh` process with that pass's
+# filter, floor and own verdict, under the same spinners. Every pass runs even
+# when one before it failed, as in test.yml, and the iteration fails when any
+# pass does. The quiet pass is not in the arm: CI runs it serially on an idle
+# runner.
+#
+# WHY CI'S PASSES, AND NOT EVERY FAST-PASS TEST IN ONE PROCESS. Every shared
+# bound in the suite is sized against CI's passes: `TestDeadlines.saturatedPass`
+# is 120 s against a worst healthy pass-2 test of 101.7 s, and `.fastPassBounded`
+# is 300 s. One process holding all of them, about 16,700 tests, under this load
+# is a regime those bounds do not describe. Runs of every fast-pass test in one
+# process under this load, 15 iterations in the `nightly-xunit` artifacts of the
+# nights from 2026-12-04 to 2026-12-10, measured passing `@MainActor` app tests
+# at a median of 192–330 s and a maximum of 227–390 s an iteration, with
+# 2,782–3,032 of about 3,100 over 120 s. A 120 s wait expires there on healthy
+# runs: in every failing instance examined, the awaited event arrived after the
+# bound and every assertion after the timed-out wait passed. Three fixes aimed
+# at the reported tests (#1604, #1607, #1615) changed nothing in that regime,
+# because what failed was the bound under that load, not the tests' logic; the
+# flake fixer's verification of them at pass scope under the same load (runs
+# 47281156013, 47532354665 and 48386507306) saw 0 failures in 15 runs. Run as
+# CI runs them, every failure the arm reports is one that can occur on CI. What
+# the arm does not exercise is every fast-pass test in one process.
+#
+# WHAT IS NOT MEASURED: the four passes' tail under induced load on the nightly
+# runner. The evidence is indirect — the verifier's pass-scope runs under this
+# load (above), and CI's unloaded pass-2 tails, 41.0 s in 2a and 37.5 s in 2b.
+# After the first nights, read each pass's slowest PASSING test from its
+# `nightly-xunit` files, per iteration, and compare it with `saturatedPass`'
+# 120 s. A pass whose healthy tests approach 120 s under this load reports
+# failures that need a decision about the load or the bound, not a fix PR.
+FAST_PASS_ARM=ci-fast-passes
 TARGETS=(
   "GitManagerTimeout|--no-parallel --filter ^TBDDaemonLiveTests\\.GitManagerTimeoutTests|3|961|60s hang under load: polled clock handshake starved (#870 moved it to EventDrivenTestClock)"
-  "FastPassWhole|--parallel --skip ^TBDDaemonLiveTests\\.|3000|962|whole fast pass under load: catch-all until failures are split per test"
+  "CIFastPasses|$FAST_PASS_ARM|per-pass|962|CI's fast passes under load: 1a, 1b, 2a and 2b as test.yml runs them, each its own process with its own filter and floor"
 )
 
 DEFAULT_ITERATIONS=10
-# The whole-target arm is minutes per iteration rather than seconds, so it gets
-# its own much smaller count. Sized from the step budget, not from ambition.
-WHOLE_TARGET_ITERATIONS=3
+# The fast-pass arm runs four passes an iteration, minutes rather than seconds,
+# so it gets its own much smaller count, sized from the step budget below.
+# `--iterations` does not change it.
+FAST_PASS_ARM_ITERATIONS=2
 ITERATION_DEADLINE_S=600
 # Ad hoc targets (`--test`, `--pass-of`; docs/specs/2026-10-07-flake-autofix-design.md
 # §6.2 and §6.4). A test alone must execute at least itself.
 TEST_SCOPE_FLOOR=1
-# Execution deadlines for a whole CI pass, per iteration. Sized from spec §9's
-# figures for the nightly's whole-fast-pass arm, which runs every fast pass
-# in one process under induced load: about 38 minutes for its FIRST iteration
-# (first-build and warm-up cost included) and about 8 minutes for each warm one.
-# One fast pass is a subset of that arm, so those are upper bounds; the deadlines
-# sit above them so a slow-but-healthy iteration is not scored as wedged. The
-# quiet pass is not in the arm: its healthy CI run takes about 2 minutes.
-# Task 1.4 of the flake-autofix plan re-measures all four on CI; the constants
-# follow the measurement.
-PASS_FIRST_ITERATION_DEADLINE_S=2700
-PASS_ITERATION_DEADLINE_S=1200
+# The execution deadline for one whole CI fast pass under induced load, every
+# iteration: each pass of the fast-pass arm, and `--pass-of` for a fast pass.
+#
+# Measured with 3 spinners on a 3-core macOS runner like the nightly's, at pass
+# scope, in the Flake fixer workflow's verification runs (47281156013 and
+# 47532354665 for 2b, 48386507306 for 2a, five runs each): 2a took 51–63 s a
+# run; 2b took 130–175 s, and once 277 s, on the first run after a build.
+# Passes 1a and 1b are not measured under load. Unloaded, on recent green
+# `main` Test runs, the four steps take 1a 56–107 s (107 s in run
+# 47223197334), 1b 82–133 s, 2a 46–87 s and 2b 62–159 s.
+#
+# ONE BUDGET, FIRST ITERATION INCLUDED. The first run after a build carries a
+# warm-up of about 115–170 s (flake-autofix spec §9). The slowest first run
+# measured with it, 277 s, and every pass's estimate below with 170 s added stay
+# under 600 s, so a first iteration needs no budget of its own, and a larger
+# one would cost the step's budget below more than it buys. 600 s is more than
+# twice the slowest pass measured under load.
+#
+# WHAT A WEDGE COSTS. A run is killed only at its outer deadline,
+# governed_outer_deadline: the lock-wait allowance SWIFT_LOCK_TIMEOUT_S, plus
+# the execution budget, plus the grace, 1800 + 600 + 30 = 2430 s. Nothing else
+# on the nightly runner holds the build lock, so no run there waits for it, yet
+# a wedged run is still killed only after all 2430 s: about 40 minutes, though
+# its pass's budget is 600 s. Wedged runs at that outer deadline on the
+# nightly runner (runs of every fast-pass test in one process, on 2026-12-02,
+# 12-03, 12-05, 12-08 and 12-10) cost 44.2–44.4 minutes, 9% over 2430 s,
+# because the deadline counts turns of a `sleep 1` loop and those run long
+# under load.
+#
+# WHAT THE NIGHTLY STEP'S 120 MINUTES HOLD. `nightly.yml` runs the build,
+# GitManagerTimeout's 10 iterations and this arm in one step with
+# `timeout-minutes: 120`. An overrun ends the step before the arm writes its
+# report, and the report step then posts only what the night left. When no
+# target wrote a report, it takes the failed step for a harness error and posts
+# the whole stress log to #519 as "FAILED without producing a target report
+# (harness error)": so it did on the two nights that timed out, 46840468647
+# and 47111057645, when GitManagerTimeout was clean. When GitManagerTimeout did
+# write its report, that report alone is posted, and the arm's failures that
+# night reach no issue. No deadline here can bound the step: at their outer
+# deadlines, its 10 + 4 × 2 = 18 runs would take over twelve hours. The sizing
+# is for a healthy night and a night with one wedged run. In minutes, the build
+# and GitManagerTimeout measured over the eight nightly runs from 2026-12-02 to
+# 2026-12-10 (46840468647 to 48446224311), the arm estimated:
+#
+#   build                                     33.0   slowest of 21.0–33.0
+#   GitManagerTimeout, 10 runs                 4.4   slowest of 2.1–4.4
+#   arm, 2 iterations of 4 passes             33.2   top-of-spread estimate, 18.0 + 15.2
+#   healthy night                             70.6
+#   one wedged run                            44.4   slowest of 44.2–44.4
+#   night with one wedged run                115.0   at the estimate
+#
+# The arm's figure is an estimate at the top of the observed spread, not a
+# bound: two of its four passes have never run under load. A warm iteration is
+# 2a's 63 s and 2b's 175 s as measured, plus 1a and 1b at their slowest
+# unloaded times scaled by how much slower 2b runs under load. That ratio is
+# loose: it comes from one pass, 2b, whose unloaded step alone spans 62–159 s,
+# so 2b's 130–175 s under load is 0.8 to 2.8 times its unloaded time,
+# depending on which runs are compared. The estimate takes 2.8, which makes
+# 1a 300 s and 1b 372 s, and a warm iteration 300 + 372 + 63 + 175 = 910 s,
+# 15.2 minutes; the first iteration adds the 170 s warm-up, 18.0 minutes.
+# The 115.0 counts the wedge on top of every healthy run, so it overstates a
+# night whose wedged run would have taken minutes healthy.
+#
+# THE CONDITION FOR A THIRD ITERATION. A night with one wedged run fits while
+# the arm takes at most 120 − 33.0 − 4.4 − 44.4 = 38.2 minutes. With F the
+# minutes of the arm's first iteration and W those of a later one, observed on
+# the nightly runner (each pass's console line prints its seconds), two
+# iterations fit while F + W ≤ 38.2 and three while F + 2W ≤ 38.2. Raise
+# FAST_PASS_ARM_ITERATIONS to 3 once the slowest night observed meets the
+# second; the estimate above, 18.0 + 2 × 15.2 = 48.4, does not. A night with
+# two wedged runs overruns the step at any count: on 2026-12-02 and 2026-12-03,
+# a wedged run of every fast-pass test in one process was followed by another
+# that had not finished when the step's timeout ended it.
+PASS_DEADLINE_S=600
+# The quiet pass is not in the arm: its healthy CI run takes about 2 minutes.
 QUIET_FIRST_ITERATION_DEADLINE_S=1800
 QUIET_ITERATION_DEADLINE_S=900
 BUILD_DEADLINE_S=1800
@@ -234,8 +345,9 @@ adhoc_test_spec() {
 # again. The flags belong to how CI builds, never to which tests a pass runs.
 #
 # `check_pass_table` compares this table with the invocations parsed out of
-# `test.yml`, and the `script-harnesses` job runs that check, so a CI pass that
-# changes without this table changing fails.
+# `test.yml`, line by line and in order, and the `script-harnesses` job runs
+# that check, so a CI pass that changes or moves without this table changing
+# fails. The fast-pass arm and `--pass-of` both read their passes from here.
 # shellcheck disable=SC2016 # the workflow's own text, matched literally
 CI_SWIFTPM_FLAGS_WORD='"${swiftpm_flags[@]}"'
 CI_PASSES=(
@@ -291,10 +403,19 @@ pass_spec_of() {
     ADHOC_FIRST_DEADLINE_S="$QUIET_FIRST_ITERATION_DEADLINE_S"; ADHOC_DEADLINE_S="$QUIET_ITERATION_DEADLINE_S"
     ADHOC_INDUCE_LOAD=0
   else
-    ADHOC_FIRST_DEADLINE_S="$PASS_FIRST_ITERATION_DEADLINE_S"; ADHOC_DEADLINE_S="$PASS_ITERATION_DEADLINE_S"
+    ADHOC_FIRST_DEADLINE_S="$PASS_DEADLINE_S"; ADHOC_DEADLINE_S="$PASS_DEADLINE_S"
     ADHOC_INDUCE_LOAD=1
   fi
   printf 'Pass-%s|%s|%s|adhoc|the CI pass %s, which runs %s\n' "$name" "$args" "$floor" "$name" "$id"
+}
+
+# The fast-pass arm's runs, one `name|floor|args` line per pass, in CI_PASSES'
+# order, which is test.yml's: every CI pass but the quiet one.
+fast_passes() {
+  local entry
+  for entry in "${CI_PASSES[@]}"; do
+    [[ "${entry%%|*}" == quiet-pass ]] || printf '%s\n' "$entry"
+  done
 }
 
 # The execution deadline for iteration $1 of the current target.
@@ -348,11 +469,13 @@ pass_table_from_workflow() {
     }' "$1")
 }
 
-# Exit 1, printing the difference, when CI_PASSES and the workflow disagree.
+# Exit 1, printing the difference, when CI_PASSES and the workflow disagree,
+# order included: the fast-pass arm runs the passes in this table's order and
+# promises test.yml's.
 check_pass_table() {
   local ours theirs
-  ours="$(printf '%s\n' "${CI_PASSES[@]}" | sort)"
-  theirs="$(pass_table_from_workflow "$1" | sort)"
+  ours="$(printf '%s\n' "${CI_PASSES[@]}")"
+  theirs="$(pass_table_from_workflow "$1")"
   if [[ -z "$theirs" || "$ours" != "$theirs" ]]; then
     echo "nightly-flake-stress: CI_PASSES does not match the watched-test-pass.sh invocations in $1" >&2
     diff <(printf '%s\n' "$ours") <(printf '%s\n' "$theirs") >&2
@@ -373,7 +496,9 @@ filter_args_of() {
   printf '%s\n' ${parts[@]+"${parts[@]}"}
 }
 
-# The extra `swift test` args for iteration $2 of target $1, one per line.
+# The extra `swift test` args for iteration $2 of run $1, one per line. A run of
+# the fast-pass arm is `<pass>/<target>`, so its files land in a directory named
+# for the pass (run_once creates it).
 iteration_args() {
   local name="$1" i="$2"
   [[ -n "$XUNIT_DIR" ]] || return 0
@@ -575,12 +700,17 @@ judge_iteration() {
 # K issues` lines and cut every line naming an assertion. That is not
 # hypothetical: two flakes were reported on 28 and 24 nights apiece and the
 # ledger never once named a failing assertion, so the diagnosis had to be
-# reconstructed from issue counts and suite durations. The whole-suite target is
-# the one that hurts most, since it is also the one most likely to have many
-# suites red at once.
+# reconstructed from issue counts and suite durations. A whole CI pass is the
+# run that hurts most, since it is also the one most likely to have many suites
+# red at once.
 #
-# Bounding the total is the original constraint and it survives: at most
-# SIGNATURE_DETAIL_LINES + SIGNATURE_SUITE_LINES lines reach a GitHub comment.
+# The total is bounded PER FAILING RUN: at most SIGNATURE_DETAIL_LINES +
+# SIGNATURE_SUITE_LINES lines of each failing run's log reach the report, and a
+# target's report is one GitHub comment. So the comment grows with the failing
+# runs, and the fast-pass arm has 4 × FAST_PASS_ARM_ITERATIONS of them. One
+# nightly report measured 9,173 characters for 3 failing runs, about 3,060 a
+# run; at that density the arm's worst night, all 8 runs failing, comes to
+# about 24,500 characters, under GitHub's 65,536-character limit on a comment.
 SIGNATURE_DETAIL_LINES=12
 SIGNATURE_SUITE_LINES=4
 
@@ -622,61 +752,120 @@ spec_field() {
   esac
 }
 
+# One run: `swift test` once, through the fence, for iteration $2 of run $1 —
+# a target's name, or `<pass>/<target>` for a pass of the fast-pass arm — with
+# filter $3, executed-test floor $4 and execution deadline $5; its row goes to
+# RESULTS_TSV. Leaves RUN_VERDICT, RUN_LOG, RUN_LOAD and RUN_SECONDS for the
+# caller.
+run_once() {
+  local run="$1" i="$2" filter="$3" floor="$4" deadline="$5" work_dir="$6"
+  local line t0 rc=0
+  local -a args  # non-empty: set to (--no-fingerprint ...) before its use
+  RUN_LOG="${LOG_DIR:-$work_dir}/$run-$i.log"
+  # Built as an array, never from an unquoted `$filter`: see filter_args_of.
+  # A `while read` loop because bash 3.2 has no `mapfile`.
+  args=(--no-fingerprint)
+  while IFS= read -r line; do args+=("$line"); done < <(filter_args_of "$filter"; iteration_args "$run" "$i")
+  ITER_METRICS_PATH="${METRICS_DIR:+$METRICS_DIR/$run-$i.jsonl}"
+  # A pass of the arm writes into directories named for the pass. They are made
+  # here: no writer of these files is relied on to make its own directory.
+  mkdir -p "$(dirname "$RUN_LOG")" ${ITER_METRICS_PATH:+"$(dirname "$ITER_METRICS_PATH")"} \
+    ${XUNIT_DIR:+"$(dirname "$XUNIT_DIR/$run")"}
+  # Pre-created EMPTY, so a missing file after the run means the variable
+  # never reached the test process (spec §6.4, the retry check).
+  [[ -n "$ITER_METRICS_PATH" ]] && : > "$ITER_METRICS_PATH"
+  RUN_LOAD="$(loadavg)"
+  t0=$SECONDS
+  # Through scripts/test.sh, not bare `swift test`: this script's documented
+  # use is LOCAL reproduction under induced load, where a bare run writes into
+  # the developer's real ~/tbd and ~/.claude. `--no-fingerprint` for the same
+  # reason the pre-push hook uses it — a live daemon writes to ~/tbd
+  # legitimately across the many minutes these runs take, so the detection
+  # layer would report the machine rather than the run. The fence, which is
+  # what actually prevents the leak, is always on.
+  run_governed_fenced "$deadline" "$RUN_LOG" "${args[@]}" || rc=$?
+  RUN_SECONDS=$((SECONDS - t0))
+  RUN_VERDICT="$(judge_iteration "$rc" "$RUN_LOG" "$floor" "$deadline")"
+  record_result "$run" "$i" "$RUN_VERDICT" "$rc" "$RUN_LOAD" "${#SPINNER_PIDS[@]}" "$NCPU" "$RUN_SECONDS"
+}
+
 run_target() {
   local spec="$1" iterations="$2" work_dir="$3"
   local name filter floor issue description
   name="$(spec_field "$spec" 1)"; filter="$(spec_field "$spec" 2)"; floor="$(spec_field "$spec" 3)"
   issue="$(spec_field "$spec" 4)"; description="$(spec_field "$spec" 5)"
 
-  [[ "$name" == "FastPassWhole" ]] && iterations="$WHOLE_TARGET_ITERATIONS"
+  # Each iteration's runs, as `run|floor|filter` lines: the target alone, or for
+  # the fast-pass arm one run per fast pass, named `<pass>/<target>`.
+  local arm=0 pass pass_floor pass_args
+  local -a runs=()  # non-empty: the arm checks its count before expanding it; a target is one run
+  if [[ "$filter" == "$FAST_PASS_ARM" ]]; then
+    arm=1
+    iterations="$FAST_PASS_ARM_ITERATIONS"
+    # The last variable takes the rest of the line, so 2b's `|` stays in its args.
+    while IFS='|' read -r pass pass_floor pass_args; do
+      runs+=("$pass/$name|$pass_floor|$pass_args")
+    done < <(fast_passes)
+  else
+    runs=("$name|$floor|$filter")
+  fi
 
   echo
   local attached="issue #$issue"
   [[ "$issue" == adhoc ]] && attached="ad hoc"
-  echo "═══ $name — $attached — $iterations iteration(s), floor $floor"
+  if [[ "$arm" -eq 1 ]]; then
+    echo "═══ $name — $attached — $iterations iteration(s) of ${#runs[@]} CI fast passes, each with its own floor"
+  else
+    echo "═══ $name — $attached — $iterations iteration(s), floor $floor"
+  fi
   echo "    $description"
 
-  local failures=0 pass_counts=() signatures=() i verdict log load_before t0 line deadline
-  local -a args  # non-empty: set to (--no-fingerprint ...) before every use
-  for ((i = 1; i <= iterations; i++)); do
-    log="${LOG_DIR:-$work_dir}/$name-$i.log"
-    # Built as an array, never from an unquoted `$filter`: see filter_args_of.
-    # A `while read` loop because bash 3.2 has no `mapfile`.
-    args=(--no-fingerprint)
-    while IFS= read -r line; do args+=("$line"); done < <(filter_args_of "$filter"; iteration_args "$name" "$i")
-    ITER_METRICS_PATH="${METRICS_DIR:+$METRICS_DIR/$name-$i.jsonl}"
-    # Pre-created EMPTY, so a missing file after the iteration means the
-    # variable never reached the test process (spec §6.4, the retry check).
-    [[ -n "$ITER_METRICS_PATH" ]] && : > "$ITER_METRICS_PATH"
-    load_before="$(loadavg)"
-    t0=$SECONDS
-    local rc=0
-    # Through scripts/test.sh, not bare `swift test`: this script's documented
-    # use is LOCAL reproduction under induced load, where a bare run writes into
-    # the developer's real ~/tbd and ~/.claude. `--no-fingerprint` for the same
-    # reason the pre-push hook uses it — a live daemon writes to ~/tbd
-    # legitimately across the many minutes these iterations take, so the
-    # detection layer would report the machine rather than the run. The fence,
-    # which is what actually prevents the leak, is always on.
-    deadline="$(iteration_deadline_for "$i")"
-    run_governed_fenced "$deadline" "$log" "${args[@]}" || rc=$?
-    verdict="$(judge_iteration "$rc" "$log" "$floor" "$deadline")"
-    record_result "$name" "$i" "$verdict" "$rc" "$load_before" "${#SPINNER_PIDS[@]}" "$NCPU" "$((SECONDS - t0))"
-    if [[ "$verdict" == PASS* ]]; then
-      pass_counts+=("${verdict#PASS }")
-      printf '    %2d/%d  pass (%s tests, load1m %s at start, %d spinners)\n' "$i" "$iterations" "${verdict#PASS }" "$load_before" "${#SPINNER_PIDS[@]}"
-    else
-      failures=$((failures + 1))
-      printf '    %2d/%d  *** %s (load1m %s at start, %d spinners)\n' "$i" "$iterations" "${verdict#FAIL }" "$load_before" "${#SPINNER_PIDS[@]}"
-      signatures+=("iteration $i (load1m $load_before at start, ${#SPINNER_PIDS[@]} spinners): ${verdict#FAIL }")
-      local detail; detail="$(failing_tests_from "$log")"
-      [[ -n "$detail" ]] && signatures+=("$(printf '%s' "$detail" | sed 's/^/      /')")
-    fi
+  local failures=0 signatures=() i r run run_floor run_filter deadline label failed_runs detail
+  # An arm with no passes would run nothing and score clean, as a filter that
+  # matches nothing would: a failure, like a run below its floor.
+  if [[ "$arm" -eq 1 && "${#runs[@]}" -eq 0 ]]; then
+    failures="$iterations"
+    signatures+=("CI_PASSES lists no fast pass, so no iteration ran a test")
+    echo "    *** CI_PASSES lists no fast pass"
+  fi
+  for ((i = 1; i <= iterations && ${#runs[@]} > 0; i++)); do
+    failed_runs=0
+    # Every run goes even when one before it failed, as test.yml's steps do.
+    for r in "${runs[@]}"; do  # non-empty: the loop condition checks the count
+      run="${r%%|*}"; r="${r#*|}"; run_floor="${r%%|*}"; run_filter="${r#*|}"
+      if [[ "$arm" -eq 1 ]]; then
+        deadline="$PASS_DEADLINE_S"; label=", ${run%%/*}"
+      else
+        deadline="$(iteration_deadline_for "$i")"; label=""
+      fi
+      run_once "$run" "$i" "$run_filter" "$run_floor" "$deadline" "$work_dir"
+      if [[ "$RUN_VERDICT" == PASS* ]]; then
+        printf '    %2d/%d%s  pass (%s tests in %ss, load1m %s at start, %d spinners)\n' \
+          "$i" "$iterations" "$label" "${RUN_VERDICT#PASS }" "$RUN_SECONDS" "$RUN_LOAD" "${#SPINNER_PIDS[@]}"
+      else
+        failed_runs=$((failed_runs + 1))
+        printf '    %2d/%d%s  *** %s (%ss, load1m %s at start, %d spinners)\n' \
+          "$i" "$iterations" "$label" "${RUN_VERDICT#FAIL }" "$RUN_SECONDS" "$RUN_LOAD" "${#SPINNER_PIDS[@]}"
+        signatures+=("iteration $i$label (load1m $RUN_LOAD at start, ${#SPINNER_PIDS[@]} spinners): ${RUN_VERDICT#FAIL }")
+        detail="$(failing_tests_from "$RUN_LOG")"
+        [[ -n "$detail" ]] && signatures+=("$(printf '%s' "$detail" | sed 's/^/      /')")
+      fi
+    done
+    # An iteration fails when any of its runs does.
+    [[ "$failed_runs" -eq 0 ]] || failures=$((failures + 1))
   done
 
   echo "    result: $failures/$iterations failed"
   [[ "$failures" -eq 0 ]] && return 0
 
+  local first_deadline budget
+  if [[ "$arm" -eq 1 ]]; then
+    first_deadline="$PASS_DEADLINE_S"
+    budget="Execution budget, per pass: ${PASS_DEADLINE_S}s every iteration"
+  else
+    first_deadline="$(iteration_deadline_for 1)"
+    budget="Execution budget: ${first_deadline}s for the first iteration and $(iteration_deadline_for 2)s for each later one"
+  fi
   FAILED_TARGETS=$((FAILED_TARGETS + 1))
   # One report file per FAILING target, named by the issue it attaches to.
   {
@@ -684,8 +873,16 @@ run_target() {
     echo
     echo "- Machine: $(sysctl -n hw.ncpu 2>/dev/null || nproc) cores, ${#SPINNER_PIDS[@]} induced spinners, load1m now: $(loadavg)"
     echo "  (\`load1m\` is the 1-minute average and LAGS the induced load — early iterations under-report it. The spinner count is the reliable half.)"
-    echo "- Filter: \`scripts/test.sh --no-fingerprint $filter\`, executed-test floor $floor"
-    echo "- Execution budget: $(iteration_deadline_for 1)s for the first iteration and $(iteration_deadline_for 2)s for each later one, after admission; lock wait: up to ${SWIFT_LOCK_TIMEOUT_S}s; outer backstop: $(governed_outer_deadline "$(iteration_deadline_for 1)")s"
+    if [[ "$arm" -eq 1 ]]; then
+      echo "- Each iteration runs CI's fast passes in \`test.yml\`'s order, each as its own \`scripts/test.sh --no-fingerprint\` process, and fails when any of them fails:"
+      for r in ${runs[@]+"${runs[@]}"}; do
+        run="${r%%|*}"; r="${r#*|}"; run_floor="${r%%|*}"; run_filter="${r#*|}"
+        echo "  - \`${run%%/*}\`: \`$run_filter\`, executed-test floor $run_floor"
+      done
+    else
+      echo "- Filter: \`scripts/test.sh --no-fingerprint $filter\`, executed-test floor $floor"
+    fi
+    echo "- $budget, after admission; lock wait: up to ${SWIFT_LOCK_TIMEOUT_S}s; outer backstop: $(governed_outer_deadline "$first_deadline")s"
     echo
     echo "Signatures:"
     echo
