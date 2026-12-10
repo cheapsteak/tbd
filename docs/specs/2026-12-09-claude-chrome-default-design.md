@@ -1,0 +1,104 @@
+# Claude sessions start with Chrome on
+
+TBD starts every Claude session with `--chrome` unless the operator turns that off in Settings.
+Claude in Chrome lets a session drive the operator's own Chrome through the browser extension.
+
+## Why
+
+- **Chrome depended on which profile a session used.** Claude Code turns Chrome on at start-up
+  in one of three ways: the `--chrome` flag, `CLAUDE_CODE_ENABLE_CFC=1` in the environment it
+  starts with, or the "Enabled by default" setting (`claudeInChromeDefaultEnabled`) in its global
+  config file, `.claude.json`. TBD passed neither the flag nor the variable, so the setting
+  decided. Under TBD each model profile has its own `CLAUDE_CONFIG_DIR` and so its own
+  `.claude.json`, because that file holds the login. A session that moved to a profile where
+  nobody had turned the setting on lost its Chrome tools. Field case: a session moved from a
+  profile with the setting on to one where it was off, and the Chrome tools were gone after the
+  restart.
+- **The fix by hand does not last.** Setting `claudeInChromeDefaultEnabled` in each profile's
+  `.claude.json` works, but it has to be done again for every new profile, and it edits a file
+  that Claude Code owns and rewrites while it runs.
+
+## Design
+
+### The setting
+
+- **Settings → General → Claude** gets a toggle, **"Launch claude with --chrome"**, directly
+  under "Launch claude with --dangerously-skip-permissions". It is on by default.
+- **On:** every Claude session TBD starts gets `--chrome`. That covers a new tab, a resume (after
+  hibernation, a revive, or a profile swap) and a fork.
+- **Off:** TBD adds nothing. Each profile's own "Enabled by default" setting decides, as it did
+  before this change. TBD never passes `--no-chrome`.
+- **A change applies at the next start.** Every spawn path reads the setting when it builds the
+  command, so a running session keeps what it started with and picks up a change the next time
+  it starts or resumes. No daemon restart is needed.
+- **Scope:** Claude sessions only. Codex sessions, remote sessions and cloud sessions are not
+  started by `ClaudeSpawnCommandBuilder` and do not change.
+
+### Storage
+
+The daemon builds the spawn command, so the setting lives in the daemon's `config` table, not
+in the app's `UserDefaults`.
+
+- **Column:** `claude_chrome_enabled INTEGER`, added by a `.sql` migration with no `DEFAULT`
+  clause. NULL means nobody has chosen; `0` and `1` mean somebody did.
+- **Default:** `Config.claudeChromeEnabledDefault = true`, resolved as
+  `claude_chrome_enabled ?? Config.claudeChromeEnabledDefault` in `ConfigRecord.toModel()`. That
+  constant is the one place the default lives. An install that never touched the toggle follows
+  it, and an explicit choice survives any later change to it.
+- **Model:** `Config.claudeChromeEnabled: Bool`, decoded with the default when absent, so older
+  JSON still decodes. The migration, the GRDB record and the shared model change in one commit.
+- **RPC:** `config.setClaudeChromeEnabled` with `ConfigSetClaudeChromeEnabledParams { enabled }`
+  writes the column. `DaemonCapabilitiesResult` carries `claudeChromeEnabled` so the app can show
+  the current value. Both follow the existing "Trust repos you add…" setting
+  (`config.setAutoTrustWorktrees`, `DaemonCapabilitiesResult.autoTrustWorktrees`).
+
+This is an operator preference, not a feature flag. It acts only when a session starts, kills
+nothing, deletes nothing and moves no UI, so the default-off rule for risky behavior does not
+apply. The default is on because the operator asked for Chrome in every session.
+
+### The spawn command
+
+- `ClaudeSpawnCommandBuilder.build` takes `chrome: Bool = false`. When it is true, the builder
+  adds ` --chrome` to both Claude branches, `claude --resume …` and `claude --session-id …`. It
+  never adds the flag to the `cmd` or `shellFallback` branches, which are not Claude.
+- Each call site that builds a Claude command passes `config.claudeChromeEnabled`. A call site
+  whose config read can fail passes `Config.claudeChromeEnabledDefault` when it fails, the same
+  way those sites treat `autoTrustWorktrees` today.
+
+### Placement
+
+The flag is part of the `claude` argv, and no user-land surface edits that argv: env overrides,
+hooks and the per-repo files under `~/tbd/repos/<repoID>/` cannot add a flag. So the flag is
+compiled, and the choice of whether to pass it is an operator setting with a UI toggle.
+
+## Known risk
+
+With `--chrome`, a profile that has never set up Claude in Chrome may show a setup or permission
+screen at start-up. The operator accepted that screen. One interaction is not yet measured: a
+first message that TBD pastes into the pane waits for the `SessionStart` hook plus a one-second
+settle, and if the screen is still open then, the paste lands in it. The implementation PR checks
+this once in the live app with a profile that has never set up Chrome and records what happened.
+
+## Testing
+
+- **Builder:** on adds `--chrome` to the fresh and the resume command; off adds nothing; the
+  `cmd` and `shellFallback` branches never carry it, on or off.
+- **Config:** the three states stay distinct. A row written before the migration reads NULL and
+  resolves to on. An explicit `false` survives a change to `Config.claudeChromeEnabledDefault`,
+  while NULL follows it.
+- **RPC:** setting the value round-trips through the config store and appears in
+  `DaemonCapabilitiesResult`, both on and off.
+- **App:** the setter sends the new value, both on and off.
+
+## Rejected alternatives
+
+- **`CLAUDE_CODE_ENABLE_CFC=1` in the session environment.** It is not in `claude --help`, and
+  every child process inherits it, so a `claude -p` that the session runs in a shell would try to
+  connect to Chrome as well. An operator can already set it through the global env overrides
+  without any new code.
+- **Writing `claudeInChromeDefaultEnabled` into each profile's `.claude.json`.** TBD would edit a
+  file that Claude Code owns and rewrites while it runs, and the change would also reach plain
+  `claude` runs outside TBD that use the same config directory.
+- **`--no-chrome` when the toggle is off.** It would override a profile whose own setting is on.
+  Off means TBD does not decide, which keeps the behavior from before this change.
+- **Per-repo or per-profile overrides.** Nothing asks for them yet.
