@@ -504,6 +504,19 @@ public struct ConfigStore: Sendable {
         }
     }
 
+    /// `get()`, with a failed read kept as a value instead of thrown, for a
+    /// caller that reads config once and lets each use decide what a failure
+    /// means. A Claude spawn path is one: its launch flags fail safe on a
+    /// failed read (`ClaudeLaunchSettings.forSpawn`), while its other uses of
+    /// the config keep their own fallbacks.
+    public func getResult() async -> Result<Config, any Error> {
+        do {
+            return .success(try await get())
+        } catch {
+            return .failure(error)
+        }
+    }
+
     /// Whether a worktree that is not archived overrides park-on-merge to
     /// true. An archived worktree's override parks nothing: merge-park acts
     /// only on active worktrees, and a revive disarms the override.
