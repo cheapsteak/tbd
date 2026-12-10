@@ -63,7 +63,9 @@ apply. The default is on because the operator asked for Chrome in every session.
   branches, `claude --resume …` and `claude --session-id …`. It never adds the flag to the `cmd`
   or `shellFallback` branches, which are not Claude.
 - Each call site that builds a Claude command passes `config.claudeChromeEnabled`, read
-  together with the skip-permissions setting as `ClaudeLaunchSettings`.
+  together with the skip-permissions setting as `ClaudeLaunchSettings`. Worktree create is the one
+  spawn path that reads config with `try`: a failed read fails the whole create, so it never
+  spawns without the setting.
 - **A failed config read adds no launch flag.** A spawn path that cannot read config passes
   neither `--chrome` nor `--dangerously-skip-permissions` (`ClaudeLaunchSettings.failSafe`), and
   logs an error that names the failed read and says the session starts with no launch flags. The

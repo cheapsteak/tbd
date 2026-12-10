@@ -135,7 +135,9 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     /// the operator changed the setting runs in the old class until it starts
     /// or resumes again. The class can also drift after launch — a user can
     /// leave bypass mode mid-session, managed settings can disable it, or a
-    /// plain `claude` can be run by hand in the terminal.
+    /// plain `claude` can be run by hand in the terminal. And a session spawned
+    /// while its config read failed starts with no permission flag
+    /// (`ClaudeLaunchSettings.failSafe`), so it prompts whatever the setting says.
     ///
     /// **A stale class fails closed in both directions, because the stamp is
     /// only ever the receiver's.** `ShadowPeerManager` attests it on a frame

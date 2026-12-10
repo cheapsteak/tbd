@@ -107,8 +107,10 @@ enum ClaudeSpawnCommandBuilder {
     /// off, because they then carry no permission flag at all.
     ///
     /// Read by the peer roster (`DatabaseLocalSessionDirectory`) with the
-    /// setting's current value, as the class every TBD-spawned Claude session
-    /// runs as. A remote peer's message into one is stamped with it as
+    /// setting's current value, as the class a TBD-spawned Claude session runs
+    /// in. A session spawned while its config read failed got no permission
+    /// flag (`ClaudeLaunchSettings.failSafe`) and prompts whatever the setting
+    /// says; the roster's stamp for it then fails closed. A remote peer's message into one is stamped with it as
     /// `from-mode`; Claude Code delivers without a click only when that class
     /// equals the receiver's own. Kept beside the flag so a change to when the
     /// flag is passed means revisiting this too.

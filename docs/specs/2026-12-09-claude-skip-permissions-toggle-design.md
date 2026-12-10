@@ -57,7 +57,9 @@ toggle already claims to do.
   `--dangerously-skip-permissions` out of both Claude branches. The `cmd` and `shellFallback`
   branches are not Claude and never carried it.
 - Each call site that builds a Claude command passes `config.claudeSkipPermissionsEnabled`, read
-  together with the Chrome setting as `ClaudeLaunchSettings`.
+  together with the Chrome setting as `ClaudeLaunchSettings`. Worktree create is the one spawn
+  path that reads config with `try`: a failed read fails the whole create, so it never spawns
+  without the setting.
 - **A failed config read adds no launch flag.** A spawn path that cannot read config passes
   neither `--dangerously-skip-permissions` nor `--chrome` (`ClaudeLaunchSettings.failSafe`), and
   logs an error that names the failed read and says the session starts with no launch flags. A
@@ -67,9 +69,9 @@ toggle already claims to do.
 ### The peer roster
 
 The roster (`DatabaseLocalSessionDirectory` in `RosterWatcher.swift`) reports a permission class
-for every TBD-spawned Claude session. It stamps `bypass` for all of them today, from the static
-`ClaudeSpawnCommandBuilder.spawnedPermissionClass`. A remote peer's message into the session
-carries that class as `from-mode`.
+for every TBD-spawned Claude session, from
+`ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions:)`. A remote peer's message
+into the session carries that class as `from-mode`.
 
 - The static becomes a function of the setting: `bypass` when skip-permissions is on,
   `prompting` when it is off.
@@ -78,7 +80,9 @@ carries that class as `from-mode`.
   session.
 - **A stale class fails closed, in both directions.** When the operator changes the toggle
   while a session runs, that session's real class differs from the one the roster stamps until
-  the session restarts. TBD uses the stamp in one place only: as the class of the receiving
+  the session restarts. So does a session spawned while its config read failed: it starts with
+  no permission flag, in `prompting`, while the roster stamps `bypass` once reads work again and
+  the setting is on. TBD uses the stamp in one place only: as the class of the receiving
   local session on a message coming in from a remote peer
   (`ShadowPeerAttribution.grantedClass(forReceiver:)`). It is never attested on a message the
   session sends; the far side stamps those with its own receiver's class. So a stale stamp
