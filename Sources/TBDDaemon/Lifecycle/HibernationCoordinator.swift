@@ -1247,7 +1247,17 @@ public actor HibernationCoordinator {
             logger.error("wake: worktree path missing on disk for terminal \(terminal.id, privacy: .public): \(worktree.path, privacy: .public) — refusing respawn (would fall back to $HOME)")
             return .worktreeMissing(path: worktree.path)
         }
-        let config = try? await db.config.get()
+        // A failed read falls back to the shipped defaults below; its error is
+        // kept so the Claude branch can say which defaults its spawn used.
+        let config: Config?
+        let configReadError: (any Error)?
+        do {
+            config = try await db.config.get()
+            configReadError = nil
+        } catch {
+            config = nil
+            configReadError = error
+        }
         let repo: Repo?
         if let rid = worktree.repoID {
             repo = try? await db.repos.get(id: rid)
@@ -1316,8 +1326,8 @@ public actor HibernationCoordinator {
             // Pre-accept Claude's folder-trust dialog so a wake onto a fresh
             // isolated profile dir (never seeded before) doesn't re-prompt — the
             // dialog blocks before SessionStart, so the stalled wake would be
-            // machine-invisible. Cheap no-op once already trusted. `config` is a
-            // `try?` read; fall back to the shipped default.
+            // machine-invisible. Cheap no-op once already trusted. `config` is
+            // nil when its read failed; fall back to the shipped default.
             await ClaudeTrustSeeder.ensureTrusted(
                 worktree: worktree.worktree,
                 autoTrustNonScratch: config?.autoTrustWorktrees ?? true,
@@ -1343,6 +1353,9 @@ public actor HibernationCoordinator {
                 db: db, store: sessionTitles,
                 worktreeID: worktree.id, displayName: worktree.displayName,
                 terminalID: terminal.id)
+            if let configReadError {
+                logger.error("wake: could not read config for terminal \(terminal.id, privacy: .public); its Claude spawn uses the shipped defaults (\(ClaudeSpawnCommandBuilder.shippedLaunchDefaultsSummary, privacy: .public)): \(String(describing: configReadError), privacy: .public)")
+            }
             let spawn = ClaudeSpawnCommandBuilder.build(
                 resumeID: sessionID,
                 freshSessionID: nil,
@@ -1366,7 +1379,8 @@ public actor HibernationCoordinator {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: config?.envSettingOverrides ?? [:],
                 sessionName: claudeTitle.name,
-                // `config` is a `try?` read; fall back to the shipped defaults.
+                // `config` is nil when its read failed (logged above); fall
+                // back to the shipped defaults.
                 skipPermissions: config?.claudeSkipPermissionsEnabled
                     ?? Config.claudeSkipPermissionsEnabledDefault,
                 chrome: config?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,

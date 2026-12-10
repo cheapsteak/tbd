@@ -256,8 +256,8 @@ struct WorktreeConversationCarryoverTests {
 
     /// A real spawn path carries `--chrome` exactly when the operator's
     /// setting resolves on: untouched (NULL, the shipped default), chosen on,
-    /// and chosen off. `chrome:` defaults to false on the builder, so a call
-    /// site that dropped it would compile and pass every builder unit test.
+    /// and chosen off. The builder unit tests pass `chrome:` themselves, so
+    /// only a real spawn path shows that a call site passes the setting it read.
     @Test(arguments: [nil, true, false] as [Bool?])
     func archivedSessionResumeFollowsTheChromeSetting(_ choice: Bool?) async throws {
         let (_, cleanup) = isolateTBDHome()

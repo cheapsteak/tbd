@@ -65,7 +65,9 @@ struct ClaudeExecEnvironmentTests {
             profileAwsProfile: p.awsProfile,
             profileConfigDir: p.configDir,
             cmd: nil,
-            shellFallback: ""
+            shellFallback: "",
+            skipPermissions: true,
+            chrome: false
         )
     }
 

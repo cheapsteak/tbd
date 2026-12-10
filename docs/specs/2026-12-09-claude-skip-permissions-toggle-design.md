@@ -52,12 +52,14 @@ toggle already claims to do.
 
 ### The spawn command
 
-- `ClaudeSpawnCommandBuilder.build` takes `skipPermissions: Bool = true`. When it is false, the
-  builder leaves `--dangerously-skip-permissions` out of both Claude branches. The `cmd` and
-  `shellFallback` branches are not Claude and never carried it.
+- `ClaudeSpawnCommandBuilder.build` takes `skipPermissions: Bool` with no default, so a spawn
+  path that leaves it out does not compile. When it is false, the builder leaves
+  `--dangerously-skip-permissions` out of both Claude branches. The `cmd` and `shellFallback`
+  branches are not Claude and never carried it.
 - Each call site that builds a Claude command passes `config.claudeSkipPermissionsEnabled`. A
   call site whose config read can fail passes `Config.claudeSkipPermissionsEnabledDefault` when
-  it fails, the same way those sites treat `autoTrustWorktrees`.
+  it fails, as it does for `autoTrustWorktrees`. Before it builds the Claude command, it also
+  logs an error that names the failed read and the launch defaults the spawn used.
 
 ### The peer roster
 
