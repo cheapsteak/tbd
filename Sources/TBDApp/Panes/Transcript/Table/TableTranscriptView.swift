@@ -84,9 +84,10 @@ struct TableTranscriptView: NSViewRepresentable {
     var promptLensVisibility: PromptLensVisibility?
     /// The app's "Quieter tool rows" setting (`AppState.quietToolRowsKey`),
     /// which the pane also hands `TranscriptPresentation.build`. It sets the
-    /// style and so the height of every native activity row; a change
+    /// style and so the height of every native activity row, and whether an
+    /// assistant message keeps its inner vertical padding; a change
     /// re-measures and reloads the table (`Coordinator.update`). Off draws
-    /// the chrome rows.
+    /// the chrome rows and pads every message.
     var quietToolRows: Bool = false
 
     private static let log = Logger(subsystem: "com.tbd.app", category: "table-transcript")
@@ -319,10 +320,11 @@ struct TableTranscriptView: NSViewRepresentable {
         /// node array carries earlier history added at its front, so the top
         /// visible row is held still across the reload (see `PrependAnchor`).
         var lastPrependToken = 0
-        /// Whether native activity rows are drawn in the quiet-tool-rows style
+        /// Whether native activity rows are drawn in the quiet-tool-rows style,
+        /// and assistant messages without their inner vertical padding
         /// (`TableTranscriptView.quietToolRows`). Seeded by `makeNSView` before
         /// the first measurement and changed only by `update`, which
-        /// re-measures every activity row when it changes.
+        /// re-measures every row it restyles when it changes.
         var quietToolRows = false
 
         /// First-visible-row index at or below which the table counts as "near
@@ -806,10 +808,13 @@ struct TableTranscriptView: NSViewRepresentable {
                 let measureEnd = DispatchTime.now().uptimeNanoseconds
                 // The role carries the header budget: a peer bubble draws a sender
                 // header the cell adds to the SAME block stack, and measure has to
-                // reserve it here or the row drifts from what renders (#129).
+                // reserve it here or the row drifts from what renders (#129). The
+                // role and the setting together set the inner padding, which
+                // `bubbleView` hands the cell from the same two values.
                 height = TranscriptBubbleGeometry.rowHeight(
                     blocksHeight: blocksHeight,
-                    role: TranscriptBubbleGeometry.role(for: item))
+                    role: TranscriptBubbleGeometry.role(for: item),
+                    quiet: quietToolRows)
                 openPerf.chatBubbleNanos &+= measureEnd &- branchStart
                 openPerf.chatBubbleRenderNanos &+= renderEnd &- renderStart
                 openPerf.chatBubbleMeasureNanos &+= measureEnd &- renderEnd
@@ -1103,6 +1108,7 @@ struct TableTranscriptView: NSViewRepresentable {
                 blockHeights: blockHeights,
                 sourceText: TranscriptBubbleGeometry.text(for: item),
                 role: role,
+                quiet: quietToolRows,
                 peerHeader: peerHeader,
                 accessibilityAttribution: TranscriptBubbleGeometry.accessibilityAttribution(for: item),
                 bodyWidth: TranscriptBubbleGeometry.bodyWidth(columnWidth: width, role: role),
@@ -1373,7 +1379,8 @@ struct TableTranscriptView: NSViewRepresentable {
         /// * chatBubble: `chatBubbleEstimate` walks the message's source lines once
         ///   and sums what each will render as — wrapped prose lines, list items,
         ///   fenced code, GFM table grid rows, attached images — plus the paragraph
-        ///   spacing between them and the bubble's fixed chrome.
+        ///   spacing between them and the bubble's chrome, whose inner padding
+        ///   `quiet` drops for an assistant message as the measured height does.
         /// * activity rows (systemReminder / skillBody / non-Ask toolCall /
         ///   subagentSummary): the row is ONE truncated line, so its height is the
         ///   EXACT fixed chrome height (`activityRowHeight`) — cheap and exact, no
@@ -1390,7 +1397,7 @@ struct TableTranscriptView: NSViewRepresentable {
             let lineStyle: ActivityRowPresentation.RowStyle = quiet ? .quiet : .chrome
             switch node.kind {
             case .chatBubble(let item):
-                return chatBubbleEstimate(item, badgeUsage: node.badgeUsage, columnWidth: width)
+                return chatBubbleEstimate(item, badgeUsage: node.badgeUsage, columnWidth: width, quiet: quiet)
             case .systemReminder, .skillBody:
                 return activityRowHeight(style: lineStyle)
             case .activityGroupSummary:
@@ -1600,7 +1607,8 @@ struct TableTranscriptView: NSViewRepresentable {
         private static func chatBubbleEstimate(
             _ item: TranscriptItem,
             badgeUsage: TokenUsage?,
-            columnWidth: CGFloat
+            columnWidth: CGFloat,
+            quiet: Bool
         ) -> CGFloat {
             let bodyWidth = TranscriptBubbleGeometry.bodyWidth(
                 columnWidth: columnWidth, role: TranscriptBubbleGeometry.role(for: item))
@@ -1637,7 +1645,8 @@ struct TableTranscriptView: NSViewRepresentable {
             // and flooring it to one line put it 16 pt over.
             return TranscriptBubbleGeometry.rowHeight(
                 blocksHeight: blocks.totalHeight,
-                role: TranscriptBubbleGeometry.role(for: item))
+                role: TranscriptBubbleGeometry.role(for: item),
+                quiet: quiet)
         }
 
         /// Accumulates the estimated block structure of one chat message: a
@@ -2261,9 +2270,10 @@ struct TableTranscriptView: NSViewRepresentable {
         /// instead holds the top visible row still (see `PrependAnchor`). At the
         /// bottom the ordinary tail-follow already keeps the view still.
         ///
-        /// `quietToolRows` is the row style for native activity rows. A change
-        /// re-measures every one of them, so it drops their cached heights and
-        /// estimates (chat bubbles keep theirs, since the setting does not touch
+        /// `quietToolRows` is the row style for native activity rows, and it sets
+        /// whether an assistant message keeps its inner vertical padding. A
+        /// change re-measures every such row (`restyleRowHeights`: user and
+        /// peer messages keep their heights, since the setting does not touch
         /// them) and reloads the table even when the node array is unchanged — a
         /// lone tool row reads the setting only here. Away from the bottom, the
         /// top visible row is held still across that reload as a prepend's is.
@@ -2304,7 +2314,7 @@ struct TableTranscriptView: NSViewRepresentable {
             let quietChanged = quietToolRows != self.quietToolRows
             if quietChanged {
                 self.quietToolRows = quietToolRows
-                dropActivityRowHeights(reachableFrom: nodes + newNodes)
+                restyleRowHeights(reachableFrom: nodes + newNodes)
             }
             let plannedStep = TranscriptStreamPlan.step(previous: previousNodes, next: newNodes)
             let step: TranscriptStreamStep = quietChanged ? .rebuild : plannedStep
@@ -2521,20 +2531,54 @@ struct TableTranscriptView: NSViewRepresentable {
             }
         }
 
-        /// Drops the cached heights and estimates of every native activity row in
-        /// `candidates`, so the next `heightOfRow` asks again under the current
-        /// `quietToolRows`. Their exact height is the style's fixed line height
-        /// (`activityRowHeight(style:)`), which the estimate returns too, so a
-        /// dropped row is never corrected on realize. Every other row keeps its
-        /// entries.
-        private func dropActivityRowHeights(reachableFrom candidates: [TranscriptRenderNode]) {
-            var restyled = Set<String>()
-            for node in candidates where ActivityRowFormatter.drawsActivityRow(node) {
-                restyled.insert(node.id)
+        /// Brings the cached heights of every row in `candidates` whose height
+        /// follows `quietToolRows` in line with the current setting, so the next
+        /// `heightOfRow` answers under it.
+        ///
+        /// * A native activity row's cached height and estimate are dropped. Its
+        ///   exact height is the style's fixed line height
+        ///   (`activityRowHeight(style:)`), which the estimate returns too, so a
+        ///   dropped row is never corrected on realize.
+        /// * An assistant message's inner padding follows the setting
+        ///   (`TranscriptBubbleGeometry.bodyVerticalPadding(for:quiet:)`) and its
+        ///   blocks do not, so its exact height is re-derived from its cached
+        ///   per-block heights: the same sum `measuredHeight` makes, with no text
+        ///   layout. It stays exact, so a row far above the viewport does not fall
+        ///   back to an estimate and correct when it is next realized. One with no
+        ///   cached block heights is dropped and measured again on realize. Its
+        ///   estimate is dropped.
+        ///
+        /// User and peer messages keep every entry: they draw a bubble, and keep
+        /// its padding under both settings.
+        private func restyleRowHeights(reachableFrom candidates: [TranscriptRenderNode]) {
+            var activityRows = Set<String>()
+            var assistantMessages = Set<String>()
+            for node in candidates {
+                if ActivityRowFormatter.drawsActivityRow(node) {
+                    activityRows.insert(node.id)
+                } else if case .chatBubble(let item) = node.kind,
+                          TranscriptBubbleGeometry.role(for: item) == .assistant {
+                    assistantMessages.insert(node.id)
+                }
             }
+            let restyled = activityRows.union(assistantMessages)
             guard !restyled.isEmpty else { return }
-            heightCache = heightCache.filter { !restyled.contains($0.key.id) }
             estimateCache = estimateCache.filter { !restyled.contains($0.key.id) }
+            var heights: [HeightKey: CGFloat] = [:]
+            heights.reserveCapacity(heightCache.count)
+            for (key, height) in heightCache where !activityRows.contains(key.id) {
+                guard assistantMessages.contains(key.id) else {
+                    heights[key] = height
+                    continue
+                }
+                let blocksKey = BlockHeightKey(id: key.id, version: key.version, width: key.width)
+                guard let perBlock = blockHeightCache[blocksKey] else { continue }
+                heights[key] = TranscriptBubbleGeometry.rowHeight(
+                    blocksHeight: blockMeasurer.blocksHeight(fromBlockHeights: perBlock),
+                    role: .assistant,
+                    quiet: quietToolRows)
+            }
+            heightCache = heights
         }
 
         /// Drops every cache entry that the new node list can no longer reach,

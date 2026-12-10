@@ -46,7 +46,7 @@ else, which reads the same as Claude Code's terminal summary.
   choice survives any later change to it.
 - **Toggle** – "Quieter tool rows" in Settings, beside "Live transcript pane", with help text that
   says what it changes.
-- **One switch** – the setting turns on every part of §4.2–§4.5 together. There is no separate
+- **One switch** – the setting turns on every part of §4.2–§4.6 together. There is no separate
   switch for a part.
 - **Scope** – all three panes that use `TableTranscriptView`: the live transcript, the history
   pane and the remote-session transcript.
@@ -105,7 +105,22 @@ row, a compaction marker, a skill body, a background-task notification. One look
 activity row keeps one row height, so the table's height estimate stays exact for all of them.
 Subagent summaries keep their own plain style.
 
-### 4.6 Where the code changes
+### 4.6 Space around Claude's messages
+
+Claude's messages draw no bubble, yet each keeps the padding a bubble needs: 8 pt inside and 8 pt
+outside, above and below. With the 4 pt gap between table rows, a tool line between two messages
+had 22 pt of empty space on each side, and two messages in a row had 36 pt between them.
+
+With the setting on, Claude's messages drop the 8 pt inside padding and keep the 8 pt outside. A
+tool line then has 14 pt on each side, and two messages in a row have 20 pt between them. The
+user's own messages and peer messages draw a bubble, so they keep both paddings.
+
+The repository owner chose this from a mock of three options. The rejected one cut the outside
+padding to 4 pt as well: 10 pt around a tool line and 12 pt between messages, close to the
+spacing between paragraphs inside one message, so separate messages would no longer read as
+separate.
+
+### 4.7 Where the code changes
 
 - **`TranscriptPresentation`** – takes the setting as an input to `build`, and so to the memo key.
   With it on, `activityPhrase` skips the `context` and `skill` buckets unless they are the only
@@ -117,6 +132,11 @@ Subagent summaries keep their own plain style.
   not, so a long description cannot push "failed" off the row.
 - **`ActivityRowCellView`** – a quiet chrome style: no fill, smaller insets, an inline chevron for
   a group title, and a leading indent for a group member.
+- **`TranscriptBubbleGeometry`** – the inside padding depends on the role and the setting: zero for
+  an assistant message with the setting on. Measuring and drawing read the same value, so a
+  message's measured height still equals its drawn height. A flip of the setting recomputes the
+  exact height of an assistant message from its cached block heights, so a message far above the
+  viewport keeps an exact height.
 - **`TableTranscriptView`** – the activity row height follows the style, so the table's exact
   heights stay exact; a change of the setting reloads the table.
 
@@ -163,5 +183,8 @@ today's output.
   timestamp, error text instead of an error pill, a hook row without its kind pill.
 - **Table harness** – row heights under both styles match the measured cells, and changing the
   setting re-measures rows that are already on screen.
+- **Message spacing** – an assistant message's measured height equals its drawn height under both
+  settings; with the setting on it is 16 pt shorter than with it off, and a user or peer message is
+  the same height under both.
 - **Settings** – the toggle reads and writes `quietToolRows`, and an unset key reads as the
   default.

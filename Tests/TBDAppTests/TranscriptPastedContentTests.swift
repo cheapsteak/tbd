@@ -239,7 +239,7 @@ struct TranscriptPastedContentTests {
                 blocksHeight: MessageBlockMeasurer().blocksHeight(
                     TranscriptBubbleGeometry.composedBlocks(for: item, badgeUsage: nil, linkResolver: nil),
                     bodyWidth: bodyWidth),
-                role: .user)
+                role: .user, quiet: false)
             #expect(abs(estimate - measured) <= 2, "width \(width): estimate \(estimate), measured \(measured)")
             #expect(estimate <= measured + 0.5, "width \(width): estimate over-reserves")
         }

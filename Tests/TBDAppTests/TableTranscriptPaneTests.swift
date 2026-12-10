@@ -76,7 +76,7 @@ struct TableTranscriptPaneTests {
         // cache fed — proving the cache is the single source of truth for the row.
         let bodyHeight = MessageBlockMeasurer().blocksHeight(fromBlockHeights: cached)
         let expectedRowHeight = TranscriptBubbleGeometry.rowHeight(
-            blocksHeight: bodyHeight, role: .assistant)
+            blocksHeight: bodyHeight, role: .assistant, quiet: false)
         #expect(abs(expectedRowHeight - measured) <= 0.5,
                 Comment(rawValue: "cached block heights must sum (with chrome) to the row height "
                     + "(fromCache=\(expectedRowHeight) measured=\(measured))"))
@@ -1648,7 +1648,7 @@ struct TableTranscriptScene {
                 columnWidth: Self.width, role: TranscriptBubbleGeometry.role(for: item))
             let blocksHeight = MessageBlockMeasurer().blocksHeight(blocks, bodyWidth: bodyWidth)
             return TranscriptBubbleGeometry.rowHeight(
-                blocksHeight: blocksHeight, role: TranscriptBubbleGeometry.role(for: item))
+                blocksHeight: blocksHeight, role: TranscriptBubbleGeometry.role(for: item), quiet: false)
         }
         let controller = NSHostingController(rootView: AnyView(
             SelectableTranscriptRow(node: node, terminalID: nil)

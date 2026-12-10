@@ -539,7 +539,7 @@ struct TranscriptImageAttachmentTests {
         let before = MessageBlockMeasurer().blockHeights(blocks, bodyWidth: bodyWidth)
         let heightBefore = TranscriptBubbleGeometry.rowHeight(
             blocksHeight: MessageBlockMeasurer().blocksHeight(fromBlockHeights: before),
-            role: .user)
+            role: .user, quiet: false)
         #expect(!TranscriptImageService.shared.hasCachedThumbnail(forPath: path, maxPixelSize: 400))
 
         _ = await withCheckedContinuation { continuation in
@@ -551,7 +551,7 @@ struct TranscriptImageAttachmentTests {
         let after = MessageBlockMeasurer().blockHeights(blocks, bodyWidth: bodyWidth)
         let heightAfter = TranscriptBubbleGeometry.rowHeight(
             blocksHeight: MessageBlockMeasurer().blocksHeight(fromBlockHeights: after),
-            role: .user)
+            role: .user, quiet: false)
         #expect(before == after)
         #expect(heightBefore == heightAfter)
     }
@@ -571,12 +571,12 @@ struct TranscriptImageAttachmentTests {
         let heights = MessageBlockMeasurer().blockHeights(blocks, bodyWidth: bodyWidth)
         let rowHeight = TranscriptBubbleGeometry.rowHeight(
             blocksHeight: MessageBlockMeasurer().blocksHeight(fromBlockHeights: heights),
-            role: .user)
+            role: .user, quiet: false)
 
         let cell = TranscriptBubbleCellView()
         cell.configure(
             blocks: blocks, blockHeights: heights, sourceText: marker(path),
-            role: .user, peerHeader: nil, accessibilityAttribution: "You",
+            role: .user, quiet: false, peerHeader: nil, accessibilityAttribution: "You",
             bodyWidth: bodyWidth, columnWidth: columnWidth, cachedHeight: rowHeight,
             onLinkClicked: nil, onShowDelivered: nil)
         cell.layoutSubtreeIfNeeded()

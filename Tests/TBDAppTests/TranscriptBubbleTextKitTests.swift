@@ -50,13 +50,14 @@ struct TranscriptBubbleTextKitTests {
         let measurer = MessageBlockMeasurer()
         let heights = measurer.blockHeights(blocks, bodyWidth: bodyWidth)
         let rowHeight = TranscriptBubbleGeometry.rowHeight(
-            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role)
+            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role, quiet: false)
         let cell = TranscriptBubbleCellView()
         cell.configure(
             blocks: blocks,
             blockHeights: heights,
             sourceText: TranscriptBubbleGeometry.text(for: item),
             role: role,
+            quiet: false,
             peerHeader: nil,
             accessibilityAttribution: TranscriptBubbleGeometry.accessibilityAttribution(for: item),
             bodyWidth: bodyWidth,

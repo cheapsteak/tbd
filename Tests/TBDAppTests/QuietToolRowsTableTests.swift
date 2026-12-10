@@ -6,11 +6,14 @@ import TBDShared
 import TestSupport
 
 /// Tier 2 (offscreen AppKit). The "Quieter tool rows" setting in the table
-/// (`docs/specs/2026-12-10-quiet-tool-rows-design.md` §4.4, §4.6): a quiet
+/// (`docs/specs/2026-12-10-quiet-tool-rows-design.md` §4.4–§4.7): a quiet
 /// activity row's exact height is its style's line height, the estimate
 /// agrees with it so no row corrects on realize, and a change of the setting
 /// re-measures every activity row — including a lone row whose node is the
 /// same under both styles — while a scrolled-up reader's row stays put.
+/// Claude's messages drop their 16 pt of inner padding with the setting on,
+/// are drawn at the height they are measured at under either setting, and are
+/// re-measured when it changes; the user's and peers' messages keep theirs.
 ///
 /// The scene tests build the production coordinator in `TableTranscriptScene`
 /// and hand the main actor back between rows and settle turns
@@ -47,6 +50,41 @@ struct QuietToolRowsTableTests {
         #expect(Coordinator.estimate(for: bash, width: TableTranscriptScene.width) == Self.chromeHeight)
     }
 
+    /// §4.6: with the setting on, Claude's messages drop the 8 pt of inner
+    /// padding above and below; the user's and peers' messages draw a bubble
+    /// and keep it. The estimate moves by exactly what the measurement moves
+    /// by, so the setting adds no estimate error of its own.
+    @Test("a Claude message's estimate and measurement drop 16 pt with the setting on; a user's or peer's do not")
+    func messageHeightsFollowTheSetting() {
+        let width = TableTranscriptScene.width
+        let nodes = transcriptRenderNodes(from: Self.messageItems)
+        let measurer = MessageBlockMeasurer()
+        var roles: [TranscriptBubbleGeometry.Role] = []
+        for node in nodes {
+            guard case .chatBubble(let item) = node.kind else { continue }
+            let role = TranscriptBubbleGeometry.role(for: item)
+            roles.append(role)
+            let blocks = TranscriptBubbleGeometry.composedBlocks(
+                for: item, badgeUsage: node.badgeUsage, linkResolver: nil)
+            let blocksHeight = measurer.blocksHeight(
+                blocks, bodyWidth: TranscriptBubbleGeometry.bodyWidth(columnWidth: width, role: role))
+            let measuredOff = TranscriptBubbleGeometry.rowHeight(
+                blocksHeight: blocksHeight, role: role, quiet: false)
+            let measuredOn = TranscriptBubbleGeometry.rowHeight(
+                blocksHeight: blocksHeight, role: role, quiet: true)
+            let estimateOff = Coordinator.estimate(for: node, width: width, quiet: false)
+            let estimateOn = Coordinator.estimate(for: node, width: width, quiet: true)
+            let drop: CGFloat = role == .assistant ? 16 : 0
+            #expect(abs((measuredOff - measuredOn) - drop) <= 0.01,
+                    "\(node.id): measured off \(measuredOff), on \(measuredOn)")
+            #expect(abs((estimateOff - estimateOn) - drop) <= 0.01,
+                    "\(node.id): estimate off \(estimateOff), on \(estimateOn)")
+            // The default argument is the setting off, as the existing callers mean.
+            #expect(Coordinator.estimate(for: node, width: width) == estimateOff, "\(node.id)")
+        }
+        #expect(roles.count == 3, "precondition: one message of each role, got \(roles)")
+    }
+
     // MARK: Realized rows
 
     @Test("quiet activity rows realize at the height the table lays them out at")
@@ -81,7 +119,42 @@ struct QuietToolRowsTableTests {
         }
     }
 
-    @Test("changing the setting re-measures every activity row, a lone row included")
+    /// Measure == render for every message row, under each setting: the cell
+    /// draws the same inner padding `heightOfRow` budgeted, and the table lays
+    /// the row out at that height.
+    @Test("messages realize at the height the table measured, under either setting", arguments: [true, false])
+    func messagesRealizeAtTheirMeasuredHeight(quiet: Bool) async throws {
+        let suite = TestDefaultsSuite("quiet-rows-messages-realize")
+        defer { suite.tearDown() }
+        let appState = AppState(userDefaults: suite.defaults)
+
+        let nodes = Self.groupedNodes(quiet: quiet)
+        let scene = TableTranscriptScene(items: Self.groupedItems, appState: appState, nodes: nodes)
+        defer { withExtendedLifetime(scene.coordinator) {} }
+        // As `makeNSView` seeds it before the first measurement.
+        scene.coordinator.quietToolRows = quiet
+        await scene.primeYielding(nodes: nodes, quietToolRows: quiet)
+
+        let messages = nodes.filter { node in
+            if case .chatBubble = node.kind { return true }
+            return false
+        }
+        let assistantCount = messages.filter { Self.isAssistantMessage($0) }.count
+        #expect(assistantCount > 0 && assistantCount < messages.count,
+                "precondition: the fixture holds Claude's messages and the user's")
+        var heights: [CGFloat] = []
+        for message in messages {
+            let measured = try #require(
+                scene.coordinator.cachedExactHeight(for: message),
+                "\(message.id): precondition: measured exactly")
+            heights.append(measured)
+        }
+        try expectMessages(scene, messages, at: heights, setting: quiet ? "quiet" : "off")
+        await scene.settleYielding()
+        try scene.requireDelegateRowHeights()
+    }
+
+    @Test("changing the setting re-measures every activity row and Claude's messages, a lone row included")
     func togglingReMeasuresEveryActivityRow() async throws {
         let suite = TestDefaultsSuite("quiet-rows-toggle")
         defer { suite.tearDown() }
@@ -105,9 +178,13 @@ struct QuietToolRowsTableTests {
             if case .chatBubble = node.kind { return true }
             return false
         }
-        let bubbleHeights = bubbles.map { scene.coordinator.cachedExactHeight(for: $0) }
-        let unmeasured = bubbleHeights.filter { $0 == nil }.count
-        #expect(!bubbles.isEmpty && unmeasured == 0, "precondition: every bubble measured exactly")
+        let plainHeights = bubbles.compactMap { scene.coordinator.cachedExactHeight(for: $0) }
+        #expect(!bubbles.isEmpty && plainHeights.count == bubbles.count,
+                "precondition: every message measured exactly")
+        let assistantCount = bubbles.filter { Self.isAssistantMessage($0) }.count
+        #expect(assistantCount > 0 && assistantCount < bubbles.count,
+                "precondition: the fixture holds Claude's messages and the user's")
+        try expectMessages(scene, bubbles, at: plainHeights, setting: "off")
 
         scene.coordinator.update(
             nodes: quietNodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
@@ -117,9 +194,14 @@ struct QuietToolRowsTableTests {
                 "the column width moved, so the toggle took the width-change branch")
         try expectActivityRows(scene, at: Self.quietHeight, style: "quiet")
         try scene.requireDelegateRowHeights()
-        // The setting does not touch a bubble, so its exact height survives.
-        let bubbleHeightsAfter = bubbles.map { scene.coordinator.cachedExactHeight(for: $0) }
-        #expect(bubbleHeightsAfter == bubbleHeights)
+        // Claude's messages drop their 16 pt of inner padding, and the rows
+        // already on screen are measured, laid out and drawn at the new height;
+        // the user's messages draw a bubble and keep theirs.
+        var quietHeights: [CGFloat] = []
+        for (bubble, height) in zip(bubbles, plainHeights) {
+            quietHeights.append(Self.isAssistantMessage(bubble) ? height - 16 : height)
+        }
+        try expectMessages(scene, bubbles, at: quietHeights, setting: "quiet")
 
         scene.coordinator.update(
             nodes: plainNodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
@@ -127,6 +209,7 @@ struct QuietToolRowsTableTests {
         await scene.settleYielding()
         try expectActivityRows(scene, at: Self.chromeHeight, style: "chrome again")
         try scene.requireDelegateRowHeights()
+        try expectMessages(scene, bubbles, at: plainHeights, setting: "off again")
     }
 
     @Test("a change of setting with no node change still restyles the rows")
@@ -158,6 +241,52 @@ struct QuietToolRowsTableTests {
         try expectActivityRows(scene, at: Self.quietHeight, style: "quiet, repeated")
     }
 
+    /// A message above the bottom window that was measured exactly stays
+    /// exact across a change of setting: its height is re-derived from its
+    /// cached block heights, so it does not fall back to an estimate and
+    /// correct when it next scrolls into view.
+    @Test("a Claude message measured above the bottom window stays exact when the setting changes")
+    func messageAboveTheBottomWindowStaysExact() async throws {
+        let suite = TestDefaultsSuite("quiet-rows-message-exact")
+        defer { suite.tearDown() }
+        let appState = AppState(userDefaults: suite.defaults)
+
+        let nodes = Self.loneRowNodes(exchanges: 20)
+        let scene = TableTranscriptScene(items: [], appState: appState, nodes: nodes)
+        defer { withExtendedLifetime(scene.coordinator) {} }
+        await scene.primeYielding(nodes: nodes)
+        // Park at the bottom, so no layout pass realizes row 1 again.
+        scene.coordinator.scrollToEnd(animated: false)
+        await scene.settleYielding()
+
+        // Row 1 is the first answer, far above the bottom window and the
+        // viewport. Realizing it measures it exactly; nothing in the setting
+        // change below measures it.
+        let answer = nodes[1]
+        #expect(Self.isAssistantMessage(answer), "precondition: row 1 is Claude's answer")
+        #expect(1 < nodes.count - Coordinator.bottomEagerWindow,
+                "precondition: row 1 lies above the bottom window")
+        _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: 1)
+        let before = try #require(
+            scene.coordinator.cachedExactHeight(for: answer), "precondition: the answer is measured exactly")
+
+        scene.coordinator.update(
+            nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
+            quietToolRows: true)
+        let quiet = try #require(
+            scene.coordinator.cachedExactHeight(for: answer), "the answer fell back to an estimate")
+        #expect(abs((before - quiet) - 16) <= 0.01, "off \(before), quiet \(quiet)")
+        #expect(scene.coordinator.tableView(scene.tableView, heightOfRow: 1) == quiet)
+
+        scene.coordinator.update(
+            nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
+            quietToolRows: false)
+        let plain = try #require(
+            scene.coordinator.cachedExactHeight(for: answer), "the answer fell back to an estimate")
+        #expect(abs(plain - before) <= 0.01, "off \(before), off again \(plain)")
+        await scene.settleYielding()
+    }
+
     // MARK: Reader position
 
     @Test("a reader scrolled up keeps their row in place when the setting changes")
@@ -172,10 +301,10 @@ struct QuietToolRowsTableTests {
         await scene.primeYielding(nodes: nodes)
 
         // Row 30, a prompt, has ten lone tool rows above it, each 4 pt shorter
-        // once quiet: without the hold the reader's view would rise by about
-        // 40 pt. Parking the answer below it 20 pt under the viewport top
-        // leaves the prompt straddling the top edge as the first visible row,
-        // the row the hold keeps still.
+        // once quiet, and ten answers, each 16 pt shorter: without the hold
+        // the reader's view would rise by about 200 pt. Parking the answer
+        // below it 20 pt under the viewport top leaves the prompt straddling
+        // the top edge as the first visible row, the row the hold keeps still.
         await scene.parkYielding(row: 31, below: 20)
         #expect(scene.gapToBottom > 120,
                 Comment(rawValue: "precondition: the viewport must be clear of the tail-follow "
@@ -207,15 +336,17 @@ struct QuietToolRowsTableTests {
     /// The direction matters. Turning quiet ON only shrinks rows, and a clip
     /// past the shrunken content clamps to the bottom whether or not the
     /// tail-follow runs, so that direction cannot fail. Turning it OFF grows
-    /// every activity row by 4 pt: without the tail-follow the clip stays put
-    /// and the bottom moves away by 4 pt per row, which is what this test sees.
+    /// every activity row by 4 pt and every answer by 16 pt: without the
+    /// tail-follow the clip stays put and the bottom moves away by that much,
+    /// which is what this test sees.
     @Test("a reader at the bottom stays at the bottom when the setting turns off")
     func readerAtBottomStaysAtBottom() async throws {
         let suite = TestDefaultsSuite("quiet-rows-bottom")
         defer { suite.tearDown() }
         let appState = AppState(userDefaults: suite.defaults)
 
-        // 40 lone rows grow 160 pt together, past the 120 pt follow threshold.
+        // 40 lone rows grow 160 pt together, past the 120 pt follow threshold,
+        // and their 40 answers grow 640 pt more.
         let nodes = Self.loneRowNodes(exchanges: 40)
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: nodes)
         defer { withExtendedLifetime(scene.coordinator) {} }
@@ -364,6 +495,26 @@ struct QuietToolRowsTableTests {
         nodes.indices.filter { ActivityRowFormatter.drawsActivityRow(nodes[$0]) }
     }
 
+    /// One message of each role, the same text in each, long enough to wrap.
+    private static var messageItems: [TranscriptItem] {
+        let body = "Deploy finished on acme-prod. Two checks were skipped because their upstream "
+            + "job had already gone green on the same commit, and the release note is waiting."
+        let sender = PeerSender(
+            name: "Acme Deploy Watch", from: "uds:/tmp/cc-socks/4242.sock", verified: true, pid: 4242)
+        return [
+            .userPrompt(id: "m-user", text: body, timestamp: nil),
+            .assistantText(id: "m-assistant", text: body, timestamp: nil, usage: nil),
+            .peerMessage(id: "m-peer", sender: sender, text: body, deliveredPayload: nil, timestamp: nil)
+        ]
+    }
+
+    /// Whether `node` is one of Claude's messages: a chat bubble drawn with no
+    /// bubble, whose inner padding the setting removes.
+    private static func isAssistantMessage(_ node: TranscriptRenderNode) -> Bool {
+        guard case .chatBubble(let item) = node.kind else { return false }
+        return TranscriptBubbleGeometry.role(for: item) == .assistant
+    }
+
     // MARK: Driving
 
     /// Realizes every row once, handing the main actor back after each.
@@ -373,6 +524,35 @@ struct QuietToolRowsTableTests {
             await Task.yield()
         }
         await scene.settleYielding()
+    }
+
+    /// Each of `messages` is measured at its height in `heights`, laid out at
+    /// it, and drawn at it by the cell the table holds for its row — the one
+    /// on screen when the row is already realized.
+    private func expectMessages(
+        _ scene: TableTranscriptScene,
+        _ messages: [TranscriptRenderNode],
+        at heights: [CGFloat],
+        setting: String
+    ) throws {
+        let nodes = scene.coordinator.nodes
+        let spacing = scene.tableView.intercellSpacing.height
+        for (message, height) in zip(messages, heights) {
+            let measured = scene.coordinator.cachedExactHeight(for: message)
+            let measuredMatches = measured.map { abs($0 - height) <= 0.01 } ?? false
+            #expect(measuredMatches,
+                    "\(setting): \(message.id) measured at \(String(describing: measured)), expected \(height)")
+            let index = nodes.firstIndex { $0.id == message.id }
+            let row = try #require(index, "\(setting): \(message.id) must be a row of the table")
+            let laidOut = scene.tableView.rect(ofRow: row).height - spacing
+            #expect(abs(laidOut - height) <= 1.0,
+                    "\(setting): \(message.id) laid out at \(laidOut), expected \(height)")
+            let cell = try #require(
+                scene.tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? TranscriptBubbleCellView,
+                "\(setting): \(message.id) must be drawn by a bubble cell")
+            let drawn = cell.realizedRowHeight
+            #expect(abs(drawn - height) <= 1.0, "\(setting): \(message.id) drawn at \(drawn), expected \(height)")
+        }
     }
 
     /// Every activity row of the scene's current nodes is laid out at
