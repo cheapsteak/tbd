@@ -114,12 +114,17 @@ extension TableTranscriptScene {
 
     /// `prime(nodes:linkRoot:)` for an async test: each round settles with
     /// `settleYielding()`, so the main actor is handed back between turns.
+    /// `quietToolRows` is the row style every round's update carries, as a
+    /// pane passes its setting on each update.
     @discardableResult
-    func primeYielding(nodes: [TranscriptRenderNode], linkRoot: String = "") async -> CGFloat {
+    func primeYielding(
+        nodes: [TranscriptRenderNode], linkRoot: String = "", quietToolRows: Bool = false
+    ) async -> CGFloat {
         for _ in 0..<4 {
             let widthAtUpdate = tableView.bounds.width
             coordinator.update(
-                nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: linkRoot)
+                nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: linkRoot,
+                quietToolRows: quietToolRows)
             await settleYielding()
             if let primed = primedWidth(ifUnchangedSince: widthAtUpdate) { return primed }
         }
