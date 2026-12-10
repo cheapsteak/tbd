@@ -2515,6 +2515,22 @@ struct TableTranscriptView: NSViewRepresentable {
             }
         }
 
+        /// Drops the cached heights and estimates of every native activity row in
+        /// `candidates`, so the next `heightOfRow` asks again under the current
+        /// `quietToolRows`. Their exact height is the style's fixed line height
+        /// (`activityRowHeight(style:)`), which the estimate returns too, so a
+        /// dropped row is never corrected on realize. Every other row keeps its
+        /// entries.
+        private func dropActivityRowHeights(reachableFrom candidates: [TranscriptRenderNode]) {
+            var restyled = Set<String>()
+            for node in candidates where ActivityRowFormatter.drawsActivityRow(node) {
+                restyled.insert(node.id)
+            }
+            guard !restyled.isEmpty else { return }
+            heightCache = heightCache.filter { !restyled.contains($0.key.id) }
+            estimateCache = estimateCache.filter { !restyled.contains($0.key.id) }
+        }
+
         /// Drops every cache entry that the new node list can no longer reach,
         /// keeping the rest.
         ///
@@ -2534,22 +2550,6 @@ struct TableTranscriptView: NSViewRepresentable {
         /// the rows it appended, and `.updateLast` invalidates the grown row's
         /// entries by id before re-measuring — so a long streaming session cannot
         /// accumulate one entry per superseded `contentVersion`.
-        /// Drops the cached heights and estimates of every native activity row in
-        /// `candidates`, so the next `heightOfRow` asks again under the current
-        /// `quietToolRows`. Their exact height is the style's fixed line height
-        /// (`activityRowHeight(style:)`), which the estimate returns too, so a
-        /// dropped row is never corrected on realize. Every other row keeps its
-        /// entries.
-        private func dropActivityRowHeights(reachableFrom candidates: [TranscriptRenderNode]) {
-            var restyled = Set<String>()
-            for node in candidates where ActivityRowFormatter.drawsActivityRow(node) {
-                restyled.insert(node.id)
-            }
-            guard !restyled.isEmpty else { return }
-            heightCache = heightCache.filter { !restyled.contains($0.key.id) }
-            estimateCache = estimateCache.filter { !restyled.contains($0.key.id) }
-        }
-
         private func pruneCaches(to newNodes: [TranscriptRenderNode]) {
             var live = Set<ComposedKey>(minimumCapacity: newNodes.count)
             for node in newNodes {
