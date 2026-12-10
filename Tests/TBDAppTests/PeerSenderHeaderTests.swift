@@ -68,7 +68,7 @@ struct PeerSenderHeaderTests {
         let measurer = MessageBlockMeasurer()
         let heights = measurer.blockHeights(blocks, bodyWidth: bodyWidth)
         let reserved = TranscriptBubbleGeometry.rowHeight(
-            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role)
+            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role, quiet: false)
 
         let cell = TranscriptBubbleCellView()
         cell.configure(
@@ -76,6 +76,7 @@ struct PeerSenderHeaderTests {
             blockHeights: heights,
             sourceText: TranscriptBubbleGeometry.text(for: item),
             role: role,
+            quiet: false,
             peerHeader: peerHeader,
             accessibilityAttribution: TranscriptBubbleGeometry.accessibilityAttribution(for: item),
             bodyWidth: bodyWidth,
@@ -137,15 +138,16 @@ struct PeerSenderHeaderTests {
         let g = TranscriptBubbleGeometry.self
         // The pre-change arithmetic, spelled out rather than derived, so a change
         // to the chrome constants cannot quietly move it.
-        #expect(g.rowHeight(blocksHeight: 100, role: .user) == 132)
-        #expect(g.rowHeight(blocksHeight: 100, role: .assistant) == 132)
-        #expect(g.rowHeight(blocksHeight: 0, role: .user) == 32)
+        #expect(g.rowHeight(blocksHeight: 100, role: .user, quiet: false) == 132)
+        #expect(g.rowHeight(blocksHeight: 100, role: .assistant, quiet: false) == 132)
+        #expect(g.rowHeight(blocksHeight: 0, role: .user, quiet: false) == 32)
 
-        #expect(g.rowHeight(blocksHeight: 100, role: .peer)
+        #expect(g.rowHeight(blocksHeight: 100, role: .peer, quiet: false)
             == 132 + g.headerHeight(for: .peer))
-        // …and the stack-height form, which the realized cell uses, adds no header
-        // at all — the stack already contains it.
-        #expect(g.rowHeight(stackHeight: 100) == 132)
+        // …and the stack-height form adds no header at all, even for a peer —
+        // the stack already contains it.
+        #expect(g.rowHeight(stackHeight: 100, role: .user, quiet: false) == 132)
+        #expect(g.rowHeight(stackHeight: 100, role: .peer, quiet: false) == 132)
     }
 
     // MARK: - Measure == render

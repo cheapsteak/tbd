@@ -71,10 +71,10 @@ struct TranscriptBubbleGeometryTests {
     /// reserve dead space above its prose and this goes red.
     @Test func rowHeightChromeBudgetsNoHeaderLine() {
         let g = TranscriptBubbleGeometry.self
-        #expect(g.rowHeight(blocksHeight: 0, role: .assistant)
+        #expect(g.rowHeight(blocksHeight: 0, role: .assistant, quiet: false)
             == g.bodyVertical + g.outerVertical * 2)
-        #expect(g.rowHeight(blocksHeight: 100, role: .assistant) == 132)
-        #expect(g.rowHeight(blocksHeight: 100, role: .user) == 132)
+        #expect(g.rowHeight(blocksHeight: 100, role: .assistant, quiet: false) == 132)
+        #expect(g.rowHeight(blocksHeight: 100, role: .user, quiet: false) == 132)
         // …and neither role budgets a header line at all.
         #expect(g.headerHeight(for: .assistant) == 0)
         #expect(g.headerHeight(for: .user) == 0)
@@ -82,6 +82,99 @@ struct TranscriptBubbleGeometryTests {
         // between adjacent bubbles — a 16pt gutter.
         #expect(g.outerVertical == 8)
         #expect(g.bodyVertical == 16)
+    }
+
+    // MARK: - Quieter tool rows: space around Claude's messages
+
+    /// `docs/specs/2026-12-10-quiet-tool-rows-design.md` §4.6: with the setting
+    /// on, an assistant message, which draws no bubble, drops its 8 pt inner
+    /// padding above and below and keeps the 8 pt outer padding. A user or peer
+    /// message draws a bubble and keeps both under either setting; with the
+    /// setting off every role pads exactly as `bodyVertical` says.
+    @Test func quietAssistantDropsOnlyItsInnerVerticalPadding() {
+        let g = TranscriptBubbleGeometry.self
+        #expect(g.bodyVerticalPadding(for: .assistant, quiet: false) == g.bodyVertical)
+        #expect(g.bodyVerticalPadding(for: .assistant, quiet: true) == 0)
+        #expect(g.rowHeight(blocksHeight: 100, role: .assistant, quiet: true) == 116)
+        #expect(g.rowHeight(blocksHeight: 100, role: .assistant, quiet: false)
+            - g.rowHeight(blocksHeight: 100, role: .assistant, quiet: true) == 16)
+        #expect(g.rowHeight(stackHeight: 100, role: .assistant, quiet: true) == 116)
+        for role in [TranscriptBubbleGeometry.Role.user, .peer] {
+            #expect(g.bodyVerticalPadding(for: role, quiet: true) == g.bodyVertical)
+            #expect(g.bodyVerticalPadding(for: role, quiet: false) == g.bodyVertical)
+            let quietHeight = g.rowHeight(blocksHeight: 100, role: role, quiet: true)
+            let plainHeight = g.rowHeight(blocksHeight: 100, role: role, quiet: false)
+            #expect(quietHeight == plainHeight, "\(role): quiet \(quietHeight) vs off \(plainHeight)")
+        }
+    }
+
+    /// Measure == render under both settings, for every role, through ONE
+    /// reused cell — the table recycles a bubble cell across roles and across a
+    /// change of setting, so `configure` must reset the vertical insets every
+    /// time. `realizedRowHeight` reads the drawn box, so an inset left over from
+    /// the previous configuration shows up as a 16 pt mismatch.
+    @Test func reusedCellRealizesAtTheReservedHeightUnderEitherSetting() {
+        let sender = PeerSender(
+            name: "Acme Deploy Watch", from: "uds:/tmp/cc-socks/4242.sock",
+            verified: true, pid: 4242)
+        let body = "Deploy finished on acme-prod, and the release note draft is waiting for review."
+        let items: [TranscriptItem] = [
+            .assistantText(id: "a", text: body, timestamp: nil, usage: nil),
+            .userPrompt(id: "u", text: body, timestamp: nil),
+            .peerMessage(id: "p", sender: sender, text: body, deliveredPayload: nil, timestamp: nil)
+        ]
+        let cell = TranscriptBubbleCellView()
+        // Quiet then off then quiet again, so each role lands on a cell last
+        // configured under the other setting, or as another role.
+        for quiet in [true, false, true] {
+            for item in items {
+                let reserved = Self.configure(cell, item: item, quiet: quiet, columnWidth: columnWidth)
+                let realized = cell.realizedRowHeight
+                #expect(abs(realized - reserved) <= 1.0,
+                        "\(item.id) quiet=\(quiet): realized=\(realized) reserved=\(reserved)")
+            }
+        }
+
+        // The same assistant message, configured under each setting: the drawn
+        // row is 16 pt shorter with the setting on.
+        let assistant = items[0]
+        _ = Self.configure(cell, item: assistant, quiet: false, columnWidth: columnWidth)
+        let plainRealized = cell.realizedRowHeight
+        _ = Self.configure(cell, item: assistant, quiet: true, columnWidth: columnWidth)
+        let quietRealized = cell.realizedRowHeight
+        #expect(abs((plainRealized - quietRealized) - 16) <= 1.0,
+                "off=\(plainRealized) quiet=\(quietRealized)")
+    }
+
+    /// Configures `cell` for `item` the way the table does — measured blocks,
+    /// the reserved row height for the role and setting — and lays it out.
+    /// Returns the reserved row height.
+    private static func configure(
+        _ cell: TranscriptBubbleCellView, item: TranscriptItem, quiet: Bool, columnWidth: CGFloat
+    ) -> CGFloat {
+        let role = TranscriptBubbleGeometry.role(for: item)
+        let blocks = TranscriptBubbleGeometry.composedBlocks(
+            for: item, badgeUsage: nil, linkResolver: nil)
+        let bodyWidth = TranscriptBubbleGeometry.bodyWidth(columnWidth: columnWidth, role: role)
+        let measurer = MessageBlockMeasurer()
+        let heights = measurer.blockHeights(blocks, bodyWidth: bodyWidth)
+        let reserved = TranscriptBubbleGeometry.rowHeight(
+            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role, quiet: quiet)
+        cell.configure(
+            blocks: blocks,
+            blockHeights: heights,
+            sourceText: TranscriptBubbleGeometry.text(for: item),
+            role: role,
+            quiet: quiet,
+            peerHeader: TranscriptBubbleGeometry.peerHeader(for: item, worktrees: [], navigate: nil),
+            accessibilityAttribution: TranscriptBubbleGeometry.accessibilityAttribution(for: item),
+            bodyWidth: bodyWidth,
+            columnWidth: columnWidth,
+            cachedHeight: reserved,
+            onLinkClicked: nil,
+            onShowDelivered: nil)
+        cell.layoutSubtreeIfNeeded()
+        return reserved
     }
 
     /// The attribution string still exists, but only as spoken text: the native
@@ -99,12 +192,12 @@ struct TranscriptBubbleGeometryTests {
         let measurer = MessageBlockMeasurer()
         let heights = measurer.blockHeights(blocks, bodyWidth: bodyWidth)
         let rowHeight = TranscriptBubbleGeometry.rowHeight(
-            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: .assistant)
+            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: .assistant, quiet: false)
 
         let cell = TranscriptBubbleCellView()
         cell.configure(
             blocks: blocks, blockHeights: heights, sourceText: "hello",
-            role: .assistant, peerHeader: nil, accessibilityAttribution: attribution,
+            role: .assistant, quiet: false, peerHeader: nil, accessibilityAttribution: attribution,
             bodyWidth: bodyWidth, columnWidth: columnWidth, cachedHeight: rowHeight,
             onLinkClicked: nil, onShowDelivered: nil)
         cell.layoutSubtreeIfNeeded()
@@ -142,7 +235,7 @@ struct TranscriptBubbleGeometryTests {
         let bodyWidth = TranscriptBubbleGeometry.bodyWidth(columnWidth: columnWidth, role: .assistant)
         let nativeHeight = TranscriptBubbleGeometry.rowHeight(
             blocksHeight: MessageBlockMeasurer().blocksHeight(blocks, bodyWidth: bodyWidth),
-            role: .assistant)
+            role: .assistant, quiet: false)
 
         let caption = NSFont.preferredFont(forTextStyle: .caption2)
         let captionLine = ceil(caption.ascender - caption.descender + caption.leading)

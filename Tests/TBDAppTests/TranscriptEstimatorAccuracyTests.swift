@@ -321,7 +321,7 @@ struct TranscriptEstimatorAccuracyTests {
                     let estimate = TableTranscriptView.Coordinator.estimate(for: node, width: width)
                     let measured = TranscriptBubbleGeometry.rowHeight(
                         blocksHeight: measurer.blocksHeight(blocks, bodyWidth: bodyWidth),
-                        role: role)
+                        role: role, quiet: false)
                     let delta = estimate - measured
                     signedLineError += Int((delta / Self.renderedLineHeight).rounded())
                     if delta > 0.5 {
@@ -403,7 +403,7 @@ struct TranscriptEstimatorAccuracyTests {
                     blocksHeight: MessageBlockMeasurer().blocksHeight(
                         TranscriptBubbleGeometry.composedBlocks(for: item, badgeUsage: nil, linkResolver: nil),
                         bodyWidth: TranscriptBubbleGeometry.bodyWidth(columnWidth: width, role: .assistant)),
-                    role: .assistant)
+                    role: .assistant, quiet: false)
                 return (TableTranscriptView.Coordinator.estimate(for: node, width: width), measured)
             }
             let plain = heights(intro + table + outro)
@@ -493,7 +493,7 @@ struct TranscriptEstimatorAccuracyTests {
                             rendered.blocks,
                             bodyWidth: TranscriptBubbleGeometry.bodyWidth(
                                 columnWidth: width, role: role)),
-                        role: role)
+                        role: role, quiet: false)
                     total += arm.weight
                     signedTotal += CGFloat(arm.weight) * (estimate - measured)
                     if estimate - measured > 0.5 {

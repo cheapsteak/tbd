@@ -112,8 +112,28 @@ enum TranscriptBubbleGeometry {
         case .assistant: return 0
         }
     }
-    /// bubbleBody inner vertical insets (8 top + 8 bottom).
+    /// bubbleBody inner vertical insets (8 top + 8 bottom) of a message that
+    /// draws a bubble. `bodyVerticalPadding(for:quiet:)` says which messages
+    /// carry it.
     static let bodyVertical: CGFloat = 16
+    /// Inner vertical padding (top + bottom, split evenly) between a message's
+    /// box and its block stack.
+    ///
+    /// User and peer messages draw a visible bubble, and the padding is the
+    /// space inside it, so they always carry `bodyVertical`. An assistant
+    /// message draws no bubble, so its padding is invisible space; with the
+    /// "Quieter tool rows" setting on (`quiet`) it carries none, and only
+    /// `outerVertical` separates it from its neighbours. With the setting off
+    /// every role carries `bodyVertical`.
+    ///
+    /// `rowHeight` (measure) and the cell's block-stack constraints (render)
+    /// both read this, with the same role and setting, so the two agree.
+    static func bodyVerticalPadding(for role: Role, quiet: Bool) -> CGFloat {
+        switch role {
+        case .user, .peer: return bodyVertical
+        case .assistant: return quiet ? 0 : bodyVertical
+        }
+    }
     /// Bubble corner radius.
     static let cornerRadius: CGFloat = 10
     /// Vertical gap BETWEEN stacked blocks inside one bubble (prose→table etc.).
@@ -164,20 +184,23 @@ enum TranscriptBubbleGeometry {
     }
 
     /// Total row height from an ALREADY-REALIZED stack height — one whose peer
-    /// header, if any, is already part of `stackHeight`. Adds only the fixed
-    /// chrome (body vertical insets + outer vertical padding).
-    static func rowHeight(stackHeight: CGFloat) -> CGFloat {
-        stackHeight + bodyVertical + outerVertical * 2
+    /// header, if any, is already part of `stackHeight`. Adds only the chrome:
+    /// the role's inner vertical padding (`bodyVerticalPadding(for:quiet:)`)
+    /// and the outer vertical padding.
+    static func rowHeight(stackHeight: CGFloat, role: Role, quiet: Bool) -> CGFloat {
+        stackHeight + bodyVerticalPadding(for: role, quiet: quiet) + outerVertical * 2
     }
 
     /// Total row height from MEASURED block heights: summed block heights +
-    /// inter-block spacing, plus the role's header budget, plus fixed chrome.
+    /// inter-block spacing, plus the role's header budget, plus chrome.
     ///
-    /// The role is required rather than defaulted so every caller states which
-    /// bubble it is sizing. A `.user` or `.assistant` bubble still carries no
-    /// header line at all, so its arithmetic is byte-for-byte what it was.
-    static func rowHeight(blocksHeight: CGFloat, role: Role) -> CGFloat {
-        rowHeight(stackHeight: blocksHeight + headerHeight(for: role))
+    /// The role and the "Quieter tool rows" setting (`quiet`) are required
+    /// rather than defaulted so every caller states which bubble it is sizing
+    /// and under which setting. A `.user` or `.assistant` bubble carries no
+    /// header line at all, and with `quiet` off every role's arithmetic is
+    /// byte-for-byte what it is without the setting.
+    static func rowHeight(blocksHeight: CGFloat, role: Role, quiet: Bool) -> CGFloat {
+        rowHeight(stackHeight: blocksHeight + headerHeight(for: role), role: role, quiet: quiet)
     }
 
     /// The sender attribution a peer bubble draws, or nil for every other item
@@ -661,6 +684,9 @@ final class TranscriptBubbleCellView: NSTableCellView {
     private var boxWidth: NSLayoutConstraint!
     private var blockLeading: NSLayoutConstraint!
     private var blockTrailing: NSLayoutConstraint!
+    /// Block-stack↔box vertical insets, set per role and setting in `configure`.
+    private var blockTop: NSLayoutConstraint!
+    private var boxBottom: NSLayoutConstraint!
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -692,6 +718,16 @@ final class TranscriptBubbleCellView: NSTableCellView {
         // (initial constant 0 is fine — `configure` sets the real per-role value).
         blockLeading = blockStack.leadingAnchor.constraint(equalTo: backgroundBox.leadingAnchor, constant: 0)
         blockTrailing = blockStack.trailingAnchor.constraint(equalTo: backgroundBox.trailingAnchor, constant: 0)
+        // The block stack fills the box minus the body insets. The box owns the
+        // rounded-rect frame; the stack sits inside it with symmetric padding.
+        // Role- and setting-adjustable in `configure` (the initial constant is
+        // the full bubble padding; `configure` sets the real value).
+        blockTop = blockStack.topAnchor.constraint(
+            equalTo: backgroundBox.topAnchor, constant: g.bodyVertical / 2)
+        // Pin the box bottom to the stack so the rounded fill encloses ALL
+        // blocks with symmetric inner padding.
+        boxBottom = backgroundBox.bottomAnchor.constraint(
+            equalTo: blockStack.bottomAnchor, constant: g.bodyVertical / 2)
 
         NSLayoutConstraint.activate([
             widthConstraint,
@@ -700,16 +736,10 @@ final class TranscriptBubbleCellView: NSTableCellView {
             // top; `outerVertical` is the whole top chrome (and matches
             // `rowHeight`'s `outerVertical * 2`).
             backgroundBox.topAnchor.constraint(equalTo: topAnchor, constant: g.outerVertical),
-            // The block stack fills the box minus the body insets. The box owns the
-            // rounded-rect frame; the stack sits inside it with symmetric padding.
-            blockStack.topAnchor.constraint(
-                equalTo: backgroundBox.topAnchor, constant: g.bodyVertical / 2),
+            blockTop,
             blockLeading,
             blockTrailing,
-            // Pin the box bottom to the stack so the rounded fill encloses ALL
-            // blocks with symmetric inner padding.
-            backgroundBox.bottomAnchor.constraint(
-                equalTo: blockStack.bottomAnchor, constant: g.bodyVertical / 2)
+            boxBottom
         ])
     }
 
@@ -719,7 +749,7 @@ final class TranscriptBubbleCellView: NSTableCellView {
     /// rebuilds the block stack so a reused cell never shows stale content.
     ///
     /// `peerHeader` is non-nil ONLY for a peer message, and its presence must match
-    /// the role the row was sized with: `rowHeight(blocksHeight:role:)` budgets
+    /// the role the row was sized with: `rowHeight(blocksHeight:role:quiet:)` budgets
     /// `headerHeight(for: .peer)` for exactly this view. It is a required argument
     /// with no default so a new call site has to say which it is, rather than
     /// silently sizing a peer row without its header.
@@ -729,11 +759,18 @@ final class TranscriptBubbleCellView: NSTableCellView {
     /// the bubble opens it. Required with no default for the same reason — a new
     /// call site has to decide, rather than silently rendering a peer row whose
     /// delivery nobody can see.
+    ///
+    /// `quiet` is the "Quieter tool rows" setting the row was sized under: with
+    /// it on, an assistant message drops its inner vertical padding
+    /// (`bodyVerticalPadding(for:quiet:)`). Required with no default so the
+    /// cell is always drawn under the setting the row height was measured
+    /// with.
     func configure(
         blocks: [MessageBlock],
         blockHeights: [CGFloat],
         sourceText: String,
         role: TranscriptBubbleGeometry.Role,
+        quiet: Bool,
         peerHeader: TranscriptPeerHeader?,
         accessibilityAttribution: String,
         bodyWidth: CGFloat,
@@ -773,6 +810,12 @@ final class TranscriptBubbleCellView: NSTableCellView {
         let bodyInset = g.bodyHorizontal(for: role) / 2
         blockLeading.constant = bodyInset
         blockTrailing.constant = -bodyInset
+        // Per-role, per-setting vertical inset, set on every configure because
+        // a reused cell may last have drawn another role or setting. The same
+        // value `rowHeight(blocksHeight:role:quiet:)` budgeted for this row.
+        let verticalInset = g.bodyVerticalPadding(for: role, quiet: quiet) / 2
+        blockTop.constant = verticalInset
+        boxBottom.constant = verticalInset
         let bubbleWidth = bodyWidth + g.bodyHorizontal(for: role)
         switch role {
         case .user, .peer:
@@ -1058,17 +1101,19 @@ final class TranscriptBubbleCellView: NSTableCellView {
         pasteboard.setString(messageSourceText, forType: .string)
     }
 
-    /// Test backstop: realized drawn height of the block stack (its actual
-    /// laid-out frame) plus the fixed chrome — i.e. the row height the live cell
-    /// genuinely requires. The harness asserts this equals the value `heightOfRow`
-    /// returned.
+    /// Test backstop: realized drawn height of the message box (its actual
+    /// laid-out frame: the block stack plus the inner vertical padding the
+    /// constraints put around it) plus the outer vertical padding — i.e. the
+    /// row height the live cell genuinely requires. The harness asserts this
+    /// equals the value `heightOfRow` returned.
     ///
-    /// The stack already CONTAINS the peer sender header when there is one, so
-    /// this goes through the `stackHeight:` form: adding `headerHeight(for:)` here
-    /// as well would count the header twice.
+    /// It reads the box rather than recomputing the padding, so a reused cell
+    /// whose inset constraints still describe another role or setting shows up
+    /// as a mismatch. The stack already CONTAINS the peer sender header when
+    /// there is one, so nothing is added for it here.
     var realizedRowHeight: CGFloat {
         layoutSubtreeIfNeeded()
-        return TranscriptBubbleGeometry.rowHeight(stackHeight: blockStack.frame.height)
+        return backgroundBox.frame.height + TranscriptBubbleGeometry.outerVertical * 2
     }
 
     @available(*, unavailable)

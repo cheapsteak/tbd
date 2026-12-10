@@ -173,12 +173,13 @@ struct PeerBubbleOverlayReachabilityTests {
         let measurer = MessageBlockMeasurer()
         let heights = measurer.blockHeights(blocks, bodyWidth: bodyWidth)
         let rowHeight = TranscriptBubbleGeometry.rowHeight(
-            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role)
+            blocksHeight: measurer.blocksHeight(fromBlockHeights: heights), role: role, quiet: false)
         cell.configure(
             blocks: blocks,
             blockHeights: heights,
             sourceText: TranscriptBubbleGeometry.text(for: item),
             role: role,
+            quiet: false,
             peerHeader: TranscriptBubbleGeometry.peerHeader(
                 for: item, worktrees: [], navigate: nil),
             accessibilityAttribution: TranscriptBubbleGeometry.accessibilityAttribution(for: item),
