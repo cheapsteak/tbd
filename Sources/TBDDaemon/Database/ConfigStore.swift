@@ -197,7 +197,7 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     var phone_control_enabled: Bool?
     /// Whether Claude launches with `--dangerously-skip-permissions`.
     /// **Genuinely tri-state**: the
-    /// `20261209225445_config_claude_skip_permissions_enabled` migration carries
+    /// `20261210044049_config_claude_skip_permissions_enabled` migration carries
     /// no SQL default, so `nil` means "never chose". Resolve it through
     /// `Config.claudeSkipPermissionsEnabledDefault`, never through `?? true`.
     var claude_skip_permissions_enabled: Bool?
