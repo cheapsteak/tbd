@@ -200,6 +200,18 @@ extension RPCRouter {
         return .ok()
     }
 
+    /// Persist whether every Claude command TBD builds carries `--chrome`
+    /// (default ON, design 2026-12-09). Every spawn path reads it when it
+    /// builds the command, so the next start or resume picks it up; a running
+    /// session keeps what it started with.
+    func handleConfigSetClaudeChromeEnabled(_ paramsData: Data) async throws -> RPCResponse {
+        let params = try decoder.decode(ConfigSetClaudeChromeEnabledParams.self, from: paramsData)
+        try await db.config.setClaudeChromeEnabled(params.enabled)
+        // Broadcast so the app reloads daemon capabilities.
+        subscriptions.broadcast(delta: .modelProfilesChanged)
+        return .ok()
+    }
+
     /// Persist the orphan-GC master switch. Turning it off does not cancel or
     /// undo any in-progress sweep — `OrphanGC.sweep` re-reads the flag itself
     /// on its next pass — this just flips the persisted gate.

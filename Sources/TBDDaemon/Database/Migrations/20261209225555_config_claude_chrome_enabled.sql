@@ -1,0 +1,12 @@
+-- Whether TBD adds --chrome to every Claude command it builds
+-- (docs/specs/2026-12-09-claude-chrome-default-design.md). An operator
+-- preference, not a soak flag: on by default, and off adds nothing, leaving
+-- each profile's own "Enabled by default" Chrome setting to decide. Every
+-- spawn path reads it when it builds the command, so a change applies at the
+-- next start or resume.
+--
+-- No DEFAULT clause, deliberately. ADD COLUMN ... DEFAULT would backfill every
+-- existing row, destroying the distinction between "nobody has chosen" (NULL)
+-- and "chose off" (0). The shipped default lives in exactly one place:
+-- Config.claudeChromeEnabledDefault.
+ALTER TABLE config ADD COLUMN claude_chrome_enabled INTEGER;
