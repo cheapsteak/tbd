@@ -31,13 +31,18 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 ///   travel as a file. The caller owns the file's lifetime.
 /// - Otherwise → `cmd` if set, else `shellFallback`.
 ///
+/// `skipPermissions` and `chrome` have no default, so a spawn path cannot
+/// leave either out and still compile: every caller passes the operator's
+/// setting as it read it for this spawn, or the shipped default
+/// (`Config.claudeSkipPermissionsEnabledDefault`,
+/// `Config.claudeChromeEnabledDefault`) when that read failed.
+///
 /// `skipPermissions` is the operator's setting
-/// (`Config.claudeSkipPermissionsEnabled`, default on), and decides the first
-/// bracketed flag above. True adds `--dangerously-skip-permissions` to both
-/// claude branches; false leaves it out, and Claude Code asks for permission
-/// as it does when run by hand. It never touches `cmd` / `shellFallback`,
-/// which are not claude. Every caller that builds a claude command passes the
-/// setting it read for this spawn.
+/// (`Config.claudeSkipPermissionsEnabled`, on unless the operator turns it
+/// off), and decides the first bracketed flag above. True adds
+/// `--dangerously-skip-permissions` to both claude branches; false leaves it
+/// out, and Claude Code asks for permission as it does when run by hand. It
+/// never touches `cmd` / `shellFallback`, which are not claude.
 ///
 /// `sessionName`, when non-nil and not blank, adds ` --name <escaped>` to both
 /// claude branches (never to `cmd` / `shellFallback`, which are not claude).
@@ -55,11 +60,11 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 ///
 /// `chrome` decides the second bracketed flag: `true` adds ` --chrome` to
 /// both claude branches, right after the permission flag when there is one,
-/// and never to `cmd` / `shellFallback`. Callers pass the
-/// operator's `Config.claudeChromeEnabled` (on by default), so every Claude
-/// session TBD starts — a new tab, a resume after hibernation, a revive, a
-/// profile swap, a fork — opens with Claude in Chrome whichever profile it
-/// runs under. `false` adds nothing, never `--no-chrome`: each profile's own
+/// and never to `cmd` / `shellFallback`. Callers pass the operator's
+/// `Config.claudeChromeEnabled` (on unless the operator turns it off), so
+/// every Claude session TBD starts — a new tab, a resume after hibernation, a
+/// revive, a profile swap, a fork — opens with Claude in Chrome whichever
+/// profile it runs under. `false` adds nothing, never `--no-chrome`: each profile's own
 /// "Enabled by default" setting in its `.claude.json` then decides.
 ///
 /// If we built a claude command (resume or fresh), `sensitiveEnv` carries the
@@ -142,8 +147,8 @@ enum ClaudeSpawnCommandBuilder {
         extraPluginDirs: [String] = [],
         envSettingOverrides: [String: ClaudeEnvValue] = [:],
         sessionName: String? = nil,
-        skipPermissions: Bool = true,
-        chrome: Bool = false,
+        skipPermissions: Bool,
+        chrome: Bool,
         sessionModEnvironment: [String: String] = [:],
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> Result {

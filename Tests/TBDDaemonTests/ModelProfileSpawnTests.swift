@@ -257,7 +257,9 @@ struct ModelProfileSpawnTests {
             profileKind: .oauthToken,
             profileConfigDir: "/tmp/profiles/abc/claude",
             cmd: nil,
-            shellFallback: ""
+            shellFallback: "",
+            skipPermissions: true,
+            chrome: false
         )
         #expect(r.sensitiveEnv["CLAUDE_CODE_OAUTH_TOKEN"] == secret)
         #expect(!r.command.contains(secret))
@@ -282,7 +284,9 @@ struct ModelProfileSpawnTests {
             profileKind: .oauthToken,
             profileConfigDir: "/tmp/profiles/abc/claude",
             cmd: nil,
-            shellFallback: ""
+            shellFallback: "",
+            skipPermissions: true,
+            chrome: false
         )
         #expect(r.command.contains("export CLAUDE_CONFIG_DIR="))
         #expect(r.sensitiveEnv["CLAUDE_CONFIG_DIR"] == "/tmp/profiles/abc/claude")
@@ -305,7 +309,9 @@ struct ModelProfileSpawnTests {
             profileKind: .oauth,
             profileConfigDir: "/tmp/profiles/abc/claude",
             cmd: nil,
-            shellFallback: ""
+            shellFallback: "",
+            skipPermissions: true,
+            chrome: false
         )
         #expect(r.sensitiveEnv["CLAUDE_CODE_OAUTH_TOKEN"] == nil)
         #expect(r.sensitiveEnv["ANTHROPIC_API_KEY"] == nil)
@@ -325,7 +331,9 @@ struct ModelProfileSpawnTests {
             profileKind: .oauthToken,
             profileConfigDir: "/tmp/profiles/abc/claude",
             cmd: nil,
-            shellFallback: ""
+            shellFallback: "",
+            skipPermissions: true,
+            chrome: false
         )
         #expect(r.sensitiveEnv["CLAUDE_CODE_OAUTH_TOKEN"] == nil)
         #expect(r.sensitiveEnv["CLAUDE_CONFIG_DIR"] == "/tmp/profiles/abc/claude")

@@ -90,7 +90,8 @@ extension TBDHomeSerialized {
         let spawn = ClaudeSpawnCommandBuilder.build(
             resumeID: "s", freshSessionID: nil, appendSystemPrompt: nil, initialPrompt: nil,
             profileSecret: nil, cmd: nil, shellFallback: "",
-            settingsOverlayPath: overlay.path, fileExists: overlay.commandFileExists)
+            settingsOverlayPath: overlay.path, skipPermissions: true, chrome: false,
+            fileExists: overlay.commandFileExists)
 
         #expect(spawn.command.contains(" --settings \(shellEscape(overlay.path))"))
         // Anything else is still asked of the disk.
