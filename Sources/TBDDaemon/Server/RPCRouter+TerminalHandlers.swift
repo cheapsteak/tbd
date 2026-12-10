@@ -650,8 +650,10 @@ extension RPCRouter {
             extraPluginDirs: spawnExtras?.pluginDirs ?? [],
             envSettingOverrides: claudeEnvOverrides,
             sessionName: spawnTitle?.name,
-            // Only the Claude branches read it. `createConfig` is a `try?`
-            // read; fall back to the shipped default.
+            // Only the Claude branches read these. `createConfig` is a `try?`
+            // read; fall back to the shipped defaults.
+            skipPermissions: createConfig?.claudeSkipPermissionsEnabled
+                ?? Config.claudeSkipPermissionsEnabledDefault,
             chrome: createConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
             sessionModEnvironment: sessionMod?.environment ?? [:]
         )
@@ -1280,7 +1282,9 @@ extension RPCRouter {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: reviveSpawnTitle.name,
-                // `reviveConfig` is a `try?` read; fall back to the shipped default.
+                // `reviveConfig` is a `try?` read; fall back to the shipped defaults.
+                skipPermissions: reviveConfig?.claudeSkipPermissionsEnabled
+                    ?? Config.claudeSkipPermissionsEnabledDefault,
                 chrome: reviveConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 sessionModEnvironment: sessionMod?.environment ?? [:]
             )
@@ -2670,8 +2674,8 @@ extension RPCRouter {
     ///   one arm that is a fresh spawn (a fork of a blank session); empty for
     ///   every other arm.
     /// - Parameter swapConfig: the config the swap read, a `try?` read; both
-    ///   arms take `--chrome` from it, or from the shipped default when the
-    ///   read failed.
+    ///   arms take the skip-permissions setting and `--chrome` from it, or
+    ///   from the shipped defaults when the read failed.
     private func swapSpawn(
         plan: SwapSpawnPlan,
         mode: TerminalSwapMode,
@@ -2687,6 +2691,9 @@ extension RPCRouter {
         sessionName: String?,
         sessionModEnvironment: [String: String]
     ) -> ClaudeSpawnCommandBuilder.Result {
+        // `swapConfig` is a `try?` read; fall back to the shipped default.
+        let skipPermissions = swapConfig?.claudeSkipPermissionsEnabled
+            ?? Config.claudeSkipPermissionsEnabledDefault
         switch plan {
         case .resume(let resumeID):
             logger.debug("swap: resuming session \(resumeID, privacy: .public)")
@@ -2710,6 +2717,7 @@ extension RPCRouter {
                 extraPluginDirs: extraPluginDirs,
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: sessionName,
+                skipPermissions: skipPermissions,
                 chrome: swapConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 sessionModEnvironment: sessionModEnvironment,
                 fileExists: overlay.commandFileExists
@@ -2738,6 +2746,7 @@ extension RPCRouter {
                 extraPluginDirs: extraPluginDirs,
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: sessionName,
+                skipPermissions: skipPermissions,
                 chrome: swapConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 sessionModEnvironment: sessionModEnvironment,
                 fileExists: overlay.commandFileExists

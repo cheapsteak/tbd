@@ -1877,6 +1877,7 @@ extension WorktreeLifecycle {
                 extraPluginDirs: primarySpawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: spawnTitle.name,
+                skipPermissions: config.claudeSkipPermissionsEnabled,
                 chrome: config.claudeChromeEnabled,
                 sessionModEnvironment: sessionMod?.environment ?? [:]
             )
@@ -2116,6 +2117,7 @@ extension WorktreeLifecycle {
                     extraPluginDirs: restoreSpawnExtras?.pluginDirs ?? [],
                     envSettingOverrides: claudeEnvOverrides,
                     sessionName: restoreSpawnTitle.name,
+                    skipPermissions: config.claudeSkipPermissionsEnabled,
                     chrome: config.claudeChromeEnabled,
                     sessionModEnvironment: restoreSessionMod?.environment ?? [:]
                 )

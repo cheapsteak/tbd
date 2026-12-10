@@ -1,0 +1,108 @@
+# The skip-permissions toggle controls the spawn
+
+Settings → General → Claude has a toggle, "Launch claude with --dangerously-skip-permissions". It
+has never controlled anything. This spec connects it: the toggle decides whether TBD passes the
+flag, and the peer roster reports the permission class that follows from it.
+
+## Why
+
+- **The toggle is not read.** The app stores it in `UserDefaults` under `skipPermissions`, and no
+  code reads that key. The daemon builds every Claude command in `ClaudeSpawnCommandBuilder`, and
+  both Claude branches carry `--dangerously-skip-permissions` unconditionally. An operator who
+  turns the toggle off still gets sessions that skip every permission prompt.
+- **The daemon cannot read app preferences.** The value has to live where the spawn command is
+  built.
+
+## Design
+
+### The setting
+
+- The toggle keeps its place and its label, and is on by default.
+- **On:** both Claude branches carry `--dangerously-skip-permissions`, as they do today. That
+  covers a new tab, a resume (after hibernation, a revive, or a profile swap) and a fork.
+- **Off:** TBD omits the flag, and Claude Code asks for permission as it does when run by hand.
+- **A change applies at the next start.** Every spawn path reads the setting when it builds the
+  command. A running session keeps the mode it started in until it starts or resumes again. No
+  daemon restart is needed.
+- **Scope:** Claude sessions only. Codex sessions, remote sessions and cloud sessions do not
+  change.
+- The help text says what the toggle covers: every Claude session TBD starts or resumes, from
+  the next start.
+
+### Storage
+
+- **Column:** `claude_skip_permissions_enabled INTEGER` in `config`, added by a `.sql` migration
+  with no `DEFAULT` clause. NULL means nobody has chosen; `0` and `1` mean somebody did.
+- **Default:** `Config.claudeSkipPermissionsEnabledDefault = true`, resolved as
+  `claude_skip_permissions_enabled ?? Config.claudeSkipPermissionsEnabledDefault` in
+  `ConfigRecord.toModel()`.
+- **Model:** `Config.claudeSkipPermissionsEnabled: Bool`, decoded with the default when absent.
+  The migration, the GRDB record and the shared model change in one commit.
+- **RPC:** `config.setClaudeSkipPermissionsEnabled` with
+  `ConfigSetClaudeSkipPermissionsParams { enabled }`, and `claudeSkipPermissionsEnabled`
+  in `DaemonCapabilitiesResult`. Both follow the "Trust repos you add…" setting
+  (`config.setAutoTrustWorktrees`, `DaemonCapabilitiesResult.autoTrustWorktrees`).
+- **The old app value is ignored.** The app stops reading and writing the `skipPermissions`
+  `UserDefaults` key and binds the toggle to the daemon value instead. The old value never
+  changed a spawn, so every install starts at on, which is the behavior every install already
+  has. An operator who had turned the old toggle off turns the new one off again.
+
+This is a bug fix to an existing operator setting, not a feature flag: it restores what the
+toggle already claims to do.
+
+### The spawn command
+
+- `ClaudeSpawnCommandBuilder.build` takes `skipPermissions: Bool = true`. When it is false, the
+  builder leaves `--dangerously-skip-permissions` out of both Claude branches. The `cmd` and
+  `shellFallback` branches are not Claude and never carried it.
+- Each call site that builds a Claude command passes `config.claudeSkipPermissionsEnabled`. A
+  call site whose config read can fail passes `Config.claudeSkipPermissionsEnabledDefault` when
+  it fails, the same way those sites treat `autoTrustWorktrees`.
+
+### The peer roster
+
+The roster (`DatabaseLocalSessionDirectory` in `RosterWatcher.swift`) reports a permission class
+for every TBD-spawned Claude session. It stamps `bypass` for all of them today, from the static
+`ClaudeSpawnCommandBuilder.spawnedPermissionClass`. A remote peer's message into the session
+carries that class as `from-mode`.
+
+- The static becomes a function of the setting: `bypass` when skip-permissions is on,
+  `prompting` when it is off.
+- The roster reads the setting's current value from the config store each time it lists
+  sessions, and stamps every session with the class that value gives. It records no mode per
+  session.
+- **A stale class fails closed, in both directions.** When the operator changes the toggle
+  while a session runs, that session's real class differs from the one the roster stamps until
+  the session restarts. TBD uses the stamp in one place only: as the class of the receiving
+  local session on a message coming in from a remote peer
+  (`ShadowPeerAttribution.grantedClass(forReceiver:)`). It is never attested on a message the
+  session sends; the far side stamps those with its own receiver's class. So a stale stamp
+  always differs from the real class of the session it describes: `prompting` into a session
+  still in bypass, or `bypass` into a session that prompts. Claude Code holds a message whose
+  class differs from the receiver's as `mode-mismatch` until a human approves it, so a stale
+  stamp delays a message and cannot make any receiver deliver one it would not have delivered
+  on its own. The roster already accepts this delay for a session whose mode drifts after
+  launch.
+- If the config read fails, the roster uses `Config.claudeSkipPermissionsEnabledDefault`.
+
+## Testing
+
+- **Builder:** on adds `--dangerously-skip-permissions` to the fresh and the resume command; off
+  leaves it out of both; `cmd` and `shellFallback` never carry it.
+- **Config:** the three states stay distinct. A row written before the migration reads NULL and
+  resolves to on. An explicit `false` survives a change to
+  `Config.claudeSkipPermissionsEnabledDefault`, while NULL follows it.
+- **RPC:** setting the value round-trips through the config store and appears in
+  `DaemonCapabilitiesResult`, both on and off.
+- **Roster:** with the setting on, sessions are stamped `bypass`; with it off, `prompting`.
+- **App:** the setter sends the new value, both on and off.
+
+## Rejected alternatives
+
+- **Carrying the old `skipPermissions` value into the daemon.** That value never changed a
+  spawn. An operator who had turned it off long ago would suddenly get permission prompts after
+  the upgrade, from a choice they could not see working.
+- **Recording each session's mode on its terminal row at spawn.** The roster would always be
+  right, at the cost of a second column and a write on every spawn path. A stale class already
+  fails closed, so the record buys only fewer held messages after a toggle change.
+- **Removing the toggle.** The operator asked for the toggle to work.

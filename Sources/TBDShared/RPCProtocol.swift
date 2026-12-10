@@ -467,6 +467,11 @@ public enum RPCMethod {
     /// needs no method of its own: `config.get` and `daemon.capabilities`
     /// carry the resolved value.
     public static let configSetClaudeChromeEnabled = "config.setClaudeChromeEnabled"
+    /// Whether Claude launches with `--dangerously-skip-permissions`
+    /// (`claude_skip_permissions_enabled`, default ON). Every Claude spawn
+    /// path reads it when it builds the command. Reading needs no method of
+    /// its own: `config.get` and `daemon.capabilities` carry the resolved value.
+    public static let configSetClaudeSkipPermissionsEnabled = "config.setClaudeSkipPermissionsEnabled"
     public static let gcList = "gc.list"
     public static let gcRestore = "gc.restore"
     public static let gcSweepNow = "gc.sweepNow"
@@ -3818,6 +3823,24 @@ public struct ConfigSetClaudeChromeEnabledParams: Codable, Sendable {
     public init(enabled: Bool) { self.enabled = enabled }
 }
 
+/// Params for `config.setClaudeSkipPermissionsEnabled` — whether TBD launches
+/// Claude with `--dangerously-skip-permissions` (default ON). Every Claude
+/// spawn path reads it when it builds the command, so the change applies to
+/// each session's next start or resume; no daemon restart is needed, and a
+/// running session keeps the mode it started in.
+///
+/// Sending either value is an explicit gesture: the backing column is NULL
+/// until this verb writes to it, and a written value survives a later change
+/// to the shipped default.
+///
+/// Named without the method's trailing `Enabled`: the symmetrical
+/// `ConfigSetClaudeSkipPermissionsEnabledParams` is 43 characters and
+/// SwiftLint's `type_name` rule caps the length at 40.
+public struct ConfigSetClaudeSkipPermissionsParams: Codable, Sendable {
+    public let enabled: Bool
+    public init(enabled: Bool) { self.enabled = enabled }
+}
+
 /// Params for `config.setGCEnabled` — the orphan-GC master switch.
 public struct ConfigSetGCEnabledParams: Codable, Sendable {
     public var enabled: Bool
@@ -4450,6 +4473,14 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
     /// Assigned after construction rather than passed to the initializer, for
     /// the type-checker reason `profileBalancingEnabled` gives.
     public var remoteTranscriptLiveSyncEnabled: Bool = Config.remoteTranscriptLiveSyncEnabledDefault
+    /// Whether TBD launches Claude with `--dangerously-skip-permissions`
+    /// (`claude_skip_permissions_enabled`). Default ON. Resolved through
+    /// `Config.claudeSkipPermissionsEnabledDefault`; Settings reads the toggle
+    /// back from it.
+    ///
+    /// Assigned after construction rather than passed to the initializer, for
+    /// the type-checker reason `profileBalancingEnabled` gives.
+    public var claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault
 
     public init(autoCloseSetupEnabled: Bool = Config.autoCloseSetupDefault,
                 deliveryVerificationEnabled: Bool = false,
@@ -4574,6 +4605,12 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
         remoteTranscriptLiveSyncEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .remoteTranscriptLiveSyncEnabled)
             ?? Config.remoteTranscriptLiveSyncEnabledDefault
+        // New field for the Claude skip-permissions setting. A daemon that does
+        // not send it passes the flag on every Claude spawn, which is what the
+        // shipped default (on) says.
+        claudeSkipPermissionsEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .claudeSkipPermissionsEnabled)
+            ?? Config.claudeSkipPermissionsEnabledDefault
     }
 }
 

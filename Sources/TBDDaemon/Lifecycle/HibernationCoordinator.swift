@@ -1366,7 +1366,9 @@ public actor HibernationCoordinator {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: config?.envSettingOverrides ?? [:],
                 sessionName: claudeTitle.name,
-                // `config` is a `try?` read; fall back to the shipped default.
+                // `config` is a `try?` read; fall back to the shipped defaults.
+                skipPermissions: config?.claudeSkipPermissionsEnabled
+                    ?? Config.claudeSkipPermissionsEnabledDefault,
                 chrome: config?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
                 // The overlay is written at launch, so its path counts as present.
                 fileExists: claudeOverlay.commandFileExists

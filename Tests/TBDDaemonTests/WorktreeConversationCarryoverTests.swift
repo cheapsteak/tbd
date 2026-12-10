@@ -367,6 +367,18 @@ struct WorktreeConversationCarryoverTests {
             + " --settings '/tmp/overlay.json'"
         #expect(isPromptFreeResumeInvocation(chrome, forkSession: true))
         #expect(!isPromptFreeResumeInvocation(chrome + " 'You have been moved.'", forkSession: true))
+
+        // With the skip-permissions setting off the command carries no
+        // permission flag at all, with or without `--chrome`; the shape still
+        // conforms and a trailing prompt is still rejected.
+        let prompting = "export CLAUDE_CONFIG_DIR='/tmp/cfg'; claude --resume ABC-123"
+            + " --fork-session --name 'acme-worker' --settings '/tmp/overlay.json'"
+        #expect(isPromptFreeResumeInvocation(prompting, forkSession: true))
+        #expect(!isPromptFreeResumeInvocation(prompting + " 'You have been moved.'", forkSession: true))
+        let promptingChrome = "export CLAUDE_CONFIG_DIR='/tmp/cfg'; claude --resume ABC-123"
+            + " --fork-session --chrome --name 'acme-worker' --settings '/tmp/overlay.json'"
+        #expect(isPromptFreeResumeInvocation(promptingChrome, forkSession: true))
+        #expect(!isPromptFreeResumeInvocation(promptingChrome + " 'You have been moved.'", forkSession: true))
     }
 
     /// Spawns go to the holder spawn double (`holder.launches`), and a hook
@@ -459,8 +471,8 @@ struct WorktreeConversationCarryoverTests {
 
 /// Whitelists the permitted shape of a resumed Claude spawn rather than
 /// blacklisting a phrase: the claude invocation may consist only of its
-/// resume/fork/permission flags plus the optional `--chrome`, `--name` and
-/// file-path flags.
+/// resume/fork flags plus the optional permission flag (absent while the
+/// skip-permissions setting is off), `--chrome`, `--name` and file-path flags.
 /// Any trailing positional argument — whatever its wording — falls outside the
 /// shape and fails. Shared by the carryover and fresh-branch revive suites;
 /// `WorktreeConversationCarryoverTests.promptFreeGuardRejectsATrailingPromptArgument`
@@ -469,7 +481,7 @@ func isPromptFreeResumeInvocation(_ command: String, forkSession: Bool) -> Bool 
     guard let start = command.range(of: "claude --resume") else { return false }
     let invocation = String(command[start.lowerBound...])
     let fork = forkSession ? " --fork-session" : ""
-    let permitted = "^claude --resume [-0-9A-Za-z]+\(fork) --dangerously-skip-permissions( --chrome)?"
+    let permitted = "^claude --resume [-0-9A-Za-z]+\(fork)( --dangerously-skip-permissions)?( --chrome)?"
         + "( --name \(shellEscapedWordPattern))?( --settings '[^']*')?( --plugin-dir '[^']*')?$"
     return invocation.range(of: permitted, options: .regularExpression) != nil
 }

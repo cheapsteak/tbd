@@ -164,6 +164,24 @@ struct DaemonFlagSettingsTests {
         #expect(help.contains("On by default."))
     }
 
+    /// The help text says what the toggle covers and when a change lands:
+    /// every Claude session TBD starts or resumes, from its next start.
+    @Test("the skip-permissions help says it covers every Claude start and resume, from the next start")
+    func claudeSkipPermissionsHelpStatesItsScope() {
+        let help = GeneralSettingsTab.claudeSkipPermissionsHelp
+        #expect(help.contains("every Claude session TBD starts or resumes"))
+        #expect(help.contains("from its next start"))
+        #expect(help.contains("On by default."))
+    }
+
+    @Test("a daemon that does not report skip-permissions reads it as the shipped default, on")
+    func unreportedClaudeSkipPermissionsReadsTheDefault() throws {
+        let decoded = try JSONDecoder().decode(
+            DaemonCapabilitiesResult.self, from: Data(#"{"controlModeEnabled":false}"#.utf8))
+        #expect(decoded.claudeSkipPermissionsEnabled == Config.claudeSkipPermissionsEnabledDefault)
+        #expect(Config.claudeSkipPermissionsEnabledDefault == true, "every install has launched with the flag")
+    }
+
     @Test("a daemon that does not report remote transcript live sync reads it as off")
     func unreportedRemoteTranscriptLiveSyncReadsOff() throws {
         let decoded = try JSONDecoder().decode(
@@ -184,6 +202,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
     case remoteTranscriptLiveSync
     case sessionRestore
     case claudeChrome
+    case claudeSkipPermissions
 
     var testDescription: String { rawValue }
 
@@ -198,6 +217,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .remoteTranscriptLiveSync: state.remoteTranscriptLiveSyncFlagSetter = setter
         case .sessionRestore: state.sessionRestoreFlagSetter = setter
         case .claudeChrome: state.claudeChromeFlagSetter = setter
+        case .claudeSkipPermissions: state.claudeSkipPermissionsSetter = setter
         }
     }
 
@@ -212,6 +232,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .remoteTranscriptLiveSync: await state.setRemoteTranscriptLiveSyncEnabled(enabled)
         case .sessionRestore: await state.setSessionRestoreEnabled(enabled)
         case .claudeChrome: await state.setClaudeChromeEnabled(enabled)
+        case .claudeSkipPermissions: await state.setClaudeSkipPermissionsEnabled(enabled)
         }
     }
 
@@ -226,6 +247,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .remoteTranscriptLiveSync: result.remoteTranscriptLiveSyncEnabled = enabled
         case .sessionRestore: result.sessionRestoreEnabled = enabled
         case .claudeChrome: result.claudeChromeEnabled = enabled
+        case .claudeSkipPermissions: result.claudeSkipPermissionsEnabled = enabled
         }
         return result
     }
@@ -241,6 +263,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .remoteTranscriptLiveSync: return capabilities.remoteTranscriptLiveSyncEnabled
         case .sessionRestore: return capabilities.sessionRestoreEnabled
         case .claudeChrome: return capabilities.claudeChromeEnabled
+        case .claudeSkipPermissions: return capabilities.claudeSkipPermissionsEnabled
         }
     }
 }

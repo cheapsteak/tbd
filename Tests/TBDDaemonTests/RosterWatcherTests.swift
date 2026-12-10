@@ -1141,7 +1141,8 @@ struct DatabaseLocalSessionDirectoryTests {
     private func makeDB() throws -> TBDDatabase { try TBDDatabase(inMemory: true) }
 
     private func directory(_ db: TBDDatabase) -> DatabaseLocalSessionDirectory {
-        DatabaseLocalSessionDirectory(worktrees: db.worktrees, terminals: db.terminals)
+        DatabaseLocalSessionDirectory(
+            worktrees: db.worktrees, terminals: db.terminals, config: db.config)
     }
 
     private func makeRepo(_ db: TBDDatabase) async throws -> Repo {
@@ -1186,9 +1187,69 @@ struct DatabaseLocalSessionDirectoryTests {
         #expect(session.terminalID == made.terminal.id)
         #expect(session.displayName == "useful-swallow")
         #expect(session.claudeSessionID == "4E12DD65-92B8-4D8E-9920-214C6553FC63")
-        // Every Claude terminal TBD spawns is launched with
-        // `--dangerously-skip-permissions`, so the directory vouches `bypass`.
+        // The skip-permissions setting is at its default (on), so every Claude
+        // terminal TBD spawns is launched with `--dangerously-skip-permissions`
+        // and the directory vouches `bypass`.
         #expect(session.permissionClass == .bypass)
+    }
+
+    /// The stamp follows the skip-permissions setting as it stands at each
+    /// listing: `bypass` while it is on, `prompting` once it is off, and
+    /// `bypass` again when it comes back on. No mode is recorded per session,
+    /// so the same session restamps without being spawned again.
+    @Test func thePermissionClassFollowsTheSkipPermissionsSetting() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let made = try await makeAdmissibleSession(
+            db, repoID: repo.id, name: "useful-swallow", pane: "%1")
+        let subject = directory(db)
+
+        try await db.config.setClaudeSkipPermissionsEnabled(true)
+        let on = await subject.spawnedSessions()
+        try await db.config.setClaudeSkipPermissionsEnabled(false)
+        let off = await subject.spawnedSessions()
+        try await db.config.setClaudeSkipPermissionsEnabled(true)
+        let onAgain = await subject.spawnedSessions()
+
+        #expect(on.map(\.terminalID) == [made.terminal.id])
+        #expect(off.map(\.terminalID) == [made.terminal.id])
+        #expect(try #require(on.first).permissionClass == .bypass)
+        #expect(try #require(off.first).permissionClass == .prompting)
+        #expect(try #require(onAgain.first).permissionClass == .bypass)
+    }
+
+    /// A setting nobody has chosen stamps the class the shipped default gives.
+    @Test func anUnchosenSettingStampsTheDefaultsClass() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        try await makeAdmissibleSession(db, repoID: repo.id, name: "useful-swallow", pane: "%1")
+
+        let sessions = await directory(db).spawnedSessions()
+
+        let expected = ClaudeSpawnCommandBuilder.spawnedPermissionClass(
+            skipPermissions: Config.claudeSkipPermissionsEnabledDefault)
+        #expect(try #require(sessions.first).permissionClass == expected)
+    }
+
+    /// A config read that fails still lists the sessions, stamped with the
+    /// class the shipped default gives, rather than dropping them or stamping
+    /// the off class.
+    @Test func aFailedConfigReadStampsTheDefaultsClass() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let made = try await makeAdmissibleSession(
+            db, repoID: repo.id, name: "useful-swallow", pane: "%1")
+        try await db.config.setClaudeSkipPermissionsEnabled(false)
+        try await db.writerForTests.write { conn in
+            try conn.execute(sql: "DROP TABLE config")
+        }
+
+        let sessions = await directory(db).spawnedSessions()
+
+        let expected = ClaudeSpawnCommandBuilder.spawnedPermissionClass(
+            skipPermissions: Config.claudeSkipPermissionsEnabledDefault)
+        #expect(sessions.map(\.terminalID) == [made.terminal.id])
+        #expect(try #require(sessions.first).permissionClass == expected)
     }
 
     /// A session whose hook never fired carries no Claude session id, and is
@@ -1371,7 +1432,7 @@ struct RosterWatcherAnnouncedNameTests {
         let subject = RosterWatcher(
             sessionsDirectory: directory,
             sessions: DatabaseLocalSessionDirectory(
-                worktrees: db.worktrees, terminals: db.terminals),
+                worktrees: db.worktrees, terminals: db.terminals, config: db.config),
             origin: "laptop",
             interval: .seconds(2),
             procStartForPID: { [4242, 4343, 4444].contains($0) ? liveProcStart : nil },

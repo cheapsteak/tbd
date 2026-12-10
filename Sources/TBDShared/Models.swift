@@ -1980,6 +1980,16 @@ public struct Config: Codable, Sendable, Equatable {
     /// Phone control: the daemon's bridge to a paired phone through a relay.
     /// Resolved as `phone_control_enabled ?? Config.phoneControlEnabledDefault`.
     public var phoneControlEnabled: Bool = Config.phoneControlEnabledDefault
+    /// Whether TBD launches Claude with `--dangerously-skip-permissions`: on,
+    /// both Claude branches of the spawn command carry the flag; off, TBD
+    /// omits it and Claude Code asks for permission as it does when run by
+    /// hand. Resolved as
+    /// `claude_skip_permissions_enabled ?? Config.claudeSkipPermissionsEnabledDefault`.
+    /// Every Claude spawn path reads it when it builds the command, so a change
+    /// applies at a session's next start or resume. Assigned after construction
+    /// by the daemon, like `composerDraftEnabled`.
+    /// Design: docs/specs/2026-12-09-claude-skip-permissions-toggle-design.md.
+    public var claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault
     /// Normalized relay base URL; nil means phone control is not set up.
     public var phoneRelayURL: String?
     /// Loader URL override; nil means `Config.phoneLoaderURLDefault`.
@@ -2144,6 +2154,11 @@ public struct Config: Codable, Sendable, Equatable {
     /// lives. Ships off; the backing column has no SQL default, so graduation
     /// is a change to this constant.
     public static let phoneControlEnabledDefault = false
+    /// The shipped default for `claudeSkipPermissionsEnabled`, and the single
+    /// place it lives. On, the launch every install has always had; the
+    /// backing column has no SQL default, so changing this constant reaches
+    /// everyone who never chose and keeps every explicit choice.
+    public static let claudeSkipPermissionsEnabledDefault = true
     /// The loader's public URL: the Pages site of the `tbd-phone` org (spec
     /// section 11). It keeps the trailing slash, as the loader URL field's
     /// placeholder and the pairing link tests do; `PhoneURLValidation.loader`
@@ -2192,7 +2207,8 @@ public struct Config: Codable, Sendable, Equatable {
                 remoteCreateDefaults: [String: String] = [:],
                 holderOwnerToken: String? = nil,
                 sessionRestoreEnabled: Bool = Config.sessionRestoreDefault,
-                claudeChromeEnabled: Bool = Config.claudeChromeEnabledDefault) {
+                claudeChromeEnabled: Bool = Config.claudeChromeEnabledDefault,
+                claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault) {
         self.defaultProfileID = defaultProfileID
         self.primaryAgentPreference = primaryAgentPreference
         self.envSettingOverrides = envSettingOverrides
@@ -2228,6 +2244,7 @@ public struct Config: Codable, Sendable, Equatable {
         self.holderOwnerToken = holderOwnerToken
         self.sessionRestoreEnabled = sessionRestoreEnabled
         self.claudeChromeEnabled = claudeChromeEnabled
+        self.claudeSkipPermissionsEnabled = claudeSkipPermissionsEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -2354,6 +2371,11 @@ public struct Config: Codable, Sendable, Equatable {
             Bool.self, forKey: .claudeChromeEnabled) ?? Config.claudeChromeEnabledDefault
         phoneControlEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .phoneControlEnabled) ?? Config.phoneControlEnabledDefault
+        // Absent means the sender knew nothing about the setting, the NULL
+        // column's situation — follow the shipped default.
+        claudeSkipPermissionsEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .claudeSkipPermissionsEnabled)
+            ?? Config.claudeSkipPermissionsEnabledDefault
         phoneRelayURL = try c.decodeIfPresent(String.self, forKey: .phoneRelayURL)
         phoneLoaderURL = try c.decodeIfPresent(String.self, forKey: .phoneLoaderURL)
         // Absent means never set, the NULL column's situation; the policy

@@ -54,7 +54,6 @@ struct SettingsView: View {
 struct GeneralSettingsTab: View {
     @Environment(AppState.self) var appState
     @AppStorage("enableNotifications") private var enableNotifications: Bool = true
-    @AppStorage("skipPermissions") private var skipPermissions: Bool = true
     @AppStorage(AppState.enableTranscriptKey) private var enableTranscript: Bool = AppState.enableTranscriptDefault
     @AppStorage(AppState.showScratchSectionKey) private var showScratchSection: Bool = true
     @AppStorage(AppState.chevronBeforeProjectNameKey)
@@ -220,8 +219,7 @@ struct GeneralSettingsTab: View {
             }
 
             Section("Claude") {
-                Toggle("Launch claude with --dangerously-skip-permissions", isOn: $skipPermissions)
-                    .help("Skip the interactive permission prompt when launching claude in new worktrees")
+                claudeSkipPermissionsToggle
                 claudeChromeToggle
                 autoTrustWorktreesToggle
                 Toggle("Auto-resume Claude sessions when the usage limit resets",
@@ -568,6 +566,26 @@ struct GeneralSettingsTab: View {
         ))
         .help("When a repo's setup hook exits cleanly, close its tab automatically. A failed hook keeps the tab open with a shell for debugging. On by default. Applies to newly created worktrees.")
     }
+
+    /// Whether TBD launches Claude with `--dangerously-skip-permissions`. Reads
+    /// the persisted setting from `daemon.capabilities` and writes via
+    /// `config.setClaudeSkipPermissionsEnabled`. On by default. The daemon
+    /// reads it on every Claude spawn path, so it covers every Claude session
+    /// TBD starts or resumes, from the next start.
+    @ViewBuilder
+    private var claudeSkipPermissionsToggle: some View {
+        let capabilities = appState.daemonCapabilities
+        Toggle("Launch claude with --dangerously-skip-permissions", isOn: Binding(
+            get: { capabilities?.claudeSkipPermissionsEnabled ?? Config.claudeSkipPermissionsEnabledDefault },
+            set: { newValue in Task { await appState.setClaudeSkipPermissionsEnabled(newValue) } }
+        ))
+        .help(Self.claudeSkipPermissionsHelp)
+    }
+
+    static let claudeSkipPermissionsHelp = "Skip Claude's interactive permission prompts. Covers every "
+        + "Claude session TBD starts or resumes \u{2014} new tabs, wakes from hibernation, revives, "
+        + "profile switches and forks \u{2014} from its next start; a running session keeps the mode it "
+        + "started in. Turn it off to have Claude ask before it acts, as it does when run by hand. On by default."
 
     /// Whether every Claude session TBD starts or resumes gets `--chrome`.
     /// Reads the persisted value from `daemon.capabilities` and writes via

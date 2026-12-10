@@ -2343,6 +2343,11 @@ final class AppState {
     /// same reason as `autoCloseSetupSetter`.
     @ObservationIgnored lazy var autoTrustWorktreesSetter: @MainActor (Bool) async throws -> Void =
         { [daemonClient] enabled in try await daemonClient.setAutoTrustWorktrees(enabled: enabled) }
+    /// How `setClaudeSkipPermissionsEnabled` persists the Claude
+    /// skip-permissions setting — injectable for the same reason as
+    /// `autoCloseSetupSetter`.
+    @ObservationIgnored lazy var claudeSkipPermissionsSetter: @MainActor (Bool) async throws -> Void =
+        { [daemonClient] enabled in try await daemonClient.setClaudeSkipPermissionsEnabled(enabled) }
     /// How `setClaudeChromeEnabled` persists the `--chrome` preference —
     /// injectable for the same reason as `autoCloseSetupSetter`.
     @ObservationIgnored lazy var claudeChromeFlagSetter: @MainActor (Bool) async throws -> Void =

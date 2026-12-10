@@ -1260,7 +1260,8 @@ public final class Daemon: Sendable {
             let peerRoster = PeerRosterRunner(roster: RosterWatcher(
                 sessionsDirectory: peerRecordStore.sessionsDirectory,
                 sessions: DatabaseLocalSessionDirectory(
-                    worktrees: database.worktrees, terminals: database.terminals),
+                    worktrees: database.worktrees, terminals: database.terminals,
+                    config: database.config),
                 origin: PeerLinkOrigin.local()))
             let outcome = await Self.makeRemoteProviderManager(
                 database: database, subs: subs, actuationLog: actuationLog,

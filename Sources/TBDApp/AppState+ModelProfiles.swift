@@ -379,6 +379,21 @@ extension AppState {
         }
     }
 
+    /// Persist whether Claude launches with `--dangerously-skip-permissions`,
+    /// then re-fetch capabilities so the Settings toggle reflects the daemon's
+    /// persisted state. Applies to each Claude session's next start or resume;
+    /// a running session keeps the mode it started in.
+    func setClaudeSkipPermissionsEnabled(_ enabled: Bool) async {
+        do {
+            try await claudeSkipPermissionsSetter(enabled)
+            await refreshDaemonCapabilities()
+        } catch {
+            logger.error("Failed to set Claude skip-permissions: \(error, privacy: .public)")
+            showAlert(
+                "Failed to set Claude skip-permissions: \(error.localizedDescription)", isError: true)
+        }
+    }
+
     /// Persist whether every Claude command TBD builds carries `--chrome`,
     /// then re-fetch capabilities so the Settings toggle reflects the daemon's
     /// persisted state. Applies to the next Claude start or resume; a running
