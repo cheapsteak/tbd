@@ -63,9 +63,9 @@ apply. The default is on because the operator asked for Chrome in every session.
   branches, `claude --resume …` and `claude --session-id …`. It never adds the flag to the `cmd`
   or `shellFallback` branches, which are not Claude.
 - Each call site that builds a Claude command passes `config.claudeChromeEnabled`. A call site
-  whose config read can fail passes `Config.claudeChromeEnabledDefault` when it fails, the same
-  way those sites treat `autoTrustWorktrees` today, and logs an error that names the failed read
-  and the defaults the spawn used.
+  whose config read can fail passes `Config.claudeChromeEnabledDefault` when it fails, as it
+  does for `autoTrustWorktrees`. Before it builds the Claude command, it also logs an error that
+  names the failed read and the launch defaults the spawn used.
 
 ### Placement
 
