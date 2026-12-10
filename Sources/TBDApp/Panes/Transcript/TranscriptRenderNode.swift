@@ -96,15 +96,36 @@ struct TranscriptRenderNode: Identifiable, Equatable {
         hasher.combine(badgeUsage)
         hasher.combine(isProvisional)
         hasher.combine(pendingPrompt)
-        hasher.combine(isGroupMember)
-        self.contentVersion = UInt64(bitPattern: Int64(hasher.finalize()))
+        let base = UInt64(bitPattern: Int64(hasher.finalize()))
+        self.contentVersion = isGroupMember ? Self.version(base, markedAsGroupMember: true) : base
     }
 
-    /// This row, marked as shown under an open activity group's title.
+    /// Builds the marked copy of an unmarked node from its already-computed
+    /// `contentVersion`, so the mark costs one small hash instead of a second
+    /// walk over `kind`'s tool input and result text.
+    private init(markingUnmarked node: TranscriptRenderNode) {
+        self.id = node.id
+        self.kind = node.kind
+        self.badgeUsage = node.badgeUsage
+        self.isProvisional = node.isProvisional
+        self.pendingPrompt = node.pendingPrompt
+        self.isGroupMember = true
+        self.contentVersion = Self.version(node.contentVersion, markedAsGroupMember: true)
+    }
+
+    /// Mixes the group-member mark into a version computed without it.
+    private static func version(_ base: UInt64, markedAsGroupMember marked: Bool) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine(base)
+        hasher.combine(marked)
+        return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+
+    /// This row, marked as shown under an open activity group's title. Its
+    /// `contentVersion` differs from the unmarked row's and is derived from it,
+    /// so equal rows marked alike have equal versions.
     nonisolated func markedAsGroupMember() -> TranscriptRenderNode {
-        TranscriptRenderNode(
-            id: id, kind: kind, badgeUsage: badgeUsage, isProvisional: isProvisional,
-            pendingPrompt: pendingPrompt, isGroupMember: true)
+        isGroupMember ? self : TranscriptRenderNode(markingUnmarked: self)
     }
 
     /// O(1) equality: compares identity then a precomputed content version.

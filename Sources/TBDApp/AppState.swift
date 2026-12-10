@@ -5266,8 +5266,7 @@ final class AppState {
     /// (`docs/specs/2026-12-10-quiet-tool-rows-design.md`). App-only: it
     /// changes how the app draws rows it already has, so no daemon column.
     /// Settings and the three transcript panes read it through `@AppStorage`,
-    /// spelling the default with `quietToolRowsDefault`; `quietToolRows(in:)`
-    /// is the same read for non-View callers.
+    /// spelling the default with `quietToolRowsDefault`.
     static let quietToolRowsKey = "quietToolRows"
 
     /// The one default for `quietToolRowsKey`. On. An unset key follows this
@@ -5282,12 +5281,6 @@ final class AppState {
     /// the first release. See the spec's Rollout section. Do not flip this to
     /// `false` as a "soak" without the owner's decision.
     static let quietToolRowsDefault = true
-
-    /// Read of the quiet-tool-rows toggle for non-View callers. An unset key
-    /// reads as `quietToolRowsDefault`, matching every `@AppStorage` site.
-    static func quietToolRows(in defaults: UserDefaults) -> Bool {
-        defaults.object(forKey: quietToolRowsKey) as? Bool ?? quietToolRowsDefault
-    }
 
     /// UserDefaults key for the usage reset-time display preference
     /// (Settings → Claude → "Usage reset times"). Stores the raw value of
