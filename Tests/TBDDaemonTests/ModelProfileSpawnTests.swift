@@ -519,6 +519,47 @@ struct ModelProfileSpawnTests {
         expectNeitherLaunchFlag(in: commands)
     }
 
+    // The swap's in-place holder arm parks the session before it launches, and
+    // a park needs a reader over a real pty, which the holder double never
+    // publishes. That arm's failed-read test is in the live suite:
+    // `HolderProfileSwapLiveTests.inPlaceSwapWhoseConfigReadFailsResumesWithNeitherLaunchFlag`.
+
+    /// The swap's fresh arm: a fork of a blank session starts a new session.
+    @Test("swap fresh: a failed config read starts the new Claude with neither launch flag")
+    func swapFreshFailsSafeOnAFailedConfigRead() async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        let a = try await seedOAuthProfile(db, name: "A")
+        let b = try await seedOAuthProfile(db, name: "B")
+        try await db.config.setDefaultProfileID(a.id)
+        let createResp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalCreate,
+            params: TerminalCreateParams(worktreeID: wt.id, type: .claude)
+        ))
+        #expect(createResp.success, "\(createResp.error ?? "")")
+        let source = try createResp.decodeResult(Terminal.self)
+        let blankDir = try await seedBlankTranscript(db, source)
+        defer { try? FileManager.default.removeItem(at: blankDir) }
+        try await chooseBothOnThenFailTheConfigRead(db)
+        let beforeSwap = holder.launches.count
+
+        let swapResp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalSwapProfile,
+            params: TerminalSwapProfileParams(terminalID: source.id, newProfileID: b.id, mode: .fork)
+        ))
+        #expect(swapResp.success, "\(swapResp.error ?? "")")
+        let fork = try swapResp.decodeResult(Terminal.self)
+        let forkSessionID = try #require(fork.claudeSessionID)
+        #expect(forkSessionID != source.claudeSessionID)
+        let commands = holder.claudeCommands(from: beforeSwap)
+        #expect(commands.count == 1)
+        #expect(commands.allSatisfy { $0.contains("claude --session-id \(forkSessionID)") },
+                "\(commands)")
+        expectNeitherLaunchFlag(in: commands)
+    }
+
     @Test("wake: a failed config read resumes Claude with neither launch flag")
     func wakeFailsSafeOnAFailedConfigRead() async throws {
         let (router, db, holder) = makeFixture()
