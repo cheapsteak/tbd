@@ -78,27 +78,76 @@ public final class FileWatcher: Sendable {
     /// watched inode triggers a re-open of the same path after ~50ms. If
     /// the re-open fails (file genuinely gone) the stream is finished.
     public func changes(for path: String) -> AsyncStream<Void> {
-        AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let box = StreamState(path: path, continuation: continuation, clock: self.clock)
+        makeStream(for: path).stream
+    }
 
-            #if DEBUG
-            Self.adjustLiveStreamCount(forPath: path, by: 1)
-            #endif
-
-            // First open. If it fails, finish the stream right away.
-            // (We still register onTermination so the DEBUG counter is
-            // balanced and `finish()` is idempotent.)
-            continuation.onTermination = { _ in
-                box.terminate()
-                #if DEBUG
-                Self.adjustLiveStreamCount(forPath: path, by: -1)
-                #endif
-            }
-
-            if !box.startWatching() {
-                continuation.finish()
-            }
+    #if DEBUG
+    /// `changes(for:)`, plus a function that delivers an event straight to
+    /// that stream's event handler. For tests that assert exact virtual-time
+    /// boundaries on an injected clock.
+    ///
+    /// Why it exists: a kernel event's delivery cannot be awaited. One
+    /// `write(2)` usually reaches the handler as two invocations (`.write`,
+    /// then `.extend`), and nothing a test does after the write returns can
+    /// prove that the last of them has been handled. An invocation handled
+    /// after the test has moved virtual time arms its timer from the later
+    /// time, so an exact deadline passes with no notification, or one
+    /// notification too many lands after it.
+    ///
+    /// `deliver(mask)` runs the same `handleEvent(mask:)` the dispatch
+    /// source's event handler calls, on the stream's own serial queue with
+    /// `queue.sync`, and returns when the handler has finished. So when it
+    /// returns, a superseded timer has been cancelled and its replacement
+    /// task created and installed. The replacement has not necessarily
+    /// reached its sleep yet; a test waits for that on its clock.
+    ///
+    /// The stream is built by the same code as `changes(for:)`: a real
+    /// `open`, a real dispatch source and the same teardown. Only the
+    /// kernel's delivery of the event is bypassed.
+    ///
+    /// `deliver` holds the stream's state weakly, and a terminated stream
+    /// ignores events, so delivering to an ended stream does nothing.
+    /// **Never call it from the stream's own queue**: `queue.sync` there
+    /// would deadlock, so `deliver` traps instead.
+    ///
+    /// DEBUG only, like the lifecycle counters below.
+    public func changesAndEventDelivery(
+        for path: String
+    ) -> (changes: AsyncStream<Void>, deliver: @Sendable (DispatchSource.FileSystemEvent) -> Void) {
+        let (stream, state) = makeStream(for: path)
+        let deliver: @Sendable (DispatchSource.FileSystemEvent) -> Void = { [weak state] mask in
+            state?.deliver(mask: mask)
         }
+        return (changes: stream, deliver: deliver)
+    }
+    #endif
+
+    /// The one construction path behind `changes(for:)` and the DEBUG
+    /// `changesAndEventDelivery(for:)`, so the two cannot drift. `state` is
+    /// returned for the DEBUG seam only; `changes(for:)` drops it, and the
+    /// continuation's `onTermination` closure keeps it alive.
+    private func makeStream(for path: String) -> (stream: AsyncStream<Void>, state: StreamState) {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let box = StreamState(path: path, continuation: continuation, clock: clock)
+
+        #if DEBUG
+        Self.adjustLiveStreamCount(forPath: path, by: 1)
+        #endif
+
+        // First open. If it fails, finish the stream right away.
+        // (We still register onTermination so the DEBUG counter is
+        // balanced and `finish()` is idempotent.)
+        continuation.onTermination = { _ in
+            box.terminate()
+            #if DEBUG
+            Self.adjustLiveStreamCount(forPath: path, by: -1)
+            #endif
+        }
+
+        if !box.startWatching() {
+            continuation.finish()
+        }
+        return (stream: stream, state: box)
     }
 
     // MARK: DEBUG lifecycle counters
@@ -163,11 +212,14 @@ public final class FileWatcher: Sendable {
 /// (running on whatever thread released the iterator) can both touch it
 /// safely.
 ///
-/// The box itself is held strongly by the dispatch source's event handler
-/// closure for as long as the source is alive. When `terminate()` cancels
-/// the source, the source's GCD-side strong references go away, the cancel
-/// handler runs (closing the FD), and the box becomes eligible for
-/// deallocation.
+/// The box's one lasting strong reference is the continuation's
+/// `onTermination` closure, which the stream's storage holds until the
+/// stream terminates. The dispatch source's event handler, the debounce
+/// and re-open tasks, and in DEBUG the `deliver` closure capture it weakly,
+/// holding it only while one call runs. On termination the storage calls
+/// `onTermination` once and then releases it: `terminate()` cancels the
+/// source, whose cancel handler closes the FD, and the box becomes eligible
+/// for deallocation.
 private final class StreamState: @unchecked Sendable {
     fileprivate struct Inner {
         var source: DispatchSourceFileSystemObject?
@@ -272,8 +324,20 @@ private final class StreamState: @unchecked Sendable {
         return true
     }
 
-    /// Called by the dispatch source's event handler. The source/queue keep
-    /// the box alive long enough to safely touch `inner` here.
+    #if DEBUG
+    /// Runs `handleEvent(mask:)` on `queue`, where the dispatch source's
+    /// event handler runs it, and returns once it has finished. Calling this
+    /// from `queue` itself would deadlock, so that traps instead. See
+    /// `FileWatcher.changesAndEventDelivery(for:)`.
+    func deliver(mask: DispatchSource.FileSystemEvent) {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        queue.sync { handleEvent(mask: mask) }
+    }
+    #endif
+
+    /// Called by the dispatch source's event handler, and in DEBUG by
+    /// `deliver(mask:)`. Either caller holds a strong reference to the box
+    /// for the duration of the call, so touching `inner` here is safe.
     private func handleEvent(mask: DispatchSource.FileSystemEvent) {
         // Atomic save: vim/VS Code/Prettier write a temp file then rename
         // it over the original. The original inode is now gone even though
@@ -292,13 +356,17 @@ private final class StreamState: @unchecked Sendable {
         // uncancelled debounce timer exists at any moment: a replacement is
         // never live alongside the timer it replaces.
         //
-        // The invariant is for a caller that drives an injected clock. Such a
-        // caller moves time once it sees the replacement sleeping. Were the
-        // replacement created first, it could be seen sleeping while the timer
-        // it replaces was still uncancelled — this queue runs at utility QoS,
-        // and its thread can sit descheduled between the two steps for a long
-        // time — and moving time would then fire the superseded timer.
-        // `FileWatcherTests` waits on exactly that signal (`writeUntilArmed`).
+        // The invariant is for a caller that watches real events on an
+        // injected clock and moves time once it sees the replacement sleeping.
+        // Were the replacement created first, it could be seen sleeping while
+        // the timer it replaces was still uncancelled — this queue runs at
+        // utility QoS, and its thread can sit descheduled between the two
+        // steps for a long time — and moving time would then fire the
+        // superseded timer. In this tree `FileWatcherTests.writeUntilArmed`
+        // and the stylesheet-watcher tests in `MarkdownStylesheetTests` wait
+        // on that signal. A test that delivers its events through
+        // `changesAndEventDelivery(for:)` has both steps done before `deliver`
+        // returns, so it does not depend on the order.
         //
         // On the wall clock the order changes nothing a consumer can observe.
         // A handler that runs late lets the old deadline pass before its
