@@ -236,7 +236,74 @@ struct QuietToolRowsTableTests {
                     + "bottom (gap=\(scene.gapToBottom))"))
     }
 
+    /// A failed group opens by default with the setting off and stays closed
+    /// with it on, so turning the setting on removes the group's members. A
+    /// reader whose top row is one of them keeps their place at the group's
+    /// summary instead of falling back to the distance from the bottom.
+    @Test("a reader on a failed group's member keeps the group when the setting closes it")
+    func readerOnVanishingMemberKeepsTheGroup() async throws {
+        let suite = TestDefaultsSuite("quiet-rows-vanishing-member")
+        defer { suite.tearDown() }
+        let appState = AppState(userDefaults: suite.defaults)
+
+        var items = Self.exchanges("before", count: 10)
+        items.append(.toolCall(
+            id: "fail-bash", name: "Bash", inputJSON: #"{"command":"exit 1"}"#, inputTruncatedTo: nil,
+            result: ToolResult(text: "failed", truncatedTo: nil, isError: true),
+            subagent: nil, timestamp: Date(timeIntervalSince1970: 1_000)))
+        items.append(Self.succeeded("fail-read-1", "Read", #"{"file_path":"/x/A.swift"}"#))
+        items.append(Self.succeeded("fail-read-2", "Read", #"{"file_path":"/x/B.swift"}"#))
+        items.append(Self.succeeded("fail-read-3", "Read", #"{"file_path":"/x/C.swift"}"#))
+        items.append(contentsOf: Self.exchanges("after", count: 30))
+
+        let plain = TranscriptPresentation.build(
+            items: items, quietToolRows: false, memo: TranscriptPresentationMemo()).nodes
+        let quiet = TranscriptPresentation.build(
+            items: items, quietToolRows: true, memo: TranscriptPresentationMemo()).nodes
+        let groupID = "fail-bash#activity-group"
+        let summaryOff = try #require(plain.firstIndex { $0.id == groupID })
+        let summaryOn = try #require(quiet.firstIndex { $0.id == groupID })
+        #expect(plain.count == quiet.count + 4, "precondition: the group is open off and closed on")
+
+        let scene = TableTranscriptScene(items: [], appState: appState, nodes: plain)
+        defer { withExtendedLifetime(scene.coordinator) {} }
+        await scene.primeYielding(nodes: plain)
+
+        // Straddle the top edge with the group's second member, so it is the
+        // first visible row.
+        let memberRow = summaryOff + 2
+        await scene.parkYielding(row: memberRow, below: -5)
+        #expect(scene.gapToBottom > 120, "precondition: clear of the tail-follow threshold")
+        let top = scene.tableView.rows(in: scene.scrollView.contentView.documentVisibleRect).location
+        #expect(top == memberRow, "precondition: the member is the top visible row (top=\(top))")
+
+        scene.coordinator.update(
+            nodes: quiet, atBottom: .constant(false), activityToggleToken: 0, linkRoot: "",
+            quietToolRows: true)
+        scene.tableView.layoutSubtreeIfNeeded()
+        await drainMainQueue()
+        await scene.settleYielding()
+
+        let topAfter = scene.tableView.rows(in: scene.scrollView.contentView.documentVisibleRect).location
+        #expect(topAfter == summaryOn,
+                Comment(rawValue: "the group summary must be the top row after its members vanish: "
+                    + "top=\(topAfter) summary=\(summaryOn)"))
+    }
+
     // MARK: Fixtures
+
+    /// `count` rounds of a prompt and a wrapping answer, ids prefixed by `tag`.
+    private static func exchanges(_ tag: String, count: Int) -> [TranscriptItem] {
+        var items: [TranscriptItem] = []
+        for index in 0..<count {
+            items.append(.userPrompt(id: "\(tag)-u\(index)", text: "Question \(index)?", timestamp: nil))
+            items.append(.assistantText(
+                id: "\(tag)-a\(index)",
+                text: "Answer \(index): " + String(repeating: "it reads the record and writes the row. ", count: 4),
+                timestamp: nil, usage: nil))
+        }
+        return items
+    }
 
     /// A narrative turn, an open group (Read + Bash + a hook note), another
     /// turn, a lone Bash call, and a closing turn: a group title, its members

@@ -388,6 +388,12 @@ struct TableTranscriptView: NSViewRepresentable {
             let id: String?
             let offset: CGFloat
             let gapToBottom: CGFloat
+            /// The summary row of the activity group the anchor row belongs to,
+            /// used when the anchor row itself is gone after a rebuild: a
+            /// setting change flips a failed group's default disclosure, which
+            /// can remove the member the reader was looking at. Nil when the
+            /// anchor row is not under a group summary.
+            var fallbackID: String?
         }
         /// The anchor of the last prepend. While held, a realize-time height
         /// correction of a row ABOVE the anchor (an estimated row realizing in
@@ -2740,25 +2746,38 @@ struct TableTranscriptView: NSViewRepresentable {
             let clip = scrollView.contentView
             let visible = tableView.rows(in: clip.documentVisibleRect)
             var anchorID: String?
+            var fallbackID: String?
             var offset: CGFloat = 0
             if visible.location != NSNotFound {
                 for row in visible.location..<(visible.location + visible.length)
                 where row < nodes.count && (acceptingPositionalIDs || Self.anchorID(nodes[row].id)) {
                     anchorID = nodes[row].id
+                    fallbackID = nodes[..<row].last(where: { $0.id.hasSuffix(Self.activityGroupIDSuffix) })?.id
                     offset = tableView.rect(ofRow: row).minY - clip.bounds.minY
                     break
                 }
             }
-            return PrependAnchor(id: anchorID, offset: offset, gapToBottom: viewportGapToBottom())
+            return PrependAnchor(
+                id: anchorID, offset: offset, gapToBottom: viewportGapToBottom(), fallbackID: fallbackID)
+        }
+
+        /// The id suffix of an activity group's summary row
+        /// (`TranscriptPresentation`: `"<keyID>#activity-group"`).
+        private static let activityGroupIDSuffix = "#activity-group"
+
+        /// The row a held anchor names: its own row, else its group's summary.
+        private func anchorRow(of anchor: PrependAnchor) -> Int? {
+            for id in [anchor.id, anchor.fallbackID] {
+                if let id, let index = nodes.firstIndex(where: { $0.id == id }) { return index }
+            }
+            return nil
         }
 
         /// The row index a held anchor protects: its row when that row is still
         /// present, else (bottom-distance fallback) the first visible row — a
         /// height change above either moves what the reader sees.
         private func anchorRowIndex(_ anchor: PrependAnchor) -> Int {
-            if let id = anchor.id, let index = nodes.firstIndex(where: { $0.id == id }) {
-                return index
-            }
+            if let index = anchorRow(of: anchor) { return index }
             guard let tableView, let scrollView else { return 0 }
             let first = tableView.rows(in: scrollView.contentView.documentVisibleRect).location
             return first == NSNotFound ? 0 : first
@@ -2778,7 +2797,7 @@ struct TableTranscriptView: NSViewRepresentable {
             let documentHeight = tableView.frame.height
             let maxOrigin = max(0, documentHeight - clip.bounds.height)
             let target: CGFloat
-            if let id = anchor.id, let index = nodes.firstIndex(where: { $0.id == id }) {
+            if let index = anchorRow(of: anchor) {
                 target = tableView.rect(ofRow: index).minY - anchor.offset
             } else {
                 target = documentHeight - clip.bounds.height - anchor.gapToBottom
