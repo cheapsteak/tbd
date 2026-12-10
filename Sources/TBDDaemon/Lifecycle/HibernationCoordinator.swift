@@ -1247,17 +1247,11 @@ public actor HibernationCoordinator {
             logger.error("wake: worktree path missing on disk for terminal \(terminal.id, privacy: .public): \(worktree.path, privacy: .public) — refusing respawn (would fall back to $HOME)")
             return .worktreeMissing(path: worktree.path)
         }
-        // A failed read falls back to the shipped defaults below; its error is
-        // kept so the Claude branch can say which defaults its spawn used.
-        let config: Config?
-        let configReadError: (any Error)?
-        do {
-            config = try await db.config.get()
-            configReadError = nil
-        } catch {
-            config = nil
-            configReadError = error
-        }
+        // One read serves the whole respawn. A failed read leaves `config`
+        // nil, and each use below falls back on its own; the Claude launch
+        // flags fail safe on it (`ClaudeLaunchSettings.forSpawn`).
+        let configRead = await db.config.getResult()
+        let config = try? configRead.get()
         let repo: Repo?
         if let rid = worktree.repoID {
             repo = try? await db.repos.get(id: rid)
@@ -1353,9 +1347,8 @@ public actor HibernationCoordinator {
                 db: db, store: sessionTitles,
                 worktreeID: worktree.id, displayName: worktree.displayName,
                 terminalID: terminal.id)
-            if let configReadError {
-                logger.error("wake: could not read config for terminal \(terminal.id, privacy: .public); its Claude spawn uses the shipped defaults (\(ClaudeSpawnCommandBuilder.shippedLaunchDefaultsSummary, privacy: .public)): \(String(describing: configReadError), privacy: .public)")
-            }
+            let launch = ClaudeLaunchSettings.forSpawn(
+                configRead, context: "wake: terminal \(terminal.id.uuidString)")
             let spawn = ClaudeSpawnCommandBuilder.build(
                 resumeID: sessionID,
                 freshSessionID: nil,
@@ -1379,11 +1372,9 @@ public actor HibernationCoordinator {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: config?.envSettingOverrides ?? [:],
                 sessionName: claudeTitle.name,
-                // `config` is nil when its read failed (logged above); fall
-                // back to the shipped defaults.
-                skipPermissions: config?.claudeSkipPermissionsEnabled
-                    ?? Config.claudeSkipPermissionsEnabledDefault,
-                chrome: config?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
+                // Neither flag when the config read failed (logged above).
+                skipPermissions: launch.skipPermissions,
+                chrome: launch.chrome,
                 // The overlay is written at launch, so its path counts as present.
                 fileExists: claudeOverlay.commandFileExists
             )

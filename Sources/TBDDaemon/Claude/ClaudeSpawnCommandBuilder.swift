@@ -33,9 +33,8 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 ///
 /// `skipPermissions` and `chrome` have no default, so a spawn path cannot
 /// leave either out and still compile: every caller passes the operator's
-/// setting as it read it for this spawn, or the shipped default
-/// (`Config.claudeSkipPermissionsEnabledDefault`,
-/// `Config.claudeChromeEnabledDefault`) when that read failed.
+/// settings as it read them for this spawn (`ClaudeLaunchSettings`), or
+/// neither flag (`ClaudeLaunchSettings.failSafe`) when that read failed.
 ///
 /// `skipPermissions` is the operator's setting
 /// (`Config.claudeSkipPermissionsEnabled`, on unless the operator turns it
@@ -102,20 +101,16 @@ enum ClaudeSpawnCommandBuilder {
     /// The flag both Claude branches carry when the caller passes `chrome: true`.
     static let chromeFlag = "--chrome"
 
-    /// The two launch settings' shipped defaults, worded for the error a spawn
-    /// site logs when its config read failed and it falls back to them.
-    static let shippedLaunchDefaultsSummary =
-        "skip-permissions \(Config.claudeSkipPermissionsEnabledDefault ? "on" : "off"), "
-        + "Chrome \(Config.claudeChromeEnabledDefault ? "on" : "off")"
-
     /// The permission class a session `build` launches starts in, for a given
     /// skip-permissions setting: `bypass` when the setting is on, because both
     /// Claude branches then carry `skipPermissionsFlag`; `prompting` when it is
     /// off, because they then carry no permission flag at all.
     ///
     /// Read by the peer roster (`DatabaseLocalSessionDirectory`) with the
-    /// setting's current value, as the class every TBD-spawned Claude session
-    /// runs as. A remote peer's message into one is stamped with it as
+    /// setting's current value, as the class a TBD-spawned Claude session runs
+    /// in. A session spawned while its config read failed got no permission
+    /// flag (`ClaudeLaunchSettings.failSafe`) and prompts whatever the setting
+    /// says; the roster's stamp for it then fails closed. A remote peer's message into one is stamped with it as
     /// `from-mode`; Claude Code delivers without a click only when that class
     /// equals the receiver's own. Kept beside the flag so a change to when the
     /// flag is passed means revisiting this too.

@@ -339,17 +339,10 @@ extension RPCRouter {
         // Fetch config once for both the typed Claude env overrides and the
         // free-form env overrides (global < repo < profile). The profile scope
         // is folded in per-branch once the profile is resolved. A failed read
-        // falls back to the shipped defaults; its error is kept so a Claude
-        // spawn can say which defaults it used.
-        let createConfig: Config?
-        let createConfigReadError: (any Error)?
-        do {
-            createConfig = try await db.config.get()
-            createConfigReadError = nil
-        } catch {
-            createConfig = nil
-            createConfigReadError = error
-        }
+        // leaves `createConfig` nil, and each use below falls back on its own;
+        // the Claude launch flags fail safe on it (`ClaudeLaunchSettings`).
+        let createConfigRead = await db.config.getResult()
+        let createConfig = try? createConfigRead.get()
 
         // Build env vars available in all TBD terminals
         var env = SystemPromptBuilder.promptLayers(
@@ -640,9 +633,11 @@ extension RPCRouter {
                 config: createConfig, claudeSessionID: claudeSessionID,
                 incarnationID: nil, sessionsDir: sessionsDir, now: now())
             : nil
-        if isClaudeType, let createConfigReadError {
-            logger.error("terminal.create: could not read config for terminal \(plannedTerminalID, privacy: .public); its Claude spawn uses the shipped defaults (\(ClaudeSpawnCommandBuilder.shippedLaunchDefaultsSummary, privacy: .public)): \(String(describing: createConfigReadError), privacy: .public)")
-        }
+        // A shell's command carries neither launch flag whatever is passed,
+        // so only a Claude spawn reads them, and only it logs a failed read.
+        let launch: ClaudeLaunchSettings = isClaudeType
+            ? .forSpawn(createConfigRead, context: "terminal.create: terminal \(plannedTerminalID.uuidString)")
+            : .failSafe
         let spawn = ClaudeSpawnCommandBuilder.build(
             resumeID: params.resumeSessionID,
             freshSessionID: freshSessionID,
@@ -663,11 +658,9 @@ extension RPCRouter {
             extraPluginDirs: spawnExtras?.pluginDirs ?? [],
             envSettingOverrides: claudeEnvOverrides,
             sessionName: spawnTitle?.name,
-            // Only the Claude branches read these. `createConfig` is nil when
-            // its read failed (logged above); fall back to the shipped defaults.
-            skipPermissions: createConfig?.claudeSkipPermissionsEnabled
-                ?? Config.claudeSkipPermissionsEnabledDefault,
-            chrome: createConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
+            // Neither flag when the config read failed (logged above).
+            skipPermissions: launch.skipPermissions,
+            chrome: launch.chrome,
             sessionModEnvironment: sessionMod?.environment ?? [:]
         )
 
@@ -1141,17 +1134,11 @@ extension RPCRouter {
         case .success(let decided): transport = decided
         case .failure(let refusal): return RPCResponse(error: refusal.message)
         }
-        // A failed read falls back to the shipped defaults; its error is kept
-        // so a Claude revive can say which defaults its spawn used.
-        let reviveConfig: Config?
-        let reviveConfigReadError: (any Error)?
-        do {
-            reviveConfig = try await db.config.get()
-            reviveConfigReadError = nil
-        } catch {
-            reviveConfig = nil
-            reviveConfigReadError = error
-        }
+        // A failed read leaves `reviveConfig` nil, and each use below falls
+        // back on its own; a Claude revive's launch flags fail safe on it
+        // (`ClaudeLaunchSettings`).
+        let reviveConfigRead = await db.config.getResult()
+        let reviveConfig = try? reviveConfigRead.get()
 
         // Request row after the terminal ID is minted and before the first
         // spawn, so it names the session it is about to bring back.
@@ -1280,9 +1267,8 @@ extension RPCRouter {
             let sessionMod = SessionModSpawn.prepare(
                 config: reviveConfig, claudeSessionID: sessionID,
                 incarnationID: nil, sessionsDir: sessionsDir, now: now())
-            if let reviveConfigReadError {
-                logger.error("revive: could not read config for terminal \(plannedTerminalID, privacy: .public); its Claude spawn uses the shipped defaults (\(ClaudeSpawnCommandBuilder.shippedLaunchDefaultsSummary, privacy: .public)): \(String(describing: reviveConfigReadError), privacy: .public)")
-            }
+            let launch = ClaudeLaunchSettings.forSpawn(
+                reviveConfigRead, context: "revive: terminal \(plannedTerminalID.uuidString)")
             let spawn = ClaudeSpawnCommandBuilder.build(
                 resumeID: sessionID,
                 freshSessionID: nil,
@@ -1308,11 +1294,9 @@ extension RPCRouter {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: reviveSpawnTitle.name,
-                // `reviveConfig` is nil when its read failed (logged above);
-                // fall back to the shipped defaults.
-                skipPermissions: reviveConfig?.claudeSkipPermissionsEnabled
-                    ?? Config.claudeSkipPermissionsEnabledDefault,
-                chrome: reviveConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
+                // Neither flag when the config read failed (logged above).
+                skipPermissions: launch.skipPermissions,
+                chrome: launch.chrome,
                 sessionModEnvironment: sessionMod?.environment ?? [:]
             )
             let env: [String: String] = [
@@ -2295,17 +2279,11 @@ extension RPCRouter {
         // In-place respawn keeps the EXISTING terminal id so its `TBD_TERMINAL_ID`
         // (and thus SessionStart-hook routing) stays stable; fork uses a fresh id.
         let plannedTerminalID = mode == .inPlace ? oldTerminal.id : UUID()
-        // A failed read falls back to the shipped defaults; its error is kept
-        // so the swap can say which defaults its spawn used.
-        let swapConfig: Config?
-        let swapConfigReadError: (any Error)?
-        do {
-            swapConfig = try await db.config.get()
-            swapConfigReadError = nil
-        } catch {
-            swapConfig = nil
-            swapConfigReadError = error
-        }
+        // A failed read leaves `swapConfig` nil, and each use below falls back
+        // on its own; the swap's launch flags fail safe on it
+        // (`ClaudeLaunchSettings`).
+        let swapConfigRead = await db.config.getResult()
+        let swapConfig = try? swapConfigRead.get()
         var env = SystemPromptBuilder.promptLayers(
             repo: repo, worktree: worktree.worktree, scratchInstructions: swapConfig?.scratchInstructions,
             scratchRenamePrompt: swapConfig?.scratchRenamePrompt)
@@ -2542,9 +2520,8 @@ extension RPCRouter {
             forkSessionMod = nil
         }
 
-        if let swapConfigReadError {
-            logger.error("swap: could not read config for terminal \(plannedTerminalID, privacy: .public); its Claude spawn uses the shipped defaults (\(ClaudeSpawnCommandBuilder.shippedLaunchDefaultsSummary, privacy: .public)): \(String(describing: swapConfigReadError), privacy: .public)")
-        }
+        let launch = ClaudeLaunchSettings.forSpawn(
+            swapConfigRead, context: "swap: terminal \(plannedTerminalID.uuidString)")
         // The spawn every arm runs, composed once from the plan.
         let spawn = swapSpawn(
             plan: plan, mode: mode, resolved: resolved,
@@ -2552,6 +2529,7 @@ extension RPCRouter {
             savedModel: spawnExtras?.model,
             extraPluginDirs: spawnExtras?.pluginDirs ?? [],
             worktree: worktree, repo: repo, swapConfig: swapConfig,
+            launch: launch,
             claudeEnvOverrides: claudeEnvOverrides,
             sessionName: swapSessionName,
             sessionModEnvironment: forkSessionMod?.environment ?? [:])
@@ -2715,8 +2693,9 @@ extension RPCRouter {
     ///   one arm that is a fresh spawn (a fork of a blank session); empty for
     ///   every other arm.
     /// - Parameter swapConfig: the config the swap read, nil when that read
-    ///   failed (the caller logs it); both arms take the skip-permissions
-    ///   setting and `--chrome` from it, or from the shipped defaults when nil.
+    ///   failed; the fresh arm takes the scratch prompt settings from it.
+    /// - Parameter launch: the launch flags both arms carry, from the same
+    ///   read: neither flag when it failed (`ClaudeLaunchSettings.forSpawn`).
     private func swapSpawn(
         plan: SwapSpawnPlan,
         mode: TerminalSwapMode,
@@ -2728,14 +2707,11 @@ extension RPCRouter {
         worktree: LocalWorktree,
         repo: Repo?,
         swapConfig: Config?,
+        launch: ClaudeLaunchSettings,
         claudeEnvOverrides: [String: ClaudeEnvValue],
         sessionName: String?,
         sessionModEnvironment: [String: String]
     ) -> ClaudeSpawnCommandBuilder.Result {
-        // `swapConfig` is nil when its read failed; fall back to the shipped
-        // default.
-        let skipPermissions = swapConfig?.claudeSkipPermissionsEnabled
-            ?? Config.claudeSkipPermissionsEnabledDefault
         switch plan {
         case .resume(let resumeID):
             logger.debug("swap: resuming session \(resumeID, privacy: .public)")
@@ -2759,8 +2735,8 @@ extension RPCRouter {
                 extraPluginDirs: extraPluginDirs,
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: sessionName,
-                skipPermissions: skipPermissions,
-                chrome: swapConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
+                skipPermissions: launch.skipPermissions,
+                chrome: launch.chrome,
                 sessionModEnvironment: sessionModEnvironment,
                 fileExists: overlay.commandFileExists
             )
@@ -2788,8 +2764,8 @@ extension RPCRouter {
                 extraPluginDirs: extraPluginDirs,
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: sessionName,
-                skipPermissions: skipPermissions,
-                chrome: swapConfig?.claudeChromeEnabled ?? Config.claudeChromeEnabledDefault,
+                skipPermissions: launch.skipPermissions,
+                chrome: launch.chrome,
                 sessionModEnvironment: sessionModEnvironment,
                 fileExists: overlay.commandFileExists
             )

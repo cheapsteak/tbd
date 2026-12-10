@@ -135,7 +135,9 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     /// the operator changed the setting runs in the old class until it starts
     /// or resumes again. The class can also drift after launch — a user can
     /// leave bypass mode mid-session, managed settings can disable it, or a
-    /// plain `claude` can be run by hand in the terminal.
+    /// plain `claude` can be run by hand in the terminal. And a session spawned
+    /// while its config read failed starts with no permission flag
+    /// (`ClaudeLaunchSettings.failSafe`), so it prompts whatever the setting says.
     ///
     /// **A stale class fails closed in both directions, because the stamp is
     /// only ever the receiver's.** `ShadowPeerManager` attests it on a frame
@@ -149,17 +151,22 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     /// stamping a sender's class: that is the one use that could make another
     /// receiver deliver unprompted.
     ///
-    /// A config read that fails stamps the class the shipped default gives.
+    /// **A config read that fails stamps `prompting`**
+    /// (`ShadowPeerAttribution.unvouchedReceiverClass`), the class TBD stamps
+    /// for any receiver it cannot vouch for, because `prompting` never confers
+    /// delivery a receiver would not grant on its own. It is also the class a
+    /// spawn starts in when its own config read fails, since that spawn adds
+    /// no permission flag (`ClaudeLaunchSettings.failSafe`).
     func currentPermissionClass() async -> ShadowPeerPermissionClass {
-        let skipPermissions: Bool
         do {
-            skipPermissions = try await config.get().claudeSkipPermissionsEnabled
+            let skipPermissions = try await config.get().claudeSkipPermissionsEnabled
+            return ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: skipPermissions)
         } catch {
+            let unvouched = ShadowPeerAttribution.unvouchedReceiverClass
             logger.error(
-                "roster: could not read the skip-permissions setting, stamping the shipped default's class: \(String(describing: error), privacy: .public)")
-            skipPermissions = Config.claudeSkipPermissionsEnabledDefault
+                "roster: could not read the skip-permissions setting, so every session is stamped \(unvouched.rawValue, privacy: .public), the class for a receiver TBD cannot vouch for: \(String(describing: error), privacy: .public)")
+            return unvouched
         }
-        return ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: skipPermissions)
     }
 }
 

@@ -56,17 +56,22 @@ toggle already claims to do.
   path that leaves it out does not compile. When it is false, the builder leaves
   `--dangerously-skip-permissions` out of both Claude branches. The `cmd` and `shellFallback`
   branches are not Claude and never carried it.
-- Each call site that builds a Claude command passes `config.claudeSkipPermissionsEnabled`. A
-  call site whose config read can fail passes `Config.claudeSkipPermissionsEnabledDefault` when
-  it fails, as it does for `autoTrustWorktrees`. Before it builds the Claude command, it also
-  logs an error that names the failed read and the launch defaults the spawn used.
+- Each call site that builds a Claude command passes `config.claudeSkipPermissionsEnabled`, read
+  together with the Chrome setting as `ClaudeLaunchSettings`. Worktree create is the one spawn
+  path that reads config with `try`: a failed read fails the whole create, so it never spawns
+  without the setting.
+- **A failed config read adds no launch flag.** A spawn path that cannot read config passes
+  neither `--dangerously-skip-permissions` nor `--chrome` (`ClaudeLaunchSettings.failSafe`), and
+  logs an error that names the failed read and says the session starts with no launch flags. A
+  failed read must not start a session in bypass when the operator may have turned bypass off.
+  Every other use of the config at that call site keeps its own fallback.
 
 ### The peer roster
 
 The roster (`DatabaseLocalSessionDirectory` in `RosterWatcher.swift`) reports a permission class
-for every TBD-spawned Claude session. It stamps `bypass` for all of them today, from the static
-`ClaudeSpawnCommandBuilder.spawnedPermissionClass`. A remote peer's message into the session
-carries that class as `from-mode`.
+for every TBD-spawned Claude session, from
+`ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions:)`. A remote peer's message
+into the session carries that class as `from-mode`.
 
 - The static becomes a function of the setting: `bypass` when skip-permissions is on,
   `prompting` when it is off.
@@ -75,7 +80,9 @@ carries that class as `from-mode`.
   session.
 - **A stale class fails closed, in both directions.** When the operator changes the toggle
   while a session runs, that session's real class differs from the one the roster stamps until
-  the session restarts. TBD uses the stamp in one place only: as the class of the receiving
+  the session restarts. So does a session spawned while its config read failed: it starts with
+  no permission flag, in `prompting`, while the roster stamps `bypass` once reads work again and
+  the setting is on. TBD uses the stamp in one place only: as the class of the receiving
   local session on a message coming in from a remote peer
   (`ShadowPeerAttribution.grantedClass(forReceiver:)`). It is never attested on a message the
   session sends; the far side stamps those with its own receiver's class. So a stale stamp
@@ -85,7 +92,12 @@ carries that class as `from-mode`.
   stamp delays a message and cannot make any receiver deliver one it would not have delivered
   on its own. The roster already accepts this delay for a session whose mode drifts after
   launch.
-- If the config read fails, the roster uses `Config.claudeSkipPermissionsEnabledDefault`.
+- **A failed config read stamps `prompting`**, the class TBD stamps for any receiver it cannot
+  vouch for (`ShadowPeerAttribution.unvouchedReceiverClass`), and the roster logs it. `prompting`
+  never confers delivery a receiver would not grant on its own: a receiver that prompts delivers
+  it, and a receiver in bypass holds it as `mode-mismatch` for a human to approve. It is also the
+  class a session starts in when its own spawn cannot read config, since that spawn adds no
+  permission flag.
 
 ## Testing
 
@@ -96,7 +108,11 @@ carries that class as `from-mode`.
   `Config.claudeSkipPermissionsEnabledDefault`, while NULL follows it.
 - **RPC:** setting the value round-trips through the config store and appears in
   `DaemonCapabilitiesResult`, both on and off.
-- **Roster:** with the setting on, sessions are stamped `bypass`; with it off, `prompting`.
+- **Spawn paths:** each path that starts a Claude session carries
+  `--dangerously-skip-permissions` exactly when the setting resolves on, and a path whose config
+  read fails carries neither launch flag.
+- **Roster:** with the setting on, sessions are stamped `bypass`; with it off, `prompting`; when
+  the config read fails, `prompting`.
 - **App:** the setter sends the new value, both on and off.
 
 ## Rejected alternatives
@@ -108,3 +124,6 @@ carries that class as `from-mode`.
   right, at the cost of a second column and a write on every spawn path. A stale class already
   fails closed, so the record buys only fewer held messages after a toggle change.
 - **Removing the toggle.** The operator asked for the toggle to work.
+- **The shipped defaults on a failed config read.** Both defaults are on, so a spawn that fell
+  back to them would start in bypass, and the roster would stamp `bypass`, for an operator who
+  had turned bypass off.
