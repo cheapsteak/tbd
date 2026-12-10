@@ -618,6 +618,7 @@ import Testing
             "20261120232500_terminal_tmux_session_index",
             "20261122144926_repo_registry_remote_hidden",
             "20261203203203_add_remote_session_exited_at",
+            "20261209225445_config_claude_skip_permissions_enabled",
             "20261209225555_config_claude_chrome_enabled",
         ]
         let expectedInline = ["20261101170100_side_panel_notes"]

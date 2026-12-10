@@ -195,6 +195,12 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     /// migration carries no SQL default, so `nil` means "never chose". Resolve
     /// it through `Config.phoneControlEnabledDefault`, never through `?? false`.
     var phone_control_enabled: Bool?
+    /// Whether Claude launches with `--dangerously-skip-permissions`.
+    /// **Genuinely tri-state**: the
+    /// `20261209225445_config_claude_skip_permissions_enabled` migration carries
+    /// no SQL default, so `nil` means "never chose". Resolve it through
+    /// `Config.claudeSkipPermissionsEnabledDefault`, never through `?? true`.
+    var claude_skip_permissions_enabled: Bool?
     /// Normalized relay base URL; `nil` means phone control is not set up.
     var phone_relay_url: String?
     /// Loader URL override; `nil` means `Config.phoneLoaderURLDefault`.
@@ -283,6 +289,9 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     ///   `phone_control_enabled` — the phone bridge's gate.
     /// - Parameter claudeChromeDefault: same shape again, for
     ///   `claude_chrome_enabled` — whether Claude spawns carry `--chrome`.
+    /// - Parameter claudeSkipPermissionsDefault: same shape again, for
+    ///   `claude_skip_permissions_enabled` — whether Claude spawns carry
+    ///   `--dangerously-skip-permissions`.
     /// - Parameter worktreeParksOnMerge: whether a worktree that is not
     ///   archived overrides park-on-merge to true. It lives in the `worktree`
     ///   table, so `ConfigStore.get()` reads it with one query beside this row;
@@ -312,6 +321,7 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         sessionRestoreDefault: Bool = Config.sessionRestoreDefault,
         phoneControlDefault: Bool = Config.phoneControlEnabledDefault,
         claudeChromeDefault: Bool = Config.claudeChromeEnabledDefault,
+        claudeSkipPermissionsDefault: Bool = Config.claudeSkipPermissionsEnabledDefault,
         worktreeParksOnMerge: Bool = false
     ) -> Config {
         // Assembled in two steps rather than one literal, and deliberately so:
@@ -435,6 +445,10 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         // Claude `--chrome` preference — NOT `?? true`: NULL follows the
         // shipped default, an explicit choice survives a change to it.
         config.claudeChromeEnabled = claude_chrome_enabled ?? claudeChromeDefault
+        // Claude skip-permissions setting — NOT `?? true`: NULL follows the
+        // shipped default.
+        config.claudeSkipPermissionsEnabled =
+            claude_skip_permissions_enabled ?? claudeSkipPermissionsDefault
         config.phoneRelayURL = phone_relay_url
         config.phoneLoaderURL = phone_loader_url
         return config
@@ -782,6 +796,21 @@ public struct ConfigStore: Sendable {
         try await writer.write { db in
             try db.execute(
                 sql: "UPDATE config SET auto_trust_worktrees = ? WHERE id = ?",
+                arguments: [enabled, Self.singletonID]
+            )
+        }
+    }
+
+    /// Persist whether Claude launches with `--dangerously-skip-permissions`
+    /// (default ON). Every Claude spawn path reads it when it builds the
+    /// command, so the next start or resume picks it up with no daemon
+    /// restart; a running session keeps the mode it started in. Writing either
+    /// value is an explicit gesture that leaves the column non-NULL, so it
+    /// survives a later change to the shipped default.
+    public func setClaudeSkipPermissionsEnabled(_ enabled: Bool) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE config SET claude_skip_permissions_enabled = ? WHERE id = ?",
                 arguments: [enabled, Self.singletonID]
             )
         }
