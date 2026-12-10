@@ -60,6 +60,9 @@ struct RemoteTranscriptPaneView: View {
     @StateObject private var overlayCoordinator = TranscriptOverlayCoordinator()
     @State private var tail = RemoteTranscriptTail()
     @State private var presentationMemo = TranscriptPresentationMemo()
+    /// The "Quieter tool rows" setting, read live so a change in Settings
+    /// restyles the open transcript (`AppState.quietToolRowsKey`).
+    @AppStorage(AppState.quietToolRowsKey) private var quietToolRows: Bool = AppState.quietToolRowsDefault
     @State private var atBottom = true
     /// Whether the prompt rail's lens is on screen. The table's coordinator
     /// writes it, and only the overlays above the rail read it, so the lens
@@ -261,6 +264,7 @@ struct RemoteTranscriptPaneView: View {
                 expansionOverrides: activityGroupExpansion,
                 pendingPrompts: withCards.prompts,
                 windowStartIDs: windowStartIDs,
+                quietToolRows: quietToolRows,
                 memo: presentationMemo
             )
             TableTranscriptView(
@@ -293,7 +297,8 @@ struct RemoteTranscriptPaneView: View {
                     onNearTop(near)
                 },
                 promptRail: .rail,
-                promptLensVisibility: promptLensVisibility
+                promptLensVisibility: promptLensVisibility,
+                quietToolRows: quietToolRows
             )
             .overlay(alignment: .top) {
                 RemoteTranscriptEarlierHeaderOverlay(

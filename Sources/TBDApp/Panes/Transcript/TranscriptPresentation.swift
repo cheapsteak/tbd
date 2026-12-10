@@ -46,7 +46,11 @@ enum ActivityBucket: String, CaseIterable, Hashable {
 
     /// Per-clause singular/plural pair. `mcp` names servers instead of a noun,
     /// so it never consults this.
-    func noun(count: Int) -> String {
+    ///
+    /// `quiet` is the quiet-tool-rows vocabulary, which says "command" where
+    /// the default says "shell command", as Claude Desktop does ("Ran 3
+    /// commands"); every other noun is the same in both.
+    func noun(count: Int, quiet: Bool = false) -> String {
         switch self {
         case .edit, .read: return count == 1 ? "file" : "files"
         case .search: return count == 1 ? "pattern" : "patterns"
@@ -56,6 +60,7 @@ enum ActivityBucket: String, CaseIterable, Hashable {
         case .question: return count == 1 ? "question" : "questions"
         case .context: return count == 1 ? "context injection" : "context injections"
         case .skill: return count == 1 ? "skill" : "skills"
+        case .bash where quiet: return count == 1 ? "command" : "commands"
         case .bash: return count == 1 ? "shell command" : "shell commands"
         case .mcp, .other: return count == 1 ? "tool" : "tools"
         }
@@ -67,13 +72,21 @@ enum ActivityBucket: String, CaseIterable, Hashable {
     /// `mcp` is the one irregular form: it names the servers rather than
     /// counting tools ("called github", "called github, sentry 3 times"),
     /// falling back to the regular shape if no server name could be read.
-    func clause(count: Int, running: Bool, mcpServers: [String] = []) -> String {
+    func clause(count: Int, running: Bool, mcpServers: [String] = [], quiet: Bool = false) -> String {
         let verb = running ? verbs.running : verbs.done
         if self == .mcp, !mcpServers.isEmpty {
             let names = mcpServers.joined(separator: ", ")
             return count > 1 ? "\(verb) \(names) \(count) times" : "\(verb) \(names)"
         }
-        return "\(verb) \(count) \(noun(count: count))"
+        return "\(verb) \(count) \(noun(count: count, quiet: quiet))"
+    }
+
+    /// Buckets of text injected into the conversation rather than work Claude
+    /// did: hook output, injected files, reminders, background-task
+    /// notifications, and skill bodies. The quiet-tool-rows title leaves them
+    /// out of its phrase while a group holds any tool call.
+    var isInjectedText: Bool {
+        self == .context || self == .skill
     }
 }
 
@@ -99,6 +112,12 @@ struct ActivityGroupSummary: Hashable {
     /// its prompt rail turn (`PromptOutline.work(of:)`). `itemCount` cannot
     /// serve, since it also counts reminders and skill bodies.
     let toolCallCount: Int
+    /// Whether the group was built under the quiet-tool-rows setting, which
+    /// changes `activityPhrase` and how the native cell draws the title.
+    /// Stored, so it is part of the summary's value and of its node's
+    /// `contentVersion`: the same group under the other setting is a changed
+    /// row.
+    let quiet: Bool
 
     init(
         id: String,
@@ -109,7 +128,8 @@ struct ActivityGroupSummary: Hashable {
         pendingCount: Int = 0,
         requiresResponse: Bool = false,
         isExpanded: Bool = false,
-        toolCallCount: Int = 0
+        toolCallCount: Int = 0,
+        quiet: Bool = false
     ) {
         self.id = id
         self.itemCount = itemCount
@@ -120,6 +140,7 @@ struct ActivityGroupSummary: Hashable {
         self.requiresResponse = requiresResponse
         self.isExpanded = isExpanded
         self.toolCallCount = toolCallCount
+        self.quiet = quiet
     }
 
     /// The row's whole title, in Claude Code's phrasing: "Ran 2 shell
@@ -134,11 +155,21 @@ struct ActivityGroupSummary: Hashable {
     ///
     /// Both renderers read this one property. The previous per-renderer segment
     /// assembly is what let the native and SwiftUI rows drift apart.
+    ///
+    /// Under the quiet setting the phrase counts tool calls only: the injected
+    /// buckets (`ActivityBucket.isInjectedText`) leave it whenever another
+    /// bucket is nonzero, and stay when they are all the group holds, so a
+    /// group of injected text alone still says what it is ("Included 3 context
+    /// injections"). The `bash` clause says "command" instead of "shell
+    /// command".
     var activityPhrase: String {
         let running = pendingCount > 0
-        let clauses = ActivityBucket.allCases.compactMap { bucket -> String? in
+        let nonzero = ActivityBucket.allCases.filter { (bucketCounts[$0] ?? 0) > 0 }
+        let countsToolCalls = nonzero.contains { !$0.isInjectedText }
+        let phrased = quiet && countsToolCalls ? nonzero.filter { !$0.isInjectedText } : nonzero
+        let clauses = phrased.compactMap { bucket -> String? in
             guard let count = bucketCounts[bucket], count > 0 else { return nil }
-            return bucket.clause(count: count, running: running, mcpServers: mcpServers)
+            return bucket.clause(count: count, running: running, mcpServers: mcpServers, quiet: quiet)
         }
         // Unreachable: every render-node kind maps to a bucket, so a group with
         // items always has at least one clause. Total function, not a fallback
@@ -261,11 +292,21 @@ struct TranscriptPresentation {
     /// `windowStartIDs` matters only to a pane that prepends earlier history
     /// (the remote transcript); every other caller passes nothing. See
     /// `groupKeyID(of:windowStartIDs:)` for what it changes.
+    ///
+    /// `quietToolRows` is the app's "Quieter tool rows" setting
+    /// (`AppState.quietToolRowsKey`). On, a group's title counts tool calls
+    /// only (`ActivityGroupSummary.activityPhrase`), a failed step no longer
+    /// opens its group by default, and every row shown under an open group
+    /// carries `TranscriptRenderNode.isGroupMember`. Off, the projection is
+    /// exactly the one the pane draws without the setting. It joins the memo
+    /// key. Defaulted off for the tests that build without it; the panes pass
+    /// the setting.
     nonisolated static func build(
         items: [TranscriptItem],
         expansionOverrides: [String: Bool] = [:],
         pendingPrompts: [String: PendingPromptPresentation] = [:],
         windowStartIDs: Set<String> = [],
+        quietToolRows: Bool = false,
         memo: TranscriptPresentationMemo = .shared
     ) -> TranscriptPresentation {
         memo.presentation(
@@ -273,6 +314,7 @@ struct TranscriptPresentation {
             expansionOverrides: expansionOverrides,
             pendingPrompts: pendingPrompts,
             windowStartIDs: windowStartIDs,
+            quietToolRows: quietToolRows,
             compute: compute)
     }
 
@@ -316,7 +358,8 @@ struct TranscriptPresentation {
         items: [TranscriptItem],
         expansionOverrides: [String: Bool],
         pendingPrompts: [String: PendingPromptPresentation],
-        windowStartIDs: Set<String>
+        windowStartIDs: Set<String>,
+        quietToolRows: Bool
     ) -> TranscriptPresentation {
         let baseNodes = transcriptRenderNodes(from: items, pendingPrompts: pendingPrompts)
         var projected: [TranscriptRenderNode] = []
@@ -348,7 +391,11 @@ struct TranscriptPresentation {
             let pendingCount = members.reduce(into: 0) { total, node in
                 if isPending(node) { total += 1 }
             }
-            let defaultsExpanded = requiresResponse || errorCount > 0
+            // A question needs the user's answer, so its group opens. A failed
+            // step needs nothing from them; under the quiet setting it leaves
+            // the group closed and says so in red in the title instead. The
+            // user's own open or close wins over either default.
+            let defaultsExpanded = requiresResponse || (!quietToolRows && errorCount > 0)
             let isExpanded = expansionOverrides[groupID] ?? defaultsExpanded
             let tally = activityTally(of: members)
             let toolCallCount = members.reduce(into: 0) { total, node in
@@ -363,14 +410,22 @@ struct TranscriptPresentation {
                 pendingCount: pendingCount,
                 requiresResponse: requiresResponse,
                 isExpanded: isExpanded,
-                toolCallCount: toolCallCount
+                toolCallCount: toolCallCount,
+                quiet: quietToolRows
             )
             projected.append(TranscriptRenderNode(
                 id: groupID,
                 kind: .activityGroupSummary(summary),
                 badgeUsage: nil
             ))
-            if isExpanded { projected.append(contentsOf: members) }
+            guard isExpanded else { return }
+            if quietToolRows {
+                // The quiet cell indents a row that sits under an open
+                // group's title; the mark is how it knows.
+                projected.append(contentsOf: members.map { $0.markedAsGroupMember() })
+            } else {
+                projected.append(contentsOf: members)
+            }
         }
 
         // A run of activity, flushed when a narrative bubble (or the end)
@@ -637,8 +692,8 @@ struct TranscriptPresentation {
 
 /// Size-1 memo behind `TranscriptPresentation.build`.
 ///
-/// Only the most recent `(items, expansionOverrides, pendingPrompts, windowStartIDs)` input is
-/// retained: the access pattern is a single view re-reading one session's
+/// Only the most recent `(items, expansionOverrides, pendingPrompts, windowStartIDs,
+/// quietToolRows)` input is retained: the access pattern is a single view re-reading one session's
 /// transcript many times in a row, so a deeper cache would buy nothing and pin
 /// transcript arrays alive.
 ///
@@ -662,6 +717,7 @@ final class TranscriptPresentationMemo: @unchecked Sendable {
         let expansionOverrides: [String: Bool]
         let pendingPrompts: [String: PendingPromptPresentation]
         let windowStartIDs: Set<String>
+        let quietToolRows: Bool
         let presentation: TranscriptPresentation
     }
 
@@ -675,7 +731,8 @@ final class TranscriptPresentationMemo: @unchecked Sendable {
         expansionOverrides: [String: Bool],
         pendingPrompts: [String: PendingPromptPresentation] = [:],
         windowStartIDs: Set<String> = [],
-        compute: ([TranscriptItem], [String: Bool], [String: PendingPromptPresentation], Set<String>)
+        quietToolRows: Bool = false,
+        compute: ([TranscriptItem], [String: Bool], [String: PendingPromptPresentation], Set<String>, Bool)
             -> TranscriptPresentation
     ) -> TranscriptPresentation {
         lock.lock()
@@ -689,7 +746,8 @@ final class TranscriptPresentationMemo: @unchecked Sendable {
            cached.items == items,
            cached.expansionOverrides == expansionOverrides,
            cached.pendingPrompts == pendingPrompts,
-           cached.windowStartIDs == windowStartIDs {
+           cached.windowStartIDs == windowStartIDs,
+           cached.quietToolRows == quietToolRows {
             lock.lock()
             hitCount += 1
             lock.unlock()
@@ -699,7 +757,7 @@ final class TranscriptPresentationMemo: @unchecked Sendable {
         // Computed outside the lock: two threads racing here recompute
         // independently and the loser's identical result is simply discarded,
         // which is cheaper than serializing a 70 ms projection.
-        let fresh = compute(items, expansionOverrides, pendingPrompts, windowStartIDs)
+        let fresh = compute(items, expansionOverrides, pendingPrompts, windowStartIDs, quietToolRows)
 
         lock.lock()
         entry = Entry(
@@ -707,6 +765,7 @@ final class TranscriptPresentationMemo: @unchecked Sendable {
             expansionOverrides: expansionOverrides,
             pendingPrompts: pendingPrompts,
             windowStartIDs: windowStartIDs,
+            quietToolRows: quietToolRows,
             presentation: fresh)
         missCount += 1
         lock.unlock()

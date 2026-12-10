@@ -140,6 +140,11 @@ open the existing item overlay.
 Failures never disappear behind a neutral summary. A failed group shows its error count in text
 and color and starts expanded. Items that require a human response also remain expanded.
 
+The **Quieter tool rows** setting, on by default, changes this section's defaults: a failed group
+starts collapsed with its error count in red in the title, the summary counts tool calls only, and
+the bash clause reads `ran 4 commands`. Its design is
+[`2026-12-10-quiet-tool-rows-design.md`](2026-12-10-quiet-tool-rows-design.md).
+
 Expansion is ephemeral pane state. A transcript poll preserves expansion for a group whose stable
 identity remains unchanged.
 

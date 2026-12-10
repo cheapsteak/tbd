@@ -55,6 +55,7 @@ struct GeneralSettingsTab: View {
     @Environment(AppState.self) var appState
     @AppStorage("enableNotifications") private var enableNotifications: Bool = true
     @AppStorage(AppState.enableTranscriptKey) private var enableTranscript: Bool = AppState.enableTranscriptDefault
+    @AppStorage(AppState.quietToolRowsKey) private var quietToolRows: Bool = AppState.quietToolRowsDefault
     @AppStorage(AppState.showScratchSectionKey) private var showScratchSection: Bool = true
     @AppStorage(AppState.chevronBeforeProjectNameKey)
     private var chevronBeforeProjectName: Bool = AppState.chevronBeforeProjectNameDefault
@@ -236,6 +237,8 @@ struct GeneralSettingsTab: View {
                 .help("When a turn dies on a transient API error (connection drop, server error, overload), TBD types \"continue\" after a backoff (60s, 2m, 5m, 10m) and gives up after 4 straight failures. Off by default. Auth and billing errors are never retried.")
                 Toggle("Live transcript pane", isOn: $enableTranscript)
                     .help("Show a chat-style live transcript pane for Claude sessions, following the session's conversation as it streams. On by default; turn it off to keep the pane out of new tabs.")
+                Toggle("Quieter tool rows", isOn: $quietToolRows)
+                    .help("Draw tool activity in the transcript as plain gray lines: a group's title counts only tool calls, a failed step shows as red text and leaves its group closed, and the rows inside drop their box, time and Bash or Agent prefix. Applies to the live, history and remote transcripts. Turn it off for boxed rows with times and pills.")
                 transcriptStreamingToggle
                 transcriptPromptAnswerToggle
                 Toggle("Show usage tooltip on Claude tabs", isOn: $showClaudeTabUsageTooltip)

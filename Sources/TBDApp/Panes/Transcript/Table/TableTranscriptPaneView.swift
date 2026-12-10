@@ -79,6 +79,10 @@ struct TableTranscriptPaneView: View {
     /// evict each other out of a size-1 cache.
     @State private var presentationMemo = TranscriptPresentationMemo()
 
+    /// The "Quieter tool rows" setting, read live so a change in Settings
+    /// restyles the open transcript (`AppState.quietToolRowsKey`).
+    @AppStorage(AppState.quietToolRowsKey) private var quietToolRows: Bool = AppState.quietToolRowsDefault
+
     /// One resolution memo per pane, so a streaming row's repeated re-composes
     /// cost one `stat()` per distinct token rather than one per update. Same
     /// `@State` reference-holder shape as `presentationMemo` above.
@@ -340,6 +344,7 @@ struct TableTranscriptPaneView: View {
             items: merged.items,
             expansionOverrides: activityGroupExpansion,
             pendingPrompts: merged.prompts,
+            quietToolRows: quietToolRows,
             memo: presentationMemo
         )
         // Read once per body evaluation, from the same helper the resolver
@@ -398,7 +403,8 @@ struct TableTranscriptPaneView: View {
                     // The rest arrives as an update to the table now in the
                     // window, as the backfill after a tail-first fetch does.
                     onOpenSettled: { [identity] in widenedPane = identity },
-                    promptLensVisibility: promptLensVisibility
+                    promptLensVisibility: promptLensVisibility,
+                    quietToolRows: quietToolRows
                 )
                 // Compose the terminal with its current Claude session so a session
                 // rollover within one terminal tears down and rebuilds the stateful
