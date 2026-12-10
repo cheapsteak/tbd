@@ -36,8 +36,9 @@ final class ActivityRowCellView: NSTableCellView {
         static let plainIndent: CGFloat = 32
         static let cornerRadius: CGFloat = 6
         /// Extra leading indent of a quiet row under an open group's title:
-        /// one icon column and its gap, so the row's icon starts where its
-        /// title would have, past the start of the group title.
+        /// one icon column and its gap. The group title has no icon and starts
+        /// at the leading inset, so a member's icon sits this far past it, where
+        /// an unindented row's title starts.
         static let groupMemberIndent: CGFloat = iconWidth + hStackSpacing
         /// Gap between a quiet row's title and its text badges — about one
         /// space, so "· 1 failed" reads as the end of the title.
@@ -313,8 +314,8 @@ final class ActivityRowCellView: NSTableCellView {
         }
 
         // Text badges follow a quiet title at one space's width. Ordered so
-        // the equality and the inequality never disagree: the equality goes
-        // before the gap widens, and comes after it narrows.
+        // the equality and the minimum gap never conflict: the equality is
+        // dropped before the minimum widens, and added only after it narrows.
         let quiet = presentation.style == .quiet
         let hugsTitle = quiet && !presentation.badges.isEmpty
         if !hugsTitle { badgeHugsTitle.isActive = false }
