@@ -73,11 +73,22 @@ compiled, and the choice of whether to pass it is an operator setting with a UI 
 
 ## Known risk
 
-With `--chrome`, a profile that has never set up Claude in Chrome may show a setup or permission
-screen at start-up. The operator accepted that screen. One interaction is not yet measured: a
-first message that TBD pastes into the pane waits for the `SessionStart` hook plus a one-second
-settle, and if the screen is still open then, the paste lands in it. The implementation PR checks
-this once in the live app with a profile that has never set up Chrome and records what happened.
+A logged-in profile that has never shown Claude in Chrome shows a one-time "Claude in Chrome"
+info screen when a session starts with `--chrome` ("enter to continue · esc to close"). Claude
+Code records `hasCompletedClaudeInChromeOnboarding` in that profile's `.claude.json` as soon as
+the screen appears, so each profile shows it once, ever. Measured on Claude Code 2.1.341: two
+profiles that had never shown it showed it on the first `--chrome` start and had the key set
+afterwards; a profile with no working login showed no screen.
+
+The operator accepted the screen. One interaction follows from it. A first message that TBD
+types into a new session is pasted after the `SessionStart` hook plus a one-second settle, and
+the column that holds it is cleared on the paste. If the info screen is still open then, the
+paste lands in the screen, and that message is lost rather than kept for recovery. This can
+happen at most once per profile: on the first TBD session with Chrome on, for a profile that has
+never shown the screen, and only when that session gets a typed first message. Whether the
+screen opens before or after `SessionStart` was not measured. TBD does not pre-answer this screen
+the way it pre-answers folder trust: the screen is Claude Code's notice about what Chrome access
+allows, and the operator should read it once.
 
 ## Testing
 
@@ -96,9 +107,11 @@ this once in the live app with a profile that has never set up Chrome and record
   every child process inherits it, so a `claude -p` that the session runs in a shell would try to
   connect to Chrome as well. An operator can already set it through the global env overrides
   without any new code.
-- **Writing `claudeInChromeDefaultEnabled` into each profile's `.claude.json`.** TBD would edit a
-  file that Claude Code owns and rewrites while it runs, and the change would also reach plain
-  `claude` runs outside TBD that use the same config directory.
+- **Writing `claudeInChromeDefaultEnabled` into each profile's `.claude.json`.** TBD already
+  writes that file to pre-answer folder trust, so the write itself is possible. But it would
+  replace each profile's own Chrome choice with TBD's, and "off" could then only be expressed by
+  overwriting that choice again. The flag keeps TBD's decision in TBD's config and leaves every
+  profile's own setting as the operator left it, which is what "off" falls back to.
 - **`--no-chrome` when the toggle is off.** It would override a profile whose own setting is on.
   Off means TBD does not decide, which keeps the behavior from before this change.
 - **Per-repo or per-profile overrides.** Nothing asks for them yet.
