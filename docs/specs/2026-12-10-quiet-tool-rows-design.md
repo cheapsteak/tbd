@@ -100,7 +100,10 @@ A user's own open or close of a group still wins over either default, as today.
 ### 4.5 Single rows
 
 A run of one tool call is not grouped, as today. It gets the same plain look as a row inside a
-group, without the indent.
+group, without the indent. So does every other row drawn with the activity box today: a thinking
+row, a compaction marker, a skill body, a background-task notification. One look for every
+activity row keeps one row height, so the table's height estimate stays exact for all of them.
+Subagent summaries keep their own plain style.
 
 ### 4.6 Where the code changes
 
@@ -109,7 +112,9 @@ group, without the indent.
   ones, the `bash` noun drops "shell", a failure no longer sets the default disclosure, and each
   node emitted under an open group carries a group-member mark.
 - **`ActivityRowFormatter`** – with the setting on, drops the timestamp, the Bash and Agent
-  prefix, the kind pill, and turns error and neutral pills into text runs.
+  prefix, the kind pill, and turns error and neutral pills into text badges: plain colored text
+  with no capsule. They stay badges, not title text, because the title truncates and a badge does
+  not, so a long description cannot push "failed" off the row.
 - **`ActivityRowCellView`** – a quiet chrome style: no fill, smaller insets, an inline chevron for
   a group title, and a leading indent for a group member.
 - **`TableTranscriptView`** – the activity row height follows the style, so the table's exact
