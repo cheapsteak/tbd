@@ -71,11 +71,18 @@ carries that class as `from-mode`.
 - The roster reads the setting's current value from the config store each time it lists
   sessions, and stamps every session with the class that value gives. It records no mode per
   session.
-- **A stale class fails closed.** When the operator changes the toggle while a session runs,
-  that session's real class differs from the one the roster stamps until the session restarts.
-  Claude Code holds a message whose class differs from the receiver's as `mode-mismatch` until a
-  human approves it, so a stale class delays a message and never lets one through unapproved.
-  The roster already accepts this failure for a session whose mode drifts after launch.
+- **A stale class fails closed, in both directions.** When the operator changes the toggle
+  while a session runs, that session's real class differs from the one the roster stamps until
+  the session restarts. TBD uses the stamp in one place only: as the class of the receiving
+  local session on a message coming in from a remote peer
+  (`ShadowPeerAttribution.grantedClass(forReceiver:)`). It is never attested on a message the
+  session sends; the far side stamps those with its own receiver's class. So a stale stamp
+  always differs from the real class of the session it describes: `prompting` into a session
+  still in bypass, or `bypass` into a session that prompts. Claude Code holds a message whose
+  class differs from the receiver's as `mode-mismatch` until a human approves it, so a stale
+  stamp delays a message and cannot make any receiver deliver one it would not have delivered
+  on its own. The roster already accepts this delay for a session whose mode drifts after
+  launch.
 - If the config read fails, the roster uses `Config.claudeSkipPermissionsEnabledDefault`.
 
 ## Testing

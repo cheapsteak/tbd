@@ -135,9 +135,19 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     /// the operator changed the setting runs in the old class until it starts
     /// or resumes again. The class can also drift after launch — a user can
     /// leave bypass mode mid-session, managed settings can disable it, or a
-    /// plain `claude` can be run by hand in the terminal. Either way the stamp
-    /// differs from the receiver's class, and that fails closed: the receiver
-    /// holds the message as `mode-mismatch` for a human to approve.
+    /// plain `claude` can be run by hand in the terminal.
+    ///
+    /// **A stale class fails closed in both directions, because the stamp is
+    /// only ever the receiver's.** `ShadowPeerManager` attests it on a frame
+    /// coming *into* this session, as
+    /// `ShadowPeerAttribution.grantedClass(forReceiver:)`; it is never attested
+    /// on a message this session sends, which the far side stamps with its own
+    /// receiver's class. So a stale class always differs from the real class of
+    /// the session it describes: `prompting` into a session still in bypass, or
+    /// `bypass` into a session that prompts. Claude Code holds either as
+    /// `mode-mismatch` for a human to approve. Do not "fix" the staleness by
+    /// stamping a sender's class: that is the one use that could make another
+    /// receiver deliver unprompted.
     ///
     /// A config read that fails stamps the class the shipped default gives.
     func currentPermissionClass() async -> ShadowPeerPermissionClass {
