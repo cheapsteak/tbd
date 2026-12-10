@@ -64,9 +64,10 @@ toggle already claims to do.
   neither `--dangerously-skip-permissions` nor `--chrome` (`ClaudeLaunchSettings.failSafe`), and
   logs an error that names the failed read and says the session starts with no launch flags. A
   failed read must not start a session in bypass when the operator may have turned bypass off.
-  Every other use of the config at that call site keeps its own fallback. A wake logs the error
-  only when it launches: a wake that adopts a holder that is still running starts no session and
-  logs nothing.
+  Every other use of the config at that call site keeps its own fallback. A hibernation wake logs
+  the error only when it launches: a wake that adopts a holder that is still running starts no
+  session and logs nothing. An in-place profile swap logs when it builds its command, before its
+  wake runs, so it can log for a wake that is then refused or adopts a live holder.
 
 ### The peer roster
 

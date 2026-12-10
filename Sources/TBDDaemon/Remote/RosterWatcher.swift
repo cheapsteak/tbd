@@ -193,6 +193,11 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     /// run is the one to log, and the first success after it ends the run and
     /// is the one to log as a recovery.
     ///
+    /// A run is one span of failures, whatever their cause: a different error
+    /// partway through a run is not logged again until a read succeeds. Two
+    /// listings that overlap can record out of order, which at worst delays the
+    /// recovery notice by one scan.
+    ///
     /// A class behind a lock, so every copy of the directory shares one run
     /// and concurrent listings agree on which one logs.
     final class ReadFailureRun: Sendable {
