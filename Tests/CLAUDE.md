@@ -475,8 +475,13 @@ the 60 s limit cuts the test off unattributed, and raising it to
 fast-pass suite carries a hand-written `.timeLimit`.** A wait takes its deadline
 from `TestDeadlines` (`saturatedPass` as a `Duration`, `saturatedPassSeconds` as
 a `TimeInterval`), and a suite or test hang guard takes `.fastPassBounded` —
-which `.clockDriven` is an alias of, so there is one dial. The evidence is what
-the passes' own numbers say about a small number. Measured on five **green**
+which `.clockDriven` is an alias of, so there is one dial. The SwiftLint rule
+`no_literal_time_limit_in_fast_pass` enforces the `.timeLimit` half in every
+Swift file under `Tests/` except the tier-3 target `Tests/TBDDaemonLiveTests/`,
+whose suites pin their own limit as described above, and
+`Tests/TestSupport/ClockTestSupport.swift`, which defines the shared trait.
+The evidence is what the passes' own numbers say about a small number.
+Measured on five **green**
 CI runs with pass 2 as one step: fast pass 2 (everything outside the two daemon
 targets, ~7200 tests) reported a slowest test of 67.2–94.5 s, with p90
 55–79 s and p99 66–93 s, and runner noise alone moves its tail by about twenty
