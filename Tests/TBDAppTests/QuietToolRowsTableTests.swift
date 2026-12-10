@@ -254,7 +254,7 @@ struct QuietToolRowsTableTests {
         let nodes = Self.loneRowNodes(exchanges: 20)
         let scene = TableTranscriptScene(items: [], appState: appState, nodes: nodes)
         defer { withExtendedLifetime(scene.coordinator) {} }
-        await scene.primeYielding(nodes: nodes)
+        let primedWidth = await scene.primeYielding(nodes: nodes)
         // Park at the bottom, so no layout pass realizes row 1 again.
         scene.coordinator.scrollToEnd(animated: false)
         await scene.settleYielding()
@@ -269,6 +269,14 @@ struct QuietToolRowsTableTests {
         _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: 1)
         let before = try #require(
             scene.coordinator.cachedExactHeight(for: answer), "precondition: the answer is measured exactly")
+        #expect(scene.tableView.bounds.width == primedWidth,
+                "the column width moved, so the setting change took the width-change branch")
+        // Row 0 is the user's prompt: a bubble the setting must not touch.
+        let prompt = nodes[0]
+        #expect(!Self.isAssistantMessage(prompt), "precondition: row 0 is the user's prompt")
+        _ = scene.coordinator.tableView(scene.tableView, viewFor: nil, row: 0)
+        let promptBefore = try #require(
+            scene.coordinator.cachedExactHeight(for: prompt), "precondition: the prompt is measured exactly")
 
         scene.coordinator.update(
             nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
@@ -277,6 +285,9 @@ struct QuietToolRowsTableTests {
             scene.coordinator.cachedExactHeight(for: answer), "the answer fell back to an estimate")
         #expect(abs((before - quiet) - 16) <= 0.01, "off \(before), quiet \(quiet)")
         #expect(scene.coordinator.tableView(scene.tableView, heightOfRow: 1) == quiet)
+        let promptQuiet = try #require(
+            scene.coordinator.cachedExactHeight(for: prompt), "the prompt fell back to an estimate")
+        #expect(abs(promptQuiet - promptBefore) <= 0.01, "off \(promptBefore), quiet \(promptQuiet)")
 
         scene.coordinator.update(
             nodes: nodes, atBottom: .constant(true), activityToggleToken: 0, linkRoot: "",
@@ -284,6 +295,9 @@ struct QuietToolRowsTableTests {
         let plain = try #require(
             scene.coordinator.cachedExactHeight(for: answer), "the answer fell back to an estimate")
         #expect(abs(plain - before) <= 0.01, "off \(before), off again \(plain)")
+        let promptPlain = try #require(
+            scene.coordinator.cachedExactHeight(for: prompt), "the prompt fell back to an estimate")
+        #expect(abs(promptPlain - promptBefore) <= 0.01, "off \(promptBefore), off again \(promptPlain)")
         await scene.settleYielding()
     }
 
@@ -449,7 +463,16 @@ struct QuietToolRowsTableTests {
                             source: "PostToolUse:Bash"),
             .assistantText(id: "a2", text: "One more check.", timestamp: nil, usage: nil),
             succeeded("lone-bash", "Bash", #"{"command":"make test","description":"Run the tests"}"#),
-            .assistantText(id: "a3", text: "All green.", timestamp: nil, usage: nil)
+            .assistantText(id: "a3", text: "All green.", timestamp: nil, usage: nil),
+            // A peer draws a bubble and a header line, so the setting must leave its
+            // height alone; a restyle that took it for Claude's message would drop
+            // its padding and its header budget.
+            .peerMessage(
+                id: "peer1",
+                sender: PeerSender(
+                    name: "Acme Deploy Watch", from: "uds:/tmp/cc-socks/4242.sock", verified: true, pid: 4242),
+                text: "Deploy finished on acme-prod; the release note is waiting.",
+                deliveredPayload: nil, timestamp: nil)
         ]
     }
 
