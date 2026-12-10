@@ -347,7 +347,7 @@ struct MarkdownStylesheetTests {
         // this one treats a missing event as event loss, not as something to
         // retry.
         //
-        // `attemptWindow` is a discriminator, not a hang guard — the same
+        // `attemptWindow` is a registration retry window, not a hang guard — the same
         // exception `FileWatcherTests`' `attemptWindow` takes: it decides when a
         // probe counts as lost to the race and earns another write. It cannot
         // decide that nothing arrived, though: a `Task` created by any probe's
