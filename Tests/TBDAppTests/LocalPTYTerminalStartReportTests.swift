@@ -120,7 +120,10 @@ private struct StartWentUnreported: Error, CustomStringConvertible {
 /// all — every statement is synchronous main-isolated work — so the suite-wide
 /// annotation costs exactly the one main acquisition a `MainActor.run` would.
 /// The one exception is the unavailable-engine test, which awaits a report
-/// that arrives on the next main-queue turn, under a time limit.
+/// that production posts to the main queue. It takes the pass's shared hang
+/// guard, `.fastPassBounded`, because a time limit on a `@MainActor` test
+/// counts the wait for the main actor, and that wait is set by the pass's
+/// population rather than by this test.
 @MainActor
 @Suite("Local PTY start report")
 struct LocalPTYTerminalStartReportTests {
@@ -227,8 +230,16 @@ struct LocalPTYTerminalStartReportTests {
     /// `start`. The host still has to say so, or a sign-in sheet or an attach
     /// pane waiting on the exit never moves on. Needs no Metal device, because
     /// the factory's failure is handed in.
+    ///
+    /// A time limit on a `@MainActor` test counts the wait for the body to get
+    /// the main actor at all, and for each later turn the body needs: here the
+    /// block production posts with `DispatchQueue.main.async`, the resume, and
+    /// the final yield. That wait is set by the pass's population, not by this
+    /// test, so the test takes the pass's shared guard. The synchronous test
+    /// above, which awaits nothing, reports nearly the same time in a loaded
+    /// whole-pass run, which is how that time is known to be queue wait.
     @Test("an engine that cannot start reports one exit with no status and shows the placard",
-          .timeLimit(.minutes(1)))
+          .fastPassBounded)
     func unavailableEngineReportsAnExit() async throws {
         let reports = ExitReports()
         var view: NSView?
