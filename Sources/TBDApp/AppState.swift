@@ -5273,6 +5273,14 @@ final class AppState {
     /// The one default for `quietToolRowsKey`. On. An unset key follows this
     /// constant, so changing it reaches everyone who never touched the
     /// toggle, and an explicit choice survives the change.
+    ///
+    /// Maintainer sign-off: default-ON departs from the rule that a change
+    /// which folds or hides existing transcript rows ships off first. The
+    /// repository owner chose it in design review, because the change
+    /// destroys nothing (every row stays one click away, detail overlays are
+    /// unchanged), acts on no session, and this toggle is the off switch from
+    /// the first release. See the spec's Rollout section. Do not flip this to
+    /// `false` as a "soak" without the owner's decision.
     static let quietToolRowsDefault = true
 
     /// Read of the quiet-tool-rows toggle for non-View callers. An unset key
