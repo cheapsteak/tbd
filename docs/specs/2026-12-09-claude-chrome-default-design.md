@@ -62,10 +62,15 @@ apply. The default is on because the operator asked for Chrome in every session.
   leaves it out does not compile. When it is true, the builder adds ` --chrome` to both Claude
   branches, `claude --resume …` and `claude --session-id …`. It never adds the flag to the `cmd`
   or `shellFallback` branches, which are not Claude.
-- Each call site that builds a Claude command passes `config.claudeChromeEnabled`. A call site
-  whose config read can fail passes `Config.claudeChromeEnabledDefault` when it fails, as it
-  does for `autoTrustWorktrees`. Before it builds the Claude command, it also logs an error that
-  names the failed read and the launch defaults the spawn used.
+- Each call site that builds a Claude command passes `config.claudeChromeEnabled`, read
+  together with the skip-permissions setting as `ClaudeLaunchSettings`.
+- **A failed config read adds no launch flag.** A spawn path that cannot read config passes
+  neither `--chrome` nor `--dangerously-skip-permissions` (`ClaudeLaunchSettings.failSafe`), and
+  logs an error that names the failed read and says the session starts with no launch flags. The
+  read cannot tell what the operator chose, and a failed read must not start a session in bypass
+  the operator may have turned off; without `--chrome`, each profile's own "Enabled by default"
+  setting decides, as it does when the toggle is off. Every other use of the config at that call
+  site keeps its own fallback.
 
 ### Placement
 
@@ -99,6 +104,8 @@ allows, and the operator should read it once.
 
 - **Builder:** on adds `--chrome` to the fresh and the resume command; off adds nothing; the
   `cmd` and `shellFallback` branches never carry it, on or off.
+- **Spawn paths:** each path that starts a Claude session carries `--chrome` exactly when the
+  setting resolves on, and a path whose config read fails carries neither launch flag.
 - **Config:** the three states stay distinct. A row written before the migration reads NULL and
   resolves to on. An explicit `false` survives a change to `Config.claudeChromeEnabledDefault`,
   while NULL follows it.
