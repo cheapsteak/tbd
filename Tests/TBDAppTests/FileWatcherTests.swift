@@ -7,23 +7,54 @@ import Testing
 import TBDShared
 import TestSupport
 
-/// Tier 2 throughout: a real temp file and a real `DispatchSource` deliver the
-/// *event*, so this suite exercises the production kqueue path. What is virtual
-/// is the *timer* — `FileWatcher` takes `clock: any Clock<Duration>`, so the
-/// 150 ms debounce and the 50 ms re-open delay are asserted at exact virtual
-/// boundaries instead of being waited out on a loaded runner.
+/// Tier 2 throughout: `FileWatcher` runs against the real file system — a
+/// real `open`, and a real `DispatchSource` on every path that exists. What
+/// is virtual, wherever a test injects a clock, is the *timer* —
+/// `FileWatcher` takes `clock: any Clock<Duration>`, so the 150 ms debounce
+/// and the 50 ms re-open delay are asserted at exact virtual boundaries
+/// instead of being waited out on a loaded runner. Those tests inject an
+/// `EventDrivenTestClock` (wrapped, see `RecordingClock`) and never look at
+/// wall time for the behaviour under test.
 ///
-/// Two deliberate splits:
+/// The tests split by where their *events* come from, because an exact
+/// boundary on a virtual clock cannot be asserted on top of real kernel
+/// events:
 ///
-/// - The debounce/re-open tests inject an `EventDrivenTestClock` (wrapped, see
-///   `RecordingClock`) and never look at wall time for the behaviour under test.
-/// - The lifecycle tests construct `FileWatcher()` with **no clock argument**.
-///   That is deliberate, but it is *not* proof that the production default is
-///   wired: none of them ever writes to the watched file, so none of them
-///   reaches `clock.sleep`, and swapping the production default for a
-///   virtual clock would leave all four green.
-///   `defaultClockDeliversOneRealDebouncedNotification` is the single test that
-///   closes that hole — default clock, a real write, a real ~150 ms wait.
+/// - **Boundary tests** – `writesWithinOneWindowCollapseToOneNotification`,
+///   `nothingFiresUntilTheFullIntervalElapsed`, `lateWriteRestartsTheWindow`,
+///   `separatedWritesNotifyTwice`, `reopenLandsOnlyAfterTheReopenDelay` and
+///   `terminationWithAPendingDebounceStillClosesTheFD`. Each opens a real file
+///   and a real dispatch source, so `open`, `resume` and teardown are real,
+///   but receives its events through the fixture's `deliver`
+///   (`FileWatcher.changesAndEventDelivery(for:)`, DEBUG only), which runs
+///   the stream's event handler synchronously on the stream's own queue. Why
+///   not real writes: a kernel event's delivery cannot be awaited. One
+///   `write(2)` usually reaches the handler as two invocations (`.write`,
+///   then `.extend`), nothing a test does after the write returns can prove
+///   the second has been handled, and one handled after the test has moved
+///   virtual time arms its timer from the later time. The expected deadline
+///   then passes with no notification, or a notification too many lands
+///   after it. CI recorded both: `lateWriteRestartsTheWindow` saw no
+///   notification at its restarted deadline, and `separatedWritesNotifyTwice`
+///   saw three notifications where two were due (#1605). `deliver` returns
+///   once the handler has finished, so no event can be late.
+/// - **Real-event tests** – `atomicSaveReopensAndKeepsStreamLive`, where a
+///   real write reaches the debounce on a virtual clock and a real `rename(2)`
+///   over the watched path re-opens it with the stream staying live; and
+///   `defaultClockDeliversOneRealDebouncedNotification`, where a real write
+///   reaches the debounce on the production default clock. Neither asserts
+///   an exact boundary. `atomicSaveReopensAndKeepsStreamLive` asserts only
+///   what stays true however late an event lands, and no notification count.
+///   `defaultClockDeliversOneRealDebouncedNotification` waits for the first
+///   notification on the real clock; its `== 1` read fails if a second has
+///   already landed by then, and nothing bounds one that lands later.
+/// - **Lifecycle tests** – these construct `FileWatcher()` with **no clock
+///   argument**. That is deliberate, but it is *not* proof that the
+///   production default is wired: none of them ever writes to the watched
+///   file, so none of them reaches `clock.sleep`, and swapping the production
+///   default for a virtual clock would leave all four green.
+///   `defaultClockDeliversOneRealDebouncedNotification` is the single test
+///   that closes that hole — default clock, a real write, a real ~150 ms wait.
 ///
 /// The lifecycle assertions read DEBUG counters keyed by the watched path
 /// (`liveStreamCount(forPath:)`, `closedFDCount(forPath:)`), and every test
@@ -44,10 +75,11 @@ import TestSupport
 ///
 /// `EventDrivenTestClock.advance` does not yield: when it returns, a resumed
 /// debounce or re-open task has not yet run its post-sleep code. So every
-/// positive read after an advance is a bounded `poll`, and every negative read
-/// ("nothing notified yet", "nothing else notified") is preceded by `settle()`,
-/// which hands the executor back so a yield that *would* land gets the chance
-/// to before the counter is read.
+/// positive read after an advance is bounded — a `poll`, or `stepUntil`'s
+/// own watch of its condition — and every negative read of the notification
+/// count ("nothing notified yet", "nothing else notified") is preceded by
+/// `settle()`, which hands the executor back so a yield that *would* land
+/// gets the chance to before the counter is read.
 ///
 /// ## Deadline budget
 ///
@@ -55,14 +87,24 @@ import TestSupport
 /// path exits on its first probe (whole suite: ~0.6 s locally), and only a
 /// genuinely broken watcher pays a deadline. A hang guard being *slow to fire*
 /// is the property that distinguishes it from a wall-clock tolerance window,
-/// which assertion-hygiene rule 2 forbids. Two tiers:
+/// which assertion-hygiene rule 2 forbids. The waits:
 ///
-/// | Guard | Value | What it waits on |
-/// |---|---|---|
-/// | `poll` / `writeUntilArmed` default | `TestDeadlines.saturatedPass` | task scheduling, `AsyncStream` delivery, `clock.sleep` entry |
-/// | `fdCloseTimeout` | `TestDeadlines.saturatedPass` | `close(fd)` in a GCD **cancel handler on the stream's serial utility-QoS queue** |
-/// | `requireAdvanceWhenArmed` | 45 s | the clock's default arming guard; the arm is one hop from the recorded entry to `sleep` |
-/// | `writeUntilArmed`'s `attemptWindow` | 4 s | **not a guard** — the threshold that decides "the event is gone" |
+/// - **`poll` and `writeUntilArmed`** – `TestDeadlines.saturatedPass`: task
+///   scheduling, `AsyncStream` delivery, `clock.sleep` entry.
+/// - **`fdCloseTimeout`** – `TestDeadlines.saturatedPass`: `close(fd)` in a
+///   GCD **cancel handler on the stream's serial utility-QoS queue**.
+/// - **An arming wait right after `deliver`** –
+///   `TestDeadlines.saturatedPass`: the timer task the handler created is an
+///   unstructured `Task`, which has to be given a thread before it reaches
+///   `sleep`.
+/// - **Each `stepUntil` arming wait** – `TestDeadlines.saturatedPass`: a
+///   real event's timer task reaching `sleep`, or, once nothing re-arms, the
+///   awaited effect landing through the `@MainActor` consumer or the
+///   utility-QoS cancel handler.
+/// - **Any other arming wait** – the clock's 45 s default: the arm is at
+///   most one hop from an entry to `sleep` the test has already seen.
+/// - **`writeUntilArmed`'s `attemptWindow`** – 4 s, and **not a guard**: the
+///   threshold that decides "the event is gone".
 ///
 /// **The criterion these are sized against** is: the FIRST guard to fire must
 /// get its named diagnostic out inside `.clockDriven`'s 300 s per-test limit,
@@ -71,28 +113,27 @@ import TestSupport
 /// deadline = well under half the limit, for every test here.
 ///
 /// It is deliberately *not* "the sum of every deadline in a test stays under
-/// the limit". That framing was unachievable when the limit was 60 s and
-/// `ClockTestSupport`'s handshake guard was 15 s used 2–3× per test; it is a
-/// weak criterion rather than a wrong one, and it is not what these values are
-/// sized against. Several of the deeper tests here — `atomicSaveReopensAndKeepsStreamLive`
-/// chains three armed writes, three handshake guards, three polls and an FD
-/// wait — have a paper cascade well past 300 s. That is consistent with the
-/// invariant `.clockDriven`'s own doc comment states: only a test that is *already*
-/// failing walks a full chain of timeouts, and its first guard has recorded a
-/// named diagnostic before the limit can truncate anything.
+/// the limit": that is a weak criterion rather than a wrong one, and no value
+/// here is sized against it. Several tests here have a paper cascade well
+/// past 300 s — `atomicSaveReopensAndKeepsStreamLive` chains two armed writes
+/// and three `stepUntil` calls, every step of which carries its own arming
+/// guard. That is consistent with the invariant `.clockDriven`'s own doc
+/// comment states: only a test that is *already* failing walks a full chain
+/// of timeouts, and its first guard has recorded a named diagnostic before
+/// the limit can truncate anything.
 ///
-/// **Why the guards are one shared constant rather than derived numbers.**
-/// They used to be 8 s and 25 s, each fitted to a per-test sum against a 60 s
-/// limit. Both were below the fast pass's healthy per-test latency: a hang
-/// guard there is not competing with the work it watches but with a scheduler
-/// running ~5000 tests on three threads, and a guard that fires on a green run
-/// reports a scheduler, not a watcher. The
-/// value is therefore `TestDeadlines.saturatedPass`, derived from that pass's
-/// measured latency in one place
-/// (`Tests/TestSupport/BoundedGateSupport.swift`) and re-derived in one place
-/// when the population moves. `attemptWindow` deliberately keeps its own 4 s:
-/// it is not a guard but the discriminator between "slow" and "lost", i.e. the
-/// assertion itself.
+/// **Why this suite's guards are one shared constant rather than numbers
+/// fitted per test.** A guard fitted to a per-test sum comes out below the
+/// fast pass's healthy per-test latency — measured: 8 s and 25 s, fitted
+/// against a 60 s limit, both sat below it. A hang guard there is not
+/// competing with the work it watches but with a scheduler running ~5000
+/// tests on three threads, and a guard that fires on a green run reports a
+/// scheduler, not a watcher. The value is therefore
+/// `TestDeadlines.saturatedPass`, derived from that pass's measured latency
+/// in one place (`Tests/TestSupport/BoundedGateSupport.swift`) and re-derived
+/// in one place when the population moves. `attemptWindow` deliberately keeps
+/// its own 4 s: it is not a guard but the discriminator between "slow" and
+/// "lost", i.e. the assertion itself.
 @MainActor
 @Suite("FileWatcher", .clockDriven)
 struct FileWatcherTests {
@@ -141,7 +182,7 @@ struct FileWatcherTests {
         let firstPath = first.path
         let secondPath = second.path
 
-        // `AsyncStream` runs its build closure during `init`, so both streams
+        // `changes(for:)` counts its stream before it returns, so both streams
         // are counted before either consumer starts.
         let firstStream = FileWatcher().changes(for: firstPath)
         let secondStream = FileWatcher().changes(for: secondPath)
@@ -274,21 +315,46 @@ struct FileWatcherTests {
         #expect(closed == 0, "open() failed, so no dispatch source and no FD to close")
     }
 
-    // MARK: - Debounce (tier 2: real FS event, virtual timer)
+    // MARK: - Boundaries (tier 2: real file and source, events delivered directly, virtual timer)
 
     /// Tier 2. Several writes inside one window collapse to a single
     /// notification, and it lands only at the full `debounceInterval`.
     ///
-    /// No virtual time elapses between the writes, so every one of them arms
-    /// its timer at the same virtual deadline — which is exactly what makes the
-    /// boundary assertion below unambiguous. (`writeUntilArmed` may itself
-    /// write more than once; extra writes inside the same window are more of
-    /// the input this test collapses, not a confound.)
+    /// Three `.write` events are delivered with no virtual time between them,
+    /// so every replacement timer is armed at the same virtual deadline, which
+    /// is what makes the boundary assertions below unambiguous. Each `deliver`
+    /// returns once the handler has cancelled the timer it supersedes and
+    /// created its replacement, so no event can be handled after virtual time
+    /// moves.
+    ///
+    /// "Exactly one timer is pending" is pinned on the clock's ledger rather
+    /// than read off the notification count, because three yields at one
+    /// instant can coalesce in the `.bufferingNewest(1)` stream into fewer
+    /// elements. `armed.count == 3` means every timer task has entered `sleep`
+    /// (`RecordingClock` records on entry, a cancelled task's included), and
+    /// the arming wait after it means the surviving timer has registered.
+    /// Under correct code `sleeperCount` is then exactly 1: cancelling a task
+    /// that is sleeping on the clock removes its sleeper before `cancel()`
+    /// returns, and a task cancelled before it ran throws at its entry to
+    /// `sleep` without registering. If superseded timers were never cancelled
+    /// it reads more than 1, usually 3: a superseded task that has recorded
+    /// its entry but not yet registered when the read happens is not counted,
+    /// so it can read 2.
     @Test func writesWithinOneWindowCollapseToOneNotification() async throws {
         try await Self.withWatchedFile { f in
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
-            await Self.writeUntilArmed(f)
-            await Self.writeUntilArmed(f)
+            f.deliver(.write)
+            f.deliver(.write)
+            f.deliver(.write)
+
+            await Self.poll("all three timer tasks entered sleep",
+                            observing: { f.armed.count }) { $0 == 3 }
+            try await f.clock.requireSleeperArmed()
+            // `settle()` before the read gives a sleeper that registers late its
+            // turn, so extra pending timers show here rather than slipping past.
+            await settle()
+            let pending = f.clock.sleeperCount
+            #expect(pending == 1,
+                    "three writes in one window must leave exactly one timer pending: observed \(pending)")
 
             // Discriminating by TIMING, not by yield count: `continuation.yield()`
             // has two producers — the debounce task and `performReopen()` on a
@@ -296,22 +362,23 @@ struct FileWatcherTests {
             // to pass. 150 ms is the debounce, 50 ms the re-open; landing on the
             // 150 ms boundary is what pins the producer.
             //
-            // The early and the confirming assertion cover two DIFFERENT
-            // production defects — they are not one belt and one brace:
+            // The early assertion below and the ledger read above cover two
+            // DIFFERENT production defects — they are not one belt and one brace:
             //
             // - Delete `scheduleDebouncedNotify`'s `Task.isCancelled` guard and
-            //   the EARLY assertion below goes red. Cancelling a task suspended
-            //   on a clock resumes it with `CancellationError` at `cancel()`
-            //   time and removes its suspension, so the two superseded sleeps
-            //   resume during the second and third `writeUntilArmed` above — no
-            //   advance involved. `try?` swallows the error, `yieldIfActive()`
-            //   finds the stream still live, and the stale yields land before
-            //   virtual time has moved at all.
+            //   the EARLY assertion below goes red. The first two tasks are often
+            //   cancelled before they ever run, so their `sleep` throws at entry;
+            //   one that was already sleeping is resumed with `CancellationError`
+            //   at `cancel()` time instead. Either way `try?` swallows the error,
+            //   so the guard is the only thing that stops the task: without it
+            //   `yieldIfActive()` finds the stream still live, and the stale
+            //   yields land before virtual time has moved at all.
             // - Delete `i.debounceTask?.cancel()` instead — never cancel a
             //   superseded debounce — and the early assertion stays green: all
-            //   three sleeps simply run to the same virtual deadline. The
-            //   CONFIRMING re-assertion at the bottom is what reddens then, and
-            //   that is the mutation it was measured against.
+            //   three sleeps simply run to the same virtual deadline. The ledger
+            //   read above is what reddens then. The confirming re-assertion at
+            //   the bottom is not relied on for this one, because the three
+            //   yields land at one instant and can coalesce into one element.
             //
             // `settle()` before each negative read: `advance` does not yield, so
             // a yield that would land has to be given the executor first, or the
@@ -346,12 +413,17 @@ struct FileWatcherTests {
 
     /// Tier 2. The boundary assertion no wall-clock test can express: nothing
     /// fires at `debounceInterval - 1ms`, and the notification lands on the
-    /// very next millisecond.
+    /// very next millisecond. One event, delivered directly, so its timer is
+    /// the only one, armed at virtual zero.
     @Test func nothingFiresUntilTheFullIntervalElapsed() async throws {
         try await Self.withWatchedFile { f in
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
+            f.deliver(.write)
 
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval - .milliseconds(1))
+            // The timer task `deliver` created is unstructured and still has to
+            // be given a thread before it reaches `sleep`, hence the
+            // saturated-pass guard (see the suite header's deadline budget).
+            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval - .milliseconds(1),
+                                                      timeout: TestDeadlines.saturatedPass)
             await settle()
             #expect(f.yields.count == 0, "the debounce must not fire early")
 
@@ -376,33 +448,37 @@ struct FileWatcherTests {
     /// pending deadline and arms a fresh one, so the *original* deadline must
     /// pass without a notification.
     ///
-    /// The second `writeUntilArmed` is what makes this sound rather than
-    /// hopeful: it waits until a *new* sleep is armed, at the restarted
-    /// deadline, before the advance below crosses the original one. Production
-    /// cancels the pending timer before it creates the replacement, in one
-    /// critical section, so if the arm the test saw was recorded by the late
-    /// write's replacement timer, the original timer was cancelled before that
-    /// arm, however late the dispatch queue's thread handled the write. Virtual
-    /// time is still short of the original deadline then, so the original
-    /// timer has not passed its guard and cannot notify. Returning does not
-    /// prove that the arm it saw is that timer's, nor that every event the late
-    /// write produced has been handled; `writeUntilArmed` explains both. Either
-    /// gap would fail RED here, not pass silently.
+    /// The second `deliver` returns once the handler has cancelled the
+    /// original timer and created its replacement. Cancelling a task that is
+    /// sleeping on the clock removes its sleeper from the ledger before
+    /// `cancel()` returns, so the arming wait that follows can be satisfied
+    /// only by the replacement, which reads virtual 100 and sleeps until 250.
+    /// The advance after it then crosses the original deadline (150) with
+    /// that timer already gone. Each of two production defects reddens the
+    /// negative read that follows that advance:
+    ///
+    /// - Delete `i.debounceTask?.cancel()` and the original stays in the
+    ///   ledger, satisfies the arming wait, and fires on that advance.
+    /// - Delete the `Task.isCancelled` guard and the cancelled original,
+    ///   resumed with a `CancellationError` that `try?` swallows, notifies at
+    ///   once.
     @Test func lateWriteRestartsTheWindow() async throws {
         try await Self.withWatchedFile { f in
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
-            try await f.clock.requireAdvanceWhenArmed(by: .milliseconds(100))
+            f.deliver(.write)
+            try await f.clock.requireAdvanceWhenArmed(by: .milliseconds(100),
+                                                      timeout: TestDeadlines.saturatedPass)
             await settle()
             #expect(f.yields.count == 0)
 
-            await Self.writeUntilArmed(f)
+            f.deliver(.write)
 
             // Now at virtual 100 with a deadline at 250. Advancing 149 crosses
             // the ORIGINAL deadline (150) — if the window had not restarted,
             // this is where the stale notification would land. `advance` does
             // not run the woken task, so `settle()` gives a stale fire its turn
             // before the negative read; without it the read passes vacuously.
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval - .milliseconds(1))
+            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval - .milliseconds(1),
+                                                      timeout: TestDeadlines.saturatedPass)
             await settle()
             #expect(f.yields.count == 0, "the superseded deadline must not fire")
 
@@ -428,24 +504,30 @@ struct FileWatcherTests {
     /// elements the only observable ordering is *when* each arrives, so the
     /// per-window assertions below are the ordering assertion: the count is 1
     /// after the first window closes and 2 after the second.
+    ///
+    /// One event per window, delivered directly, so no event can be handled
+    /// late and arm a timer the test did not ask for: each window holds
+    /// exactly one timer, and the counts are exact.
     @Test func separatedWritesNotifyTwice() async throws {
         try await Self.withWatchedFile { f in
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval)
+            f.deliver(.write)
+            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval,
+                                                      timeout: TestDeadlines.saturatedPass)
             await Self.poll("first window notified",
                             observing: { f.yields.count }) { $0 == 1 }
 
-            await Self.writeUntilArmed(f)
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval)
+            f.deliver(.write)
+            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval,
+                                                      timeout: TestDeadlines.saturatedPass)
             await Self.poll("second window notified",
                             observing: { f.yields.count }) { $0 == 2 }
 
             // Confirming advance, same reason as the sibling debounce tests:
             // `poll` exits on the first read that satisfies it, so on its own it
-            // proves only "at least two" — a notify-per-write regression would
-            // pass through 2 on its way to 3+. Plain `advance(by:)` deliberately:
-            // both windows have fired, no sleeper is registered, and
-            // `requireAdvanceWhenArmed` would throw `NoSleeperArmed`.
+            // proves only "at least two" — a timer that re-armed after it fired
+            // would pass through 2 on its way to 3. Plain `advance(by:)`
+            // deliberately: both windows have fired, no sleeper is registered,
+            // and `requireAdvanceWhenArmed` would throw `NoSleeperArmed`.
             await f.clock.advance(by: FileWatcher.debounceInterval)
             await settle()
             let settled = f.yields.count
@@ -454,66 +536,67 @@ struct FileWatcherTests {
         }
     }
 
-    /// Tier 2. Atomic save: `rename(2)` a different file over the watched path.
-    /// The watched inode is unlinked, so the source reports `.delete`, and the
-    /// watcher re-opens the path after `reopenDelay` — 50 ms, not 150 ms, which
-    /// is what distinguishes the re-open producer of `yield()` from the
-    /// debounce producer.
-    @Test func atomicSaveReopensAndKeepsStreamLive() async throws {
+    /// Tier 2. A `.delete` on the watched inode, which is what an atomic
+    /// save's `rename(2)` reports, re-opens the path after `reopenDelay` and
+    /// notifies once: nothing at 49 ms, one notification at 50 ms. 50 ms, not
+    /// the debounce's 150 ms, is what tells the re-open producer of `yield()`
+    /// from the debounce producer, so this boundary is the producer
+    /// assertion.
+    ///
+    /// The event is delivered directly and the file is not renamed: the
+    /// watcher re-opens the same path, which still names the same file. The
+    /// re-open replaces the first dispatch source, whose cancel handler closes
+    /// its FD, so exactly one FD has closed for the path. A real rename is
+    /// covered, for liveness, by `atomicSaveReopensAndKeepsStreamLive`.
+    ///
+    /// The confirming advance spans a full debounce window rather than one
+    /// `reopenDelay`, for a `.delete` that also arms a debounce timer (delete
+    /// the `return` after `scheduleReopen()` in `handleEvent`). If the re-open
+    /// task has registered by the first advance, that debounce timer fires
+    /// inside the confirming window and the count reads 2; an advance of one
+    /// `reopenDelay` would stop short of it. If only the debounce task has
+    /// registered by then, the re-open arms from the later virtual time and
+    /// the boundary poll is what fails.
+    @Test func reopenLandsOnlyAfterTheReopenDelay() async throws {
         try await Self.withWatchedFile { f in
-            // Warm-up: prove the dispatch source is registered and delivering
-            // before the rename. `DispatchSource.resume()` registers its kqueue
-            // filter asynchronously, and unlike a write a rename cannot be
-            // retried against the same temp file, so liveness is established
-            // first rather than assumed.
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval)
-            await Self.poll("watcher is live before the rename",
-                            observing: { f.yields.count }) { $0 == 1 }
+            f.deliver(.delete)
 
-            let replacement = Self.makeTempFile(contents: "replaced")
-            defer { try? FileManager.default.removeItem(at: replacement) }
-            // Hoisted out of `#expect` so the String-to-C-pointer conversion
-            // stays in a plain call argument position.
-            let renamed = rename(replacement.path, f.path)
-            #expect(renamed == 0, "rename(2) over the watched path failed: errno=\(errno)")
-
-            // The rename's `.delete` event arms the re-open sleep; the strict
-            // wait is what establishes the event was delivered. `settle()` then
-            // gives an early re-open its turn before the negative read.
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.reopenDelay - .milliseconds(1))
+            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.reopenDelay - .milliseconds(1),
+                                                      timeout: TestDeadlines.saturatedPass)
             await settle()
-            #expect(f.yields.count == 1, "the re-open must not land before reopenDelay")
+            #expect(f.yields.count == 0, "the re-open must not land before reopenDelay")
 
             await f.clock.advance(by: .milliseconds(1))
-            await Self.poll("re-open notified",
-                            observing: { f.yields.count }) { $0 == 2 }
-            // The previous epoch's source is cancelled by the re-open, so its
-            // FD is closed — the "we never leak" half of the atomic-save story.
-            // It is the only FD this path has closed so far: the warm-up wrote,
-            // and a write never re-opens. Utility-QoS cancel handler, so the
-            // long deadline: load-tolerant, not load-independent.
-            await Self.poll("the pre-rename FD was closed, and only it",
+            await Self.poll("the re-open notified on its boundary",
+                            observing: { f.yields.count }) { $0 == 1 }
+            // `performReopen()` cancels the first source, so its FD is closed —
+            // the "we never leak" half of the atomic-save story. The second
+            // source stays open until teardown, so this one is the only FD
+            // closed. Utility-QoS cancel handler, so the long deadline:
+            // load-tolerant, not load-independent.
+            await Self.poll("the first source's FD was closed, and only it",
                             timeout: Self.fdCloseTimeout,
                             observing: { FileWatcher.closedFDCount(forPath: f.path) }) { $0 == 1 }
 
-            // Still live: a write to the re-opened inode still debounces.
-            // `firstWriteAfterResume: true` because `performReopen()` built and
-            // resumed a BRAND NEW dispatch source, so the asynchronous kqueue
-            // registration race genuinely applies again — this is the one place
-            // in the suite where a retry is legitimately silent rather than
-            // reported as event loss.
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
-            try await f.clock.requireAdvanceWhenArmed(by: FileWatcher.debounceInterval)
-            await Self.poll("re-opened stream still debounces",
-                            observing: { f.yields.count }) { $0 == 3 }
+            // Confirming advance: `poll` exits on its first satisfying read, so
+            // on its own it cannot rule out a second notification. Plain
+            // `advance(by:)` deliberately: the re-open has fired, no sleeper is
+            // registered, and `requireAdvanceWhenArmed` would throw
+            // `NoSleeperArmed`.
+            await f.clock.advance(by: FileWatcher.debounceInterval)
+            await settle()
+            let settled = f.yields.count
+            #expect(settled == 1,
+                    "one re-open must notify exactly once: observed \(settled)")
         }
     }
 
     /// Tier 2. Teardown while a debounce timer is **armed and pending** must
     /// still complete: `onTermination` runs (live count back to zero) and the
-    /// dispatch source's cancel handler closes the FD.
-    /// `closedFDCount(forPath:)` is the load-bearing half — deleting
+    /// dispatch source's cancel handler closes the FD. `deliver` and the
+    /// arming wait after it establish that state exactly: the timer is
+    /// registered on the clock, and virtual time never moves, so it cannot
+    /// have fired. `closedFDCount(forPath:)` is the load-bearing half — deleting
     /// `src?.cancel()` from `terminate()` reddens it while leaving the live
     /// count green, since that counter is decremented on a line independent of
     /// `box.terminate()`.
@@ -529,7 +612,8 @@ struct FileWatcherTests {
     /// which is out of scope here.
     @Test func terminationWithAPendingDebounceStillClosesTheFD() async throws {
         try await Self.withWatchedFile { f in
-            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
+            f.deliver(.write)
+            try await f.clock.requireSleeperArmed(timeout: TestDeadlines.saturatedPass)
 
             f.consumer.cancel()
             _ = await f.consumer.value
@@ -544,11 +628,95 @@ struct FileWatcherTests {
         }
     }
 
+    // MARK: - Real kernel events (tier 2: real write and rename, virtual timer, liveness only)
+
+    /// Tier 2 on real kernel events. Atomic save: `rename(2)` a different file
+    /// over the watched path. The watched inode is unlinked, so the source
+    /// reports `.delete`; the watcher re-opens the path, which closes the
+    /// pre-rename source's FD; and the stream stays live, so a real write to
+    /// the re-opened file still notifies. The warm-up and final writes are
+    /// also this suite's coverage of a real write reaching the debounce on a
+    /// virtual clock.
+    ///
+    /// No exact notification count and no exact boundary is asserted here:
+    /// with real events neither is load-independent, because the test cannot
+    /// know when a write's last event has been handled (see the suite header).
+    /// Every assertion stays true however late an event lands. Every wait for
+    /// an effect of virtual time is a `stepUntil`, which advances one armed
+    /// sleeper at a time until its condition holds, so an event handled late
+    /// costs more steps rather than a missed deadline; the one plain advance
+    /// only flushes leftover timers. The exact figures live in the boundary tests:
+    /// `reopenLandsOnlyAfterTheReopenDelay` pins the re-open's 50 ms boundary
+    /// and its single notification, and the debounce tests pin 150 ms and
+    /// their counts.
+    @Test func atomicSaveReopensAndKeepsStreamLive() async throws {
+        try await Self.withWatchedFile { f in
+            // Warm-up: prove the dispatch source is registered and delivering
+            // before the rename. `DispatchSource.resume()` registers its kqueue
+            // filter asynchronously, and unlike a write a rename cannot be
+            // retried against the same temp file, so liveness is established
+            // first rather than assumed.
+            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
+            try await Self.stepUntil(f, by: FileWatcher.debounceInterval,
+                                     until: "the warm-up write notified") { f.yields.count >= 1 }
+
+            // A write never re-opens, so no FD has closed for this path yet.
+            let closedBeforeRename = FileWatcher.closedFDCount(forPath: f.path)
+            #expect(closedBeforeRename == 0,
+                    "a write must not re-open the watched path: observed \(closedBeforeRename) closed FD(s)")
+
+            let replacement = Self.makeTempFile(contents: "replaced")
+            defer { try? FileManager.default.removeItem(at: replacement) }
+            // Hoisted out of `#expect` so the String-to-C-pointer conversion
+            // stays in a plain call argument position.
+            let renamed = rename(replacement.path, f.path)
+            #expect(renamed == 0, "rename(2) over the watched path failed: errno=\(errno)")
+
+            // The rename's `.delete` arms the re-open timer, and stepping by
+            // `reopenDelay` fires it. The re-open cancels the pre-rename source,
+            // whose cancel handler closes its FD. Once the re-open has fired
+            // nothing is armed, so the last wait is for that close, which runs
+            // on the stream's utility-QoS queue.
+            try await Self.stepUntil(f, by: FileWatcher.reopenDelay,
+                                     until: "the re-open closed the pre-rename FD") {
+                FileWatcher.closedFDCount(forPath: f.path) >= 1
+            }
+
+            // Still live: a real write to the re-opened file still notifies.
+            // First flush any timer a late warm-up event left pending, so its
+            // notification cannot pass for this write's: one plain advance of a
+            // full window fires every timer already in the ledger, and
+            // `settle()` gives its yield the turn to land.
+            await f.clock.advance(by: FileWatcher.debounceInterval)
+            await settle()
+            let before = f.yields.count
+            // `firstWriteAfterResume: true` because `performReopen()` built and
+            // resumed a BRAND NEW dispatch source, so the asynchronous kqueue
+            // registration race genuinely applies again.
+            await Self.writeUntilArmed(f, firstWriteAfterResume: true)
+            // One-sided in the passing direction: a yield that lands after
+            // `before` was read without coming from this write — the re-open's
+            // own, or one from a warm-up timer task that started too late for
+            // the flush — satisfies "greater" too.
+            try await Self.stepUntil(f, by: FileWatcher.debounceInterval,
+                                     until: "the re-opened stream notified for a new write") {
+                f.yields.count > before
+            }
+        }
+    }
+
     // MARK: - Default clock (tier 2, real time — the only test that reaches the real sleep)
 
     /// Tier 2 on the **production default clock**, and the only test here that
     /// actually reaches `clock.sleep` with it: construct `FileWatcher()` with no
-    /// clock argument, write once, wait out the real ~150 ms window.
+    /// clock argument, write (again only if the first write was lost to the
+    /// registration race), and wait out the real ~150 ms window for the first
+    /// notification.
+    ///
+    /// What it asserts is that the notification arrives. The `== 1` poll reads
+    /// the count once it is nonzero, so it fails if a second notification has
+    /// already landed by that read; nothing bounds a second one that lands
+    /// later, so the test does not establish that exactly one is delivered.
     ///
     /// Why it earns a real wait: every other test in this suite would stay green
     /// if the production default were swapped for a virtual clock, or if the sleep
@@ -574,9 +742,10 @@ struct FileWatcherTests {
         // exists for, but there is no arm counter behind a real clock, so the
         // retry observes the notification itself. Each attempt waits out three
         // full windows before retrying — long enough that a merely slow first
-        // event has already produced its yield, so a retry racing it would show
-        // up as a second notification and redden the `== 1` below rather than
-        // being absorbed.
+        // event has normally produced its yield before a retry is written. A
+        // retry that does race a slow event can cause a second notification;
+        // the `== 1` below catches it only if it has landed by the poll's
+        // first read.
         for _ in 0..<4 {
             Self.appendByte(to: url.path)
             let attemptDeadline = ContinuousClock.now.advanced(by: FileWatcher.debounceInterval * 3)
@@ -595,29 +764,41 @@ struct FileWatcherTests {
 
     // MARK: - Fixture
 
-    /// Everything a debounce test needs, all `Sendable` so the consuming `Task`
-    /// and the polling helpers can share it.
+    /// Everything a test on a virtual clock needs, all `Sendable` so the
+    /// consuming `Task` and the polling helpers can share it.
     private struct Fixture: Sendable {
         let path: String
         /// The clock to advance. Production sees the `RecordingClock`
         /// wrapper around it; virtual time is this clock's.
         let clock: EventDrivenTestClock
-        /// Number of sleeps production has armed on the clock.
+        /// Number of entries to `sleep` on the clock — not of live timers: a
+        /// task cancelled before it ran still enters `sleep` and counts.
         let armed: Counter
         /// Number of `AsyncStream` elements the consumer has received.
         let yields: Counter
+        /// Runs the stream's event handler for one event, synchronously on the
+        /// stream's own queue, and returns once the handler has finished. From
+        /// `FileWatcher.changesAndEventDelivery(for:)`; see the suite header
+        /// for which tests use it and why.
+        let deliver: @Sendable (DispatchSource.FileSystemEvent) -> Void
         let consumer: Task<Void, Never>
     }
 
     /// A `Clock` that delegates to an `EventDrivenTestClock` and counts every
-    /// armed sleep.
+    /// entry to `sleep`.
     ///
     /// Why the count is needed: the clock's arming wait only answers "is
-    /// *anything* suspended", so it cannot tell a superseded debounce still
-    /// being cleaned up from the fresh one a later write just armed. Counting
-    /// arms turns "the FS event was delivered and the timer re-armed" into a
-    /// positive, pollable fact instead of something inferred from elapsed wall
-    /// time.
+    /// *anything* suspended". It returns at once while an earlier timer is
+    /// still pending, so it cannot tell the real-event test that a later
+    /// write's event has been handled; and it cannot tell a boundary test that
+    /// every timer task has run, because a cancelled task never registers.
+    /// Counting entries turns both into positive, pollable facts:
+    /// `writeUntilArmed` waits for the count to rise, and
+    /// `writesWithinOneWindowCollapseToOneNotification` waits for it to reach
+    /// three before it reads the ledger.
+    ///
+    /// The count is taken on entry, before the base clock checks for
+    /// cancellation, so a task cancelled before it ran is counted too.
     ///
     /// Delegating (the `CancelOnResumeClock` shape) rather than reimplementing
     /// keeps virtual time exactly the base clock's, so `requireAdvanceWhenArmed`
@@ -645,7 +826,10 @@ struct FileWatcherTests {
     }
 
     /// Real temp file + real dispatch source + injected `EventDrivenTestClock`,
-    /// torn down unconditionally, including when the body throws.
+    /// torn down unconditionally, including when the body throws. The stream
+    /// comes from `changesAndEventDelivery(for:)`, so a boundary test delivers
+    /// its events with `f.deliver` and a real-event test writes to `f.path`,
+    /// both against the same real source.
     ///
     /// Two one-sidednesses to keep in mind when reading any `yields.count`
     /// assertion in this suite — both make the counts a lower bound, never an
@@ -653,7 +837,9 @@ struct FileWatcherTests {
     ///
     /// - The stream is `.bufferingNewest(1)`, so a burst of yields the consumer
     ///   has not drained yet collapses. Notification counts can therefore
-    ///   *under*-report and never over-report.
+    ///   *under*-report and never over-report, which is why
+    ///   `writesWithinOneWindowCollapseToOneNotification` pins "one timer
+    ///   pending" on the clock's ledger rather than on the count.
     /// - The `#expect(count == 0, "must not notify early")` checks read the
     ///   counter after `settle()`, which proves absence only up to the settle
     ///   window, so a pathologically late stale yield could arrive after the
@@ -669,11 +855,13 @@ struct FileWatcherTests {
         let yields = Counter()
         let watcher = FileWatcher(clock: RecordingClock(base: clock, armed: armed))
         // Built here, synchronously, and NOT inside the consuming Task:
-        // `AsyncStream`'s build closure runs during `init`, so the FD is open
-        // and the dispatch source resumed before the first write below. The
-        // stream also buffers the newest element, so nothing is lost if the
-        // consumer has not started iterating yet.
-        let stream = watcher.changes(for: url.path)
+        // `changesAndEventDelivery(for:)` opens the file and resumes the
+        // dispatch source before it returns, so both are in place before the
+        // body's first write or delivery. The stream also buffers the newest
+        // element, so nothing is lost if the consumer has not started
+        // iterating yet.
+        let watched = watcher.changesAndEventDelivery(for: url.path)
+        let stream = watched.changes
         // A `Task` inheriting `@MainActor` mirrors production, where the
         // consumer is a SwiftUI `.task`.
         let consumer = Task { for await _ in stream { yields.record() } }
@@ -682,7 +870,8 @@ struct FileWatcherTests {
         // regardless, so the error is held and rethrown at the end.
         var bodyError: (any Error)?
         do {
-            try await body(Fixture(path: url.path, clock: clock, armed: armed, yields: yields, consumer: consumer))
+            try await body(Fixture(path: url.path, clock: clock, armed: armed, yields: yields,
+                                   deliver: watched.deliver, consumer: consumer))
         } catch {
             bodyError = error
         }
@@ -710,40 +899,38 @@ struct FileWatcherTests {
         return url
     }
 
-    /// Appends a byte to the watched file, retrying until the watcher has armed
-    /// a **new** sleep on the clock.
+    /// Appends a byte to the watched file, retrying until the armed count
+    /// rises: the real-event test's way to learn that a real write has reached
+    /// the watcher.
     ///
     /// Why a loop and not a single write: `DispatchSource.resume()` registers
     /// its kqueue filter asynchronously on the source's own queue, so a write
-    /// issued right after `changes(for:)` returns can land before the source is
-    /// watching and be lost forever — which would leave the following
-    /// `requireAdvanceWhenArmed` waiting out its whole hang guard. This is bounded
+    /// issued right after a source is resumed can land before the source is
+    /// watching and be lost forever — which would leave the following wait for
+    /// an armed timer running out its whole hang guard. This is bounded
     /// polling on real IO (assertion-hygiene rule 3), not a timing assertion.
+    /// Virtual time does not move here, and the debounce is trailing-edge, so
+    /// each extra write merely re-arms a timer at the same virtual deadline.
     ///
-    /// Timing-neutral by construction: virtual time does not move here, and the
-    /// debounce is trailing-edge, so each extra write merely re-arms a timer at
-    /// the same virtual deadline.
-    ///
-    /// **What returning establishes, exactly**: production entered
-    /// `clock.sleep` for a *new* timer — `RecordingClock` records the arm on
-    /// ENTRY to `sleep`. Production cancels the timer it replaces before it
-    /// creates the new one, under one lock, so a task that records an arm was
-    /// created after the timer it replaces was cancelled. Returning does
+    /// **What returning establishes**: a timer task entered `sleep`
+    /// (`RecordingClock` records on entry), so a real event reached the
+    /// watcher's handler, which is the only creator of those tasks. It does
     /// **not** establish two things:
     ///
-    /// - That the new arm came from this write's event. `RecordingClock`
-    ///   records on entry to `sleep` even for a task that was cancelled before
-    ///   it ran, so a task an earlier event created, starting late, counts just
-    ///   the same.
-    /// - That every event this write produces has been handled. Measured here,
-    ///   one `appendByte` usually arms **twice**, because `.write` and
-    ///   `.extend` arrive as two handler invocations, and the second can be
-    ///   handled after the caller has moved virtual time.
+    /// - That this was the write's last event. Measured here, one
+    ///   `appendByte` usually reaches the handler **twice**, as `.write` and
+    ///   `.extend`, and the second can be handled after the caller has moved
+    ///   virtual time.
+    /// - That the arm came from this write. `RecordingClock` records on entry
+    ///   to `sleep` even for a task that was cancelled before it ran, so a task
+    ///   an earlier event created, starting late, counts just the same.
     ///
-    /// Nor does the counter discriminate producers — it counts *every* sleep
-    /// armed on the clock, re-open sleeps included, so it conflates them the
-    /// same way a raw yield count would. So this is a liveness signal, not a
-    /// write count; only "strictly more than before" is meaningful.
+    /// Nor does the counter discriminate producers — it counts *every* entry to
+    /// `sleep`, re-open sleeps included, so only "strictly more than before" is
+    /// meaningful. Its callers therefore assert liveness only — conditions
+    /// that stay true however late an event lands, stepped with `stepUntil` —
+    /// and a test that needs an exact boundary delivers its events with
+    /// `Fixture.deliver` instead.
     ///
     /// - Parameter firstWriteAfterResume: pass `true` only for the first write
     ///   against a freshly-`resume()`d dispatch source (stream start, or just
@@ -793,7 +980,7 @@ struct FileWatcherTests {
                 // at least one event, so a lost write is production event loss —
                 // exactly what this suite exists to catch. Reported once, and the
                 // loop still retries, so the test fails here with a diagnosis
-                // instead of wedging on the next `requireAdvanceWhenArmed`.
+                // instead of wedging on the next wait for an armed timer.
                 Issue.record(
                     Failure("""
                         FileWatcher missed a write against an already-registered dispatch source \
@@ -812,6 +999,37 @@ struct FileWatcherTests {
                 """),
             sourceLocation: sourceLocation
         )
+    }
+
+    /// Steps virtual time by `step`, one armed sleeper at a time, until
+    /// `condition` holds — `EventDrivenTestClock.advanceUntil` with this
+    /// suite's budget, for the real-event test.
+    ///
+    /// A fixed advance is the wrong instrument on real events: an event
+    /// handled late arms its timer from a later virtual time, and one advance
+    /// sized for the expected timer would leave that one unfired. Stepping
+    /// fires whatever arms until the condition holds, so lateness costs steps
+    /// rather than a missed deadline, and the condition is also watched
+    /// between steps, so the healthy path usually costs one advance.
+    ///
+    /// Each arming wait is one `TestDeadlines.saturatedPass` hang guard: a real
+    /// event's timer task is unstructured and has to be given a thread, and
+    /// once nothing re-arms the wait is for the effect itself, which lands
+    /// through the `@MainActor` consumer or the utility-QoS cancel handler.
+    /// If nothing arms and the condition never holds, `advanceUntil` throws
+    /// `NoSleeperArmed`. It returns `false` only under cancellation, which
+    /// belongs to whatever cancelled the test, so that ends the test here
+    /// rather than running its next step.
+    private static func stepUntil(_ f: Fixture,
+                                  by step: Duration,
+                                  until what: String,
+                                  sourceLocation: SourceLocation = #_sourceLocation,
+                                  _ condition: @escaping @Sendable () -> Bool) async throws {
+        let held = try await f.clock.advanceUntil(what,
+                                                  by: step,
+                                                  timeout: TestDeadlines.saturatedPass,
+                                                  sourceLocation: sourceLocation) { condition() }
+        if !held { throw CancellationError() }
     }
 
     private static func appendByte(to path: String,
