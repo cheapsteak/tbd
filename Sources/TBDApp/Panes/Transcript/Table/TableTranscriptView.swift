@@ -82,6 +82,12 @@ struct TableTranscriptView: NSViewRepresentable {
     /// update (`Coordinator.reportPromptLensDrawn(_:)`), and only the
     /// overlays above the rail read it. Nil where nothing does.
     var promptLensVisibility: PromptLensVisibility?
+    /// The app's "Quieter tool rows" setting (`AppState.quietToolRowsKey`),
+    /// which the pane also hands `TranscriptPresentation.build`. It sets the
+    /// style and so the height of every native activity row; a change
+    /// re-measures and reloads the table (`Coordinator.update`). Off draws
+    /// the chrome rows.
+    var quietToolRows: Bool = false
 
     private static let log = Logger(subsystem: "com.tbd.app", category: "table-transcript")
 
@@ -179,6 +185,9 @@ struct TableTranscriptView: NSViewRepresentable {
         let nodes = nodesProvider()
         coordinator.nodes = nodes
         coordinator.previousNodes = nodes
+        // Before the first measurement: the row style sets an activity row's
+        // height.
+        coordinator.quietToolRows = quietToolRows
         // LAZY MEASUREMENT (#129): eagerly measure + cache only the BOTTOM window
         // of rows (the open-at-bottom viewport + buffer) — a bounded, constant-time
         // cost regardless of session length. Older rows are sized by the cheap
@@ -270,7 +279,8 @@ struct TableTranscriptView: NSViewRepresentable {
             atBottom: $atBottom,
             activityToggleToken: activityToggleToken,
             linkRoot: linkRoot,
-            prependToken: prependToken
+            prependToken: prependToken,
+            quietToolRows: quietToolRows
         )
         if let request = scrollToItem, request.token != coordinator.lastScrollItemToken {
             coordinator.lastScrollItemToken = request.token
@@ -309,6 +319,11 @@ struct TableTranscriptView: NSViewRepresentable {
         /// node array carries earlier history added at its front, so the top
         /// visible row is held still across the reload (see `PrependAnchor`).
         var lastPrependToken = 0
+        /// Whether native activity rows are drawn in the quiet-tool-rows style
+        /// (`TableTranscriptView.quietToolRows`). Seeded by `makeNSView` before
+        /// the first measurement and changed only by `update`, which
+        /// re-measures every activity row when it changes.
+        var quietToolRows = false
 
         /// First-visible-row index at or below which the table counts as "near
         /// the top" for `onNearTop` — about five rows of runway before the reader
@@ -793,7 +808,7 @@ struct TableTranscriptView: NSViewRepresentable {
                 openPerf.chatBubbleRenderNanos &+= renderEnd &- renderStart
                 openPerf.chatBubbleMeasureNanos &+= measureEnd &- renderEnd
                 openPerf.chatBubbleCount += 1
-            } else if let presentation = ActivityRowFormatter.presentation(for: node) {
+            } else if let presentation = ActivityRowFormatter.presentation(for: node, quiet: quietToolRows) {
                 // Native activity rows are ONE line by construction (the title is
                 // truncated, never wrapped), so their height is a fixed chrome
                 // height — no `sizeThatFits`, no SwiftUI work. This is what keeps
@@ -842,7 +857,9 @@ struct TableTranscriptView: NSViewRepresentable {
             // or only the visible window. Logged once via the one-shot dispatch.
             heightOfRowCalls += 1
             let width = columnWidth
-            guard row >= 0, row < nodes.count else { return Self.estimate(for: nil, width: width) }
+            guard row >= 0, row < nodes.count else {
+                return Self.estimate(for: nil, width: width, quiet: quietToolRows)
+            }
             let node = nodes[row]
 
             // LAZY MEASUREMENT (#129): if this row's EXACT height is already cached
@@ -865,7 +882,7 @@ struct TableTranscriptView: NSViewRepresentable {
             // ask re-scans the message text. The exact cache above always wins, so
             // a realized row stops hitting the estimate path entirely. (#129)
             if let cachedEstimate = estimateCache[key] { return cachedEstimate }
-            let estimate = Self.estimate(for: node, width: width)
+            let estimate = Self.estimate(for: node, width: width, quiet: quietToolRows)
             estimateCache[key] = estimate
             return estimate
         }
@@ -913,7 +930,7 @@ struct TableTranscriptView: NSViewRepresentable {
         private func cachedEstimate(_ node: TranscriptRenderNode, width: CGFloat) -> CGFloat {
             let key = HeightKey(id: node.id, version: node.contentVersion, width: width)
             if let cached = estimateCache[key] { return cached }
-            let estimate = Self.estimate(for: node, width: width)
+            let estimate = Self.estimate(for: node, width: width, quiet: quietToolRows)
             estimateCache[key] = estimate
             return estimate
         }
@@ -1004,7 +1021,7 @@ struct TableTranscriptView: NSViewRepresentable {
             // per-row `NSHostingController`. Only AskUserQuestion (a full
             // multi-bubble card) falls through to the SwiftUI hosting path below
             // (its presentation is nil).
-            if let presentation = ActivityRowFormatter.presentation(for: node) {
+            if let presentation = ActivityRowFormatter.presentation(for: node, quiet: quietToolRows) {
                 return activityView(tableView, node: node, presentation: presentation)
             }
 
@@ -1212,10 +1229,22 @@ struct TableTranscriptView: NSViewRepresentable {
             return ceil(font.ascender - font.descender + font.leading)
         }()
 
+        /// The quiet-tool-rows row: the chrome row's one subheadline line, at
+        /// least as tall as the 14pt icon, with 2 (top) + 2 (bottom) insets
+        /// instead of 4 + 4. Its text badges are no taller than the line:
+        /// the error text is subheadline itself and the neutral text caption2.
+        /// The intercell gap stays the table's 4pt.
+        private static let quietRowHeight: CGFloat = {
+            let font = NSFont.preferredFont(forTextStyle: .subheadline)
+            let line = ceil(font.ascender - font.descender + font.leading)
+            return ceil(max(line, 14) + 2 + 2)
+        }()
+
         static func activityRowHeight(style: ActivityRowPresentation.RowStyle) -> CGFloat {
             switch style {
             case .chrome: return chromeRowHeight
             case .plainSummary: return plainSummaryRowHeight
+            case .quiet: return quietRowHeight
             }
         }
 
@@ -1342,24 +1371,28 @@ struct TableTranscriptView: NSViewRepresentable {
         /// * activity rows (systemReminder / skillBody / non-Ask toolCall /
         ///   subagentSummary): the row is ONE truncated line, so its height is the
         ///   EXACT fixed chrome height (`activityRowHeight`) — cheap and exact, no
-        ///   estimate error.
+        ///   estimate error. `quiet` (the quiet-tool-rows setting) gives every
+        ///   row but the plain summary the quiet height instead, as
+        ///   `ActivityRowPresentation.quieted(indented:)` restyles every chrome
+        ///   row.
         /// * askUserQuestion (a hosted SwiftUI card): a calibrated constant; the
         ///   realized card measures exactly and corrects.
         /// * prompt cards: the permission card and the interactive question card
         ///   each have their own count-driven estimate.
-        static func estimate(for node: TranscriptRenderNode?, width: CGFloat) -> CGFloat {
+        static func estimate(for node: TranscriptRenderNode?, width: CGFloat, quiet: Bool = false) -> CGFloat {
             guard let node else { return 32 }
+            let lineStyle: ActivityRowPresentation.RowStyle = quiet ? .quiet : .chrome
             switch node.kind {
             case .chatBubble(let item):
                 return chatBubbleEstimate(item, badgeUsage: node.badgeUsage, columnWidth: width)
             case .systemReminder, .skillBody:
-                return activityRowHeight(style: .chrome)
+                return activityRowHeight(style: lineStyle)
             case .activityGroupSummary:
-                return activityRowHeight(style: .chrome)
+                return activityRowHeight(style: lineStyle)
             case .subagentSummary:
                 return activityRowHeight(style: .plainSummary)
             case .thinking:
-                return activityRowHeight(style: .chrome)
+                return activityRowHeight(style: lineStyle)
             case .toolCall(_, let name, let inputJSON, _, _, _):
                 // AskUserQuestion is the one toolCall that stays a hosted SwiftUI
                 // card (its activity presentation is nil); every other toolCall is
@@ -1372,7 +1405,7 @@ struct TableTranscriptView: NSViewRepresentable {
                     return interactiveQuestionCardEstimate(prompt)
                 }
                 if name == "AskUserQuestion" { return askUserQuestionEstimate(inputJSON: inputJSON) }
-                return activityRowHeight(style: .chrome)
+                return activityRowHeight(style: lineStyle)
             }
         }
 
@@ -2221,12 +2254,21 @@ struct TableTranscriptView: NSViewRepresentable {
         /// the reader would see whatever rows now sit there. A moved token
         /// instead holds the top visible row still (see `PrependAnchor`). At the
         /// bottom the ordinary tail-follow already keeps the view still.
+        ///
+        /// `quietToolRows` is the row style for native activity rows. A change
+        /// re-measures every one of them, so it drops their cached heights and
+        /// estimates (chat bubbles keep theirs, since the setting does not touch
+        /// them) and reloads the table even when the node array is unchanged — a
+        /// lone tool row reads the setting only here. Away from the bottom, the
+        /// top visible row is held still across that reload as a prepend's is.
+        /// Defaulted off for the tests that drive the coordinator without it.
         func update(
             nodes newNodes: [TranscriptRenderNode],
             atBottom: Binding<Bool>,
             activityToggleToken: Int,
             linkRoot: String,
-            prependToken: Int = 0
+            prependToken: Int = 0,
+            quietToolRows: Bool = false
         ) {
             // Keep the observer's binding fresh (SwiftUI hands us a new binding
             // each update).
@@ -2251,7 +2293,15 @@ struct TableTranscriptView: NSViewRepresentable {
             // from `onNearTop`, is a mid-update mutation SwiftUI drops (see
             // `scheduleViewportStateReport()`).
             defer { scheduleViewportStateReport() }
-            let step = TranscriptStreamPlan.step(previous: previousNodes, next: newNodes)
+            // A row-style change restyles rows whose nodes did not change, so it
+            // takes the rebuild path whatever the plan says.
+            let quietChanged = quietToolRows != self.quietToolRows
+            if quietChanged {
+                self.quietToolRows = quietToolRows
+                dropActivityRowHeights(reachableFrom: nodes + newNodes)
+            }
+            let plannedStep = TranscriptStreamPlan.step(previous: previousNodes, next: newNodes)
+            let step: TranscriptStreamStep = quietChanged ? .rebuild : plannedStep
             // A held anchor describes the array it was restored into: rows that
             // change again (or a new prepend) supersede it. A `.noop` — SwiftUI
             // re-rendering the pane, e.g. for state the pane wrote from
@@ -2337,8 +2387,13 @@ struct TableTranscriptView: NSViewRepresentable {
             // past a clip that has not followed yet.
             if followsTail { queuedTailFollowGeneration = scrollGeneration }
             // Capture BEFORE `nodes` is replaced: the visible rows are read off
-            // the old geometry and the old node array.
-            let prependAnchor = isPrepend && !wasAtBottom ? capturePrependAnchor() : nil
+            // the old geometry and the old node array. A row-style change holds
+            // the reader's row the same way; it adds no rows at the front, so a
+            // positional id still names the same row — unless a prepend arrived
+            // with it.
+            let prependAnchor = (isPrepend || quietChanged) && !wasAtBottom
+                ? capturePrependAnchor(acceptingPositionalIDs: !isPrepend)
+                : nil
             let oldCount = nodes.count
             nodes = newNodes
             previousNodes = newNodes
@@ -2402,13 +2457,14 @@ struct TableTranscriptView: NSViewRepresentable {
             // showing their previously composed (unlinked) prose.
             if rootChanged, step != .rebuild { tableView.reloadData() }
 
-            // A prepend away from the bottom: put the reader's row back where it
-            // was, synchronously, so no frame ever shows the clip at its stale
-            // offset. Then hold the anchor so heights settling above it re-pin it
-            // (`correctRowHeightIfNeeded`), and re-assert once more on the next
-            // turn, after AppKit's first layout of the new rows — the same
-            // double pin the initial open uses. No tail-follow: the reader is not
-            // at the bottom, and `wasAtBottom` already rules it out below.
+            // A prepend (or a row-style change) away from the bottom: put the
+            // reader's row back where it was, synchronously, so no frame ever
+            // shows the clip at its stale offset. Then hold the anchor so heights
+            // settling above it re-pin it (`correctRowHeightIfNeeded`), and
+            // re-assert once more on the next turn, after AppKit's first layout
+            // of the new rows — the same double pin the initial open uses. No
+            // tail-follow: the reader is not at the bottom, and `wasAtBottom`
+            // already rules it out below.
             if let prependAnchor {
                 // Size the document for the new rows (row heights come from the
                 // caches and per-kind estimates; nothing is realized or measured
@@ -2478,6 +2534,22 @@ struct TableTranscriptView: NSViewRepresentable {
         /// the rows it appended, and `.updateLast` invalidates the grown row's
         /// entries by id before re-measuring — so a long streaming session cannot
         /// accumulate one entry per superseded `contentVersion`.
+        /// Drops the cached heights and estimates of every native activity row in
+        /// `candidates`, so the next `heightOfRow` asks again under the current
+        /// `quietToolRows`. Their exact height is the style's fixed line height
+        /// (`activityRowHeight(style:)`), which the estimate returns too, so a
+        /// dropped row is never corrected on realize. Every other row keeps its
+        /// entries.
+        private func dropActivityRowHeights(reachableFrom candidates: [TranscriptRenderNode]) {
+            var restyled = Set<String>()
+            for node in candidates where ActivityRowFormatter.drawsActivityRow(node) {
+                restyled.insert(node.id)
+            }
+            guard !restyled.isEmpty else { return }
+            heightCache = heightCache.filter { !restyled.contains($0.key.id) }
+            estimateCache = estimateCache.filter { !restyled.contains($0.key.id) }
+        }
+
         private func pruneCaches(to newNodes: [TranscriptRenderNode]) {
             var live = Set<ComposedKey>(minimumCapacity: newNodes.count)
             for node in newNodes {

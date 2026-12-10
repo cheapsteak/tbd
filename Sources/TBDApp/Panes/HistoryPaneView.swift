@@ -405,6 +405,10 @@ struct SessionTranscriptView: View {
     /// evict each other out of a size-1 cache.
     @State private var presentationMemo = TranscriptPresentationMemo()
 
+    /// The "Quieter tool rows" setting, read live so a change in Settings
+    /// restyles the open transcript (`AppState.quietToolRowsKey`).
+    @AppStorage(AppState.quietToolRowsKey) private var quietToolRows: Bool = AppState.quietToolRowsDefault
+
     @State private var isFreshBranchReviveInFlight = false
 
     /// Worktree root for resolving relative paths in a historical transcript.
@@ -502,6 +506,7 @@ struct SessionTranscriptView: View {
                 let presentation = TranscriptPresentation.build(
                     items: messages,
                     expansionOverrides: activityGroupExpansion,
+                    quietToolRows: quietToolRows,
                     memo: presentationMemo
                 )
                 // Read once per body evaluation, from the same helper the
@@ -547,7 +552,8 @@ struct SessionTranscriptView: View {
                         // The rest arrives as an update to the table now in
                         // the window, as the live pane's backfill does.
                         onOpenSettled: { [sessionId] in widenedSessionID = sessionId },
-                        promptLensVisibility: promptLensVisibility
+                        promptLensVisibility: promptLensVisibility,
+                        quietToolRows: quietToolRows
                     )
                     .overlay(alignment: .bottomTrailing) {
                         TranscriptJumpToLatestButton(atBottom: atBottom, lensVisibility: promptLensVisibility) {
