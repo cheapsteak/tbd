@@ -134,7 +134,9 @@ separate.
   a group title, and a leading indent for a group member.
 - **`TranscriptBubbleGeometry`** – the inside padding depends on the role and the setting: zero for
   an assistant message with the setting on. Measuring and drawing read the same value, so a
-  message's estimated height still equals its drawn height.
+  message's measured height still equals its drawn height. A flip of the setting recomputes the
+  exact height of an assistant message from its cached block heights, so a message far above the
+  viewport keeps an exact height.
 - **`TableTranscriptView`** – the activity row height follows the style, so the table's exact
   heights stay exact; a change of the setting reloads the table.
 
