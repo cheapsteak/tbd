@@ -80,12 +80,19 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     private let worktrees: WorktreeStore
     private let terminals: TerminalStore
     private let config: ConfigStore
+    /// The skip-permissions reads that have failed in a row, so that
+    /// `currentPermissionClass()` logs a run of them once.
+    private let permissionReadFailures = ReadFailureRun()
 
     public init(worktrees: WorktreeStore, terminals: TerminalStore, config: ConfigStore) {
         self.worktrees = worktrees
         self.terminals = terminals
         self.config = config
     }
+
+    /// How many runs of failed skip-permissions reads this directory has
+    /// logged. Test-facing: two failed listings in a row log one.
+    var permissionReadFailuresLogged: Int { permissionReadFailures.runsLogged }
 
     public func spawnedSessions() async -> [TBDSpawnedSession] {
         let permissionClass = await currentPermissionClass()
@@ -157,15 +164,74 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     /// delivery a receiver would not grant on its own. It is also the class a
     /// spawn starts in when its own config read fails, since that spawn adds
     /// no permission flag (`ClaudeLaunchSettings.failSafe`).
+    ///
+    /// **A run of failed reads is logged once.** The roster lists its sessions
+    /// on every scan, so a config that stays unreadable would log the same
+    /// error on each one. The first failure is logged as an error, the ones
+    /// after it are not, and the first read that succeeds after them is logged
+    /// as a notice, which ends the run.
     func currentPermissionClass() async -> ShadowPeerPermissionClass {
         do {
             let skipPermissions = try await config.get().claudeSkipPermissionsEnabled
+            if permissionReadFailures.recordSuccess() {
+                logger.notice(
+                    "roster: the skip-permissions setting reads again, so sessions are stamped from it")
+            }
             return ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: skipPermissions)
         } catch {
             let unvouched = ShadowPeerAttribution.unvouchedReceiverClass
-            logger.error(
-                "roster: could not read the skip-permissions setting, so every session is stamped \(unvouched.rawValue, privacy: .public), the class for a receiver TBD cannot vouch for: \(String(describing: error), privacy: .public)")
+            if permissionReadFailures.recordFailure() {
+                logger.error(
+                    "roster: could not read the skip-permissions setting, so every session is stamped \(unvouched.rawValue, privacy: .public), the class for a receiver TBD cannot vouch for, until a read succeeds; the failures after this one are not logged: \(String(describing: error), privacy: .public)")
+            }
             return unvouched
+        }
+    }
+
+    /// Tracks a run of failed reads, so that a reader polled on every scan logs
+    /// a lasting failure once rather than on each poll: the first failure of a
+    /// run is the one to log, and the first success after it ends the run and
+    /// is the one to log as a recovery.
+    ///
+    /// A run is one span of failures, whatever their cause: a different error
+    /// partway through a run is not logged again until a read succeeds. Two
+    /// listings that overlap can record out of order, which at worst delays the
+    /// recovery notice by one scan.
+    ///
+    /// A class behind a lock, so every copy of the directory shares one run
+    /// and concurrent listings agree on which one logs.
+    final class ReadFailureRun: Sendable {
+        private struct State: Sendable {
+            var failing = false
+            var runsLogged = 0
+        }
+
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+
+        /// Records a failed read. True when it starts a run: the failure to
+        /// log.
+        func recordFailure() -> Bool {
+            lock.withLock { state -> Bool in
+                guard !state.failing else { return false }
+                state.failing = true
+                state.runsLogged += 1
+                return true
+            }
+        }
+
+        /// Records a read that succeeded. True when it ends a run: the
+        /// recovery to log.
+        func recordSuccess() -> Bool {
+            lock.withLock { state -> Bool in
+                guard state.failing else { return false }
+                state.failing = false
+                return true
+            }
+        }
+
+        /// How many runs have started, which is how many failures were logged.
+        var runsLogged: Int {
+            lock.withLock { $0.runsLogged }
         }
     }
 }

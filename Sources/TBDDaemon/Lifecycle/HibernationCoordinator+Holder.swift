@@ -849,6 +849,11 @@ extension HibernationCoordinator {
         wakesInFlight.insert(terminal.id)
         defer { wakesInFlight.remove(terminal.id) }
 
+        // The session mod's config, read here because the caller hands over a
+        // command and not the read it composed it from. The caller logged its
+        // own failed read when it composed the command, so the section logs
+        // nothing about the launch flags.
+        let config = try? await db.config.get()
         return await wakeHolderSection(
             terminal: terminal,
             worktree: worktree,
@@ -860,7 +865,9 @@ extension HibernationCoordinator {
             cols: cols,
             rows: rows,
             spawnTitle: spawnTitle,
-            overlay: overlay)
+            overlay: overlay,
+            config: config,
+            launchFailSafeLog: nil)
     }
 
     /// The mutate half of a holder wake: spawn a fresh holder running the
@@ -909,7 +916,15 @@ extension HibernationCoordinator {
         // by a wake that adopts a live holder instead. Required: the command
         // already names a per-session file that only `settle` writes, so a
         // caller must not be able to launch it without settling.
-        overlay: ReplacementSpawnOverlay?
+        overlay: ReplacementSpawnOverlay?,
+        // The config the caller read for this spawn, nil when the read failed,
+        // so one wake makes one read. The session mod falls back on nil.
+        config: Config?,
+        // For a Claude command composed from a failed config read, the error
+        // to log once this section launches it, and never on a wake that
+        // adopts a live holder. Nil when the read succeeded, for Codex, and
+        // from a caller that logged when it composed the command.
+        launchFailSafeLog: ClaudeLaunchSettings.FailSafeLog?
     ) async -> WakeResult {
         // Every refusal below goes through this rather than returning
         // `.respawnFailed` directly, because each one is a spawn that did not
@@ -975,13 +990,16 @@ extension HibernationCoordinator {
         // fresh session an in-place swap planned — so it names the directory
         // the replacement's mod writes under.
         let sessionMod = overlay == nil ? nil : SessionModSpawn.prepare(
-            config: try? await db.config.get(),
+            config: config,
             claudeSessionID: sessionID, incarnationID: incarnationID,
             sessionsDir: sessionsDir, now: now())
         // Written here and not when the overlay was planned: the adopting
         // branch above launches nothing, and must leave the running process's
         // overlay as it is.
         let launchCommand = overlay?.settle(command: spawnCommand) ?? spawnCommand
+        // Logged here for the same reason: only a wake that launches starts a
+        // session with no launch flags.
+        launchFailSafeLog?.emit()
 
         let handle: HolderHandle
         do {

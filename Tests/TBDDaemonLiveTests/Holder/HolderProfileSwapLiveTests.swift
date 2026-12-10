@@ -654,6 +654,41 @@ struct HolderProfileSwapLiveTests {
                 "the resumed session ran on the wrong model: \(modelEnv)")
     }
 
+    /// A switch that cannot read config resumes the session with neither launch
+    /// flag: no `--dangerously-skip-permissions` and no `--chrome`. Both
+    /// settings are on before the read starts to fail, and both shipped
+    /// defaults are on, so a switch that fell back to either would carry them.
+    @Test func inPlaceSwapWhoseConfigReadFailsResumesWithNeitherLaunchFlag() async throws {
+        let fixture = try await SwapFixture.make()
+        defer { fixture.tearDown() }
+        let terminal = try await fixture.spawnHolderRow(blank: false)
+        try await fixture.db.config.setClaudeSkipPermissionsEnabled(true)
+        try await fixture.db.config.setClaudeChromeEnabled(true)
+        try await fixture.db.makeConfigUnreadable()
+
+        let response = await fixture.router.handle(try RPCRequest(
+            method: RPCMethod.terminalSwapProfile,
+            params: TerminalSwapProfileParams(
+                terminalID: terminal.id,
+                newProfileID: fixture.destProfileID,
+                mode: .inPlace)))
+        #expect(response.success, "the swap failed: \(response.error ?? "")")
+
+        let after = try #require(try await fixture.db.terminals.get(id: terminal.id))
+        if let newHolder = after.holderPID, let newChild = after.childPID {
+            fixture.remember(holderPID: newHolder, childPID: newChild)
+        }
+        #expect(after.profileID == fixture.destProfileID, "the row is not on the new account")
+
+        let argv = await Self.launchedArgv(fixture)
+        #expect(Self.flag(argv, "--resume", Self.sessionID),
+                "the swap did not resume the tab's session: \(argv)")
+        #expect(!argv.contains(ClaudeSpawnCommandBuilder.skipPermissionsFlag),
+                "the switch resumed in bypass on a failed config read: \(argv)")
+        #expect(!argv.contains(ClaudeSpawnCommandBuilder.chromeFlag),
+                "the switch passed --chrome on a failed config read: \(argv)")
+    }
+
     /// The argv the switch's launch handed the `claude` stub, once the stub has
     /// finished recording. The stub writes the environment last, so waiting on
     /// that file is what makes the argv file complete.

@@ -64,7 +64,10 @@ toggle already claims to do.
   neither `--dangerously-skip-permissions` nor `--chrome` (`ClaudeLaunchSettings.failSafe`), and
   logs an error that names the failed read and says the session starts with no launch flags. A
   failed read must not start a session in bypass when the operator may have turned bypass off.
-  Every other use of the config at that call site keeps its own fallback.
+  Every other use of the config at that call site keeps its own fallback. A hibernation wake logs
+  the error only when it launches: a wake that adopts a holder that is still running starts no
+  session and logs nothing. An in-place profile swap logs when it builds its command, before its
+  wake runs, so it can log for a wake that is then refused or adopts a live holder.
 
 ### The peer roster
 
@@ -93,11 +96,14 @@ into the session carries that class as `from-mode`.
   on its own. The roster already accepts this delay for a session whose mode drifts after
   launch.
 - **A failed config read stamps `prompting`**, the class TBD stamps for any receiver it cannot
-  vouch for (`ShadowPeerAttribution.unvouchedReceiverClass`), and the roster logs it. `prompting`
-  never confers delivery a receiver would not grant on its own: a receiver that prompts delivers
-  it, and a receiver in bypass holds it as `mode-mismatch` for a human to approve. It is also the
-  class a session starts in when its own spawn cannot read config, since that spawn adds no
-  permission flag.
+  vouch for (`ShadowPeerAttribution.unvouchedReceiverClass`). `prompting` never confers delivery
+  a receiver would not grant on its own: a receiver that prompts delivers it, and a receiver in
+  bypass holds it as `mode-mismatch` for a human to approve. It is also the class a session
+  starts in when its own spawn cannot read config, since that spawn adds no permission flag.
+- **The roster logs a run of failed reads once.** It lists sessions on every scan, so a config
+  that stays unreadable would otherwise log the same error on each one. It logs the first failed
+  read as an error and stays quiet through the failures after it. The first read that succeeds
+  after them ends the run and is logged as a notice, so the next failure logs again.
 
 ## Testing
 
@@ -112,7 +118,7 @@ into the session carries that class as `from-mode`.
   `--dangerously-skip-permissions` exactly when the setting resolves on, and a path whose config
   read fails carries neither launch flag.
 - **Roster:** with the setting on, sessions are stamped `bypass`; with it off, `prompting`; when
-  the config read fails, `prompting`.
+  the config read fails, `prompting`. Two failed listings in a row log one failure.
 - **App:** the setter sends the new value, both on and off.
 
 ## Rejected alternatives

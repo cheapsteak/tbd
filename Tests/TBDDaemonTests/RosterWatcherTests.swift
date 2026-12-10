@@ -1,4 +1,5 @@
 import Clocks
+import DaemonTestSupport
 import Foundation
 import Testing
 
@@ -1248,6 +1249,49 @@ struct DatabaseLocalSessionDirectoryTests {
 
         #expect(sessions.map(\.terminalID) == [made.terminal.id])
         #expect(try #require(sessions.first).permissionClass == .prompting)
+    }
+
+    /// A config that stays unreadable is logged once, not on every listing:
+    /// two failed listings in a row log one failure, and both still stamp
+    /// `prompting`. A listing whose read succeeds logs no failure.
+    @Test func twoFailedListingsLogTheFailureOnce() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        try await makeAdmissibleSession(db, repoID: repo.id, name: "useful-swallow", pane: "%1")
+        let subject = directory(db)
+        _ = await subject.spawnedSessions()
+        let loggedWhileReadable = subject.permissionReadFailuresLogged
+        try await db.makeConfigUnreadable()
+
+        let first = await subject.spawnedSessions()
+        let second = await subject.spawnedSessions()
+
+        #expect(loggedWhileReadable == 0)
+        #expect(try #require(first.first).permissionClass == .prompting)
+        #expect(try #require(second.first).permissionClass == .prompting)
+        #expect(subject.permissionReadFailuresLogged == 1)
+    }
+
+    /// A run of failed reads logs its first failure. The first success after
+    /// it logs the recovery and ends the run, so the next failure starts a new
+    /// run and logs again. A success with no failure before it logs nothing.
+    @Test func aReadFailureRunLogsItsFirstFailureAndItsRecovery() {
+        let run = DatabaseLocalSessionDirectory.ReadFailureRun()
+
+        let steady = run.recordSuccess()
+        let firstFailure = run.recordFailure()
+        let secondFailure = run.recordFailure()
+        let recovery = run.recordSuccess()
+        let secondSuccess = run.recordSuccess()
+        let nextRun = run.recordFailure()
+
+        #expect(steady == false)
+        #expect(firstFailure == true)
+        #expect(secondFailure == false)
+        #expect(recovery == true)
+        #expect(secondSuccess == false)
+        #expect(nextRun == true)
+        #expect(run.runsLogged == 2)
     }
 
     /// A session whose hook never fired carries no Claude session id, and is

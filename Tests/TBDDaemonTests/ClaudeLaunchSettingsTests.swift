@@ -1,3 +1,4 @@
+import DaemonTestSupport
 import Foundation
 import Testing
 @testable import TBDDaemonLib
@@ -34,6 +35,35 @@ struct ClaudeLaunchSettingsTests {
         #expect(settings == .failSafe)
         #expect(settings.skipPermissions == false)
         #expect(settings.chrome == false)
+    }
+
+    /// `init(configRead:)` resolves a read as `forSpawn` does, without logging:
+    /// the operator's settings from a read that succeeded, the fail-safe
+    /// settings from one that failed.
+    @Test func theNonLoggingInitResolvesAReadAsForSpawnDoes() {
+        var config = Config()
+        config.claudeSkipPermissionsEnabled = true
+        config.claudeChromeEnabled = false
+
+        let fromRead = ClaudeLaunchSettings(configRead: .success(config))
+        let fromFailure = ClaudeLaunchSettings(configRead: .failure(ConfigUnreadable()))
+
+        #expect(fromRead == ClaudeLaunchSettings(skipPermissions: true, chrome: false))
+        #expect(fromFailure == .failSafe)
+    }
+
+    /// A read that succeeded calls for no fail-safe log line. One that failed
+    /// calls for a line that carries the spawn's context and the read's error.
+    @Test func aFailSafeLogLineExistsOnlyForAFailedRead() throws {
+        let afterSuccess = ClaudeLaunchSettings.FailSafeLog(
+            .success(Config()), context: "wake: terminal acme")
+        let afterFailure = ClaudeLaunchSettings.FailSafeLog(
+            .failure(ConfigUnreadable()), context: "wake: terminal acme")
+
+        #expect(afterSuccess == nil)
+        let line = try #require(afterFailure)
+        #expect(line.context == "wake: terminal acme")
+        #expect(line.reason == String(describing: ConfigUnreadable()))
     }
 
     /// `ConfigStore.getResult()` returns a read that succeeds as the config it

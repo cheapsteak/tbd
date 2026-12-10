@@ -38,6 +38,22 @@ struct ClaudeLaunchSettings: Equatable, Sendable {
     /// What a spawn starts with when it cannot read config: no launch flag.
     static let failSafe = ClaudeLaunchSettings(skipPermissions: false, chrome: false)
 
+    /// The settings a config read gives, without logging a failure: the
+    /// operator's when the read succeeded, `failSafe` when it failed.
+    ///
+    /// For a path that composes its Claude command before it knows whether it
+    /// launches it. A wake is one: it may adopt a holder that is still running
+    /// and launch nothing. Such a path logs the failure with `FailSafeLog`
+    /// once it launches. Every other path takes `forSpawn(_:context:)`.
+    init(configRead: Result<Config, any Error>) {
+        switch configRead {
+        case .success(let config):
+            self = ClaudeLaunchSettings(config: config)
+        case .failure:
+            self = .failSafe
+        }
+    }
+
     /// The settings a Claude spawn starts with, from its config read: the
     /// operator's when the read succeeded, `failSafe` when it failed.
     ///
@@ -48,12 +64,29 @@ struct ClaudeLaunchSettings: Equatable, Sendable {
     static func forSpawn(
         _ configRead: Result<Config, any Error>, context: String
     ) -> ClaudeLaunchSettings {
-        switch configRead {
-        case .success(let config):
-            return ClaudeLaunchSettings(config: config)
-        case .failure(let error):
-            logger.error("\(context, privacy: .public): could not read config, so this Claude spawn starts with no launch flags (no --dangerously-skip-permissions, no --chrome): \(String(describing: error), privacy: .public)")
-            return .failSafe
+        FailSafeLog(configRead, context: context)?.emit()
+        return ClaudeLaunchSettings(configRead: configRead)
+    }
+
+    /// The error a Claude spawn logs when its config read failed, held as a
+    /// value so that a path can log it at the moment it launches rather than
+    /// when it composes its command.
+    struct FailSafeLog: Equatable, Sendable {
+        /// The spawn path and the terminal it starts, which prefix the line.
+        let context: String
+        /// The failed read's error, described.
+        let reason: String
+
+        /// The line a config read calls for: nil when the read succeeded.
+        init?(_ configRead: Result<Config, any Error>, context: String) {
+            guard case .failure(let error) = configRead else { return nil }
+            self.context = context
+            self.reason = String(describing: error)
+        }
+
+        /// Logs the line as an error.
+        func emit() {
+            logger.error("\(self.context, privacy: .public): could not read config, so this Claude spawn starts with no launch flags (no --dangerously-skip-permissions, no --chrome): \(self.reason, privacy: .public)")
         }
     }
 }

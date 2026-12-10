@@ -1247,9 +1247,10 @@ public actor HibernationCoordinator {
             logger.error("wake: worktree path missing on disk for terminal \(terminal.id, privacy: .public): \(worktree.path, privacy: .public) — refusing respawn (would fall back to $HOME)")
             return .worktreeMissing(path: worktree.path)
         }
-        // One read serves the whole respawn. A failed read leaves `config`
-        // nil, and each use below falls back on its own; the Claude launch
-        // flags fail safe on it (`ClaudeLaunchSettings.forSpawn`).
+        // One read serves the whole respawn, the holder section's session mod
+        // included. A failed read leaves `config` nil, and each use below falls
+        // back on its own; the Claude launch flags fail safe on it
+        // (`ClaudeLaunchSettings`).
         let configRead = await db.config.getResult()
         let config = try? configRead.get()
         let repo: Repo?
@@ -1268,6 +1269,7 @@ public actor HibernationCoordinator {
         let sensitiveEnv: [String: String]
         let spawnTitle: ClaudeSpawnTitle?
         let overlay: ReplacementSpawnOverlay?
+        let launchFailSafeLog: ClaudeLaunchSettings.FailSafeLog?
         switch resumePlan {
         case .claude:
             // Honor the exact profile persisted on the terminal (loadByID, not
@@ -1347,7 +1349,11 @@ public actor HibernationCoordinator {
                 db: db, store: sessionTitles,
                 worktreeID: worktree.id, displayName: worktree.displayName,
                 terminalID: terminal.id)
-            let launch = ClaudeLaunchSettings.forSpawn(
+            // Resolved without logging: this wake may yet adopt a holder that
+            // is still running and launch nothing. The holder section logs a
+            // failed read once it launches.
+            let launch = ClaudeLaunchSettings(configRead: configRead)
+            launchFailSafeLog = ClaudeLaunchSettings.FailSafeLog(
                 configRead, context: "wake: terminal \(terminal.id.uuidString)")
             let spawn = ClaudeSpawnCommandBuilder.build(
                 resumeID: sessionID,
@@ -1372,7 +1378,7 @@ public actor HibernationCoordinator {
                 extraPluginDirs: spawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: config?.envSettingOverrides ?? [:],
                 sessionName: claudeTitle.name,
-                // Neither flag when the config read failed (logged above).
+                // Neither flag when the config read failed.
                 skipPermissions: launch.skipPermissions,
                 chrome: launch.chrome,
                 // The overlay is written at launch, so its path counts as present.
@@ -1386,6 +1392,9 @@ public actor HibernationCoordinator {
             overlay = claudeOverlay
 
         case .codex:
+            // Codex takes neither Claude launch flag, so a failed read has
+            // nothing of that kind to log.
+            launchFailSafeLog = nil
             do {
                 // The row model is lenient on corrupt JSON. Relaunch must read
                 // strictly, or a damaged dedicated-home record could silently
@@ -1434,7 +1443,9 @@ public actor HibernationCoordinator {
             cols: cols,
             rows: rows,
             spawnTitle: spawnTitle,
-            overlay: overlay)
+            overlay: overlay,
+            config: config,
+            launchFailSafeLog: launchFailSafeLog)
     }
 
     // MARK: - Idle sweep (auto-hibernate)

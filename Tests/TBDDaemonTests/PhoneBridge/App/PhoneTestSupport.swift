@@ -1,5 +1,5 @@
+import DaemonTestSupport
 import Foundation
-import GRDB
 import TBDShared
 import TestSupport
 
@@ -7,18 +7,6 @@ import TestSupport
 
 // Fakes and helpers for the phone app service's tests. Tier 1: everything here
 // is in-process state, and nothing touches the disk or the network.
-
-// MARK: - An unreadable config row
-
-extension TBDDatabase {
-    /// Drops the config table, so every later read of the config row fails,
-    /// as a database read that fails does.
-    func makeConfigUnreadable() async throws {
-        try await writerForTests.write { conn in
-            try conn.execute(sql: "DROP TABLE config")
-        }
-    }
-}
 
 // MARK: - FakeSessionActions
 

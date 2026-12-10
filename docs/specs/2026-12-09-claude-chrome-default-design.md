@@ -72,7 +72,10 @@ apply. The default is on because the operator asked for Chrome in every session.
   read cannot tell what the operator chose, and a failed read must not start a session in bypass
   the operator may have turned off; without `--chrome`, each profile's own "Enabled by default"
   setting decides, as it does when the toggle is off. Every other use of the config at that call
-  site keeps its own fallback.
+  site keeps its own fallback. A hibernation wake logs the error only when it launches: a wake
+  that adopts a holder that is still running starts no session and logs nothing. An in-place
+  profile swap logs when it builds its command, before its wake runs, so it can log for a wake
+  that is then refused or adopts a live holder.
 
 ### Placement
 
