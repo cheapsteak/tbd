@@ -11,8 +11,9 @@ struct ClaudeSpawnCommandBuilderTests {
     // MARK: - The permission class the spawn vouches for
 
     /// The peer roster stamps remote messages into a TBD-spawned session with
-    /// `spawnedPermissionClass`, so the class must be the one the flag both
-    /// Claude branches carry actually starts a session in.
+    /// `spawnedPermissionClass(skipPermissions:)`, so with the setting at its
+    /// default the class must be the one the flag both Claude branches carry
+    /// actually starts a session in.
     @Test func bothClaudeBranchesCarryTheFlagTheVouchedClassNames() {
         let resumed = ClaudeSpawnCommandBuilder.build(
             resumeID: "abc-123", freshSessionID: nil, appendSystemPrompt: nil,
@@ -24,7 +25,7 @@ struct ClaudeSpawnCommandBuilderTests {
         #expect(ClaudeSpawnCommandBuilder.skipPermissionsFlag == "--dangerously-skip-permissions")
         #expect(resumed.command.contains(" --dangerously-skip-permissions"))
         #expect(fresh.command.contains(" --dangerously-skip-permissions"))
-        #expect(ClaudeSpawnCommandBuilder.spawnedPermissionClass == .bypass)
+        #expect(ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: true) == .bypass)
     }
 
     // MARK: - Claude in Chrome

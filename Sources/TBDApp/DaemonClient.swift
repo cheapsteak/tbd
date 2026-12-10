@@ -1446,6 +1446,15 @@ actor DaemonClient {
         )
     }
 
+    /// Persist whether Claude launches with `--dangerously-skip-permissions`
+    /// (default ON). Applies to each Claude session's next start or resume.
+    func setClaudeSkipPermissionsEnabled(_ enabled: Bool) async throws {
+        try await callVoidAsync(
+            method: RPCMethod.configSetClaudeSkipPermissionsEnabled,
+            params: ConfigSetClaudeSkipPermissionsParams(enabled: enabled)
+        )
+    }
+
     /// Persist whether every Claude command TBD builds carries `--chrome`
     /// (default ON). Applies to the next Claude start or resume.
     func setClaudeChromeEnabled(_ enabled: Bool) async throws {

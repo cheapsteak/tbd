@@ -212,6 +212,21 @@ extension RPCRouter {
         return .ok()
     }
 
+    /// Persist whether Claude launches with `--dangerously-skip-permissions`
+    /// (default ON). Every Claude spawn path reads it when it builds the
+    /// command, so this applies to each session's next start or resume; a
+    /// running session keeps the mode it started in. Either value is an
+    /// explicit gesture that takes the backing column out of its NULL "never
+    /// chose" state.
+    func handleConfigSetClaudeSkipPermissionsEnabled(_ paramsData: Data) async throws -> RPCResponse {
+        let params = try decoder.decode(
+            ConfigSetClaudeSkipPermissionsParams.self, from: paramsData)
+        try await db.config.setClaudeSkipPermissionsEnabled(params.enabled)
+        // Broadcast so the app reloads daemon capabilities.
+        subscriptions.broadcast(delta: .modelProfilesChanged)
+        return .ok()
+    }
+
     /// Persist the orphan-GC master switch. Turning it off does not cancel or
     /// undo any in-progress sweep — `OrphanGC.sweep` re-reads the flag itself
     /// on its next pass — this just flips the persisted gate.

@@ -51,7 +51,8 @@ struct PeerBridgeCompositionTests {
             database: db,
             roster: PeerRosterRunner(roster: RosterWatcher(
                 sessionsDirectory: sessions,
-                sessions: DatabaseLocalSessionDirectory(worktrees: db.worktrees, terminals: db.terminals),
+                sessions: DatabaseLocalSessionDirectory(
+                    worktrees: db.worktrees, terminals: db.terminals, config: db.config),
                 origin: "laptop",
                 interval: .seconds(3600))),
             bridges: ShadowPeerBridgeRegistry(),

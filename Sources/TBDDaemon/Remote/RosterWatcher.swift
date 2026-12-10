@@ -69,7 +69,7 @@ public protocol LocalSessionDirectory: Sendable {
 }
 
 /// The production `LocalSessionDirectory`: TBD's own terminal and worktree
-/// rows.
+/// rows, and the skip-permissions setting that decides the class they run as.
 ///
 /// Only Claude terminals in **local, non-archived** worktrees that belong to a
 /// repository. A scratch worktree has no `repoID`, so it has no repository to
@@ -79,13 +79,16 @@ public protocol LocalSessionDirectory: Sendable {
 public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     private let worktrees: WorktreeStore
     private let terminals: TerminalStore
+    private let config: ConfigStore
 
-    public init(worktrees: WorktreeStore, terminals: TerminalStore) {
+    public init(worktrees: WorktreeStore, terminals: TerminalStore, config: ConfigStore) {
         self.worktrees = worktrees
         self.terminals = terminals
+        self.config = config
     }
 
     public func spawnedSessions() async -> [TBDSpawnedSession] {
+        let permissionClass = await currentPermissionClass()
         do {
             let allWorktrees = try await worktrees.list()
             let allTerminals = try await terminals.list()
@@ -103,7 +106,7 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
                     terminalID: terminal.id,
                     displayName: worktree.displayName,
                     claudeSessionID: terminal.claudeSessionID,
-                    permissionClass: Self.spawnedPermissionClass)
+                    permissionClass: permissionClass)
             }
         } catch {
             logger.error(
@@ -112,25 +115,42 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
         }
     }
 
-    /// The permission class every session this directory returns runs as.
+    /// The permission class every session this directory returns runs as,
+    /// read from the skip-permissions setting's current value on each listing.
     ///
     /// **TBD's own spawn command is the source, because it is the one fact
     /// about the session's mode that TBD wrote itself.** Every `.claude`
     /// terminal TBD spawns — fresh, resumed, revived, woken, or continued from
     /// Codex — is launched through `ClaudeSpawnCommandBuilder`'s Claude
-    /// branches, which carry `--dangerously-skip-permissions`
-    /// unconditionally. The other machine interfaces do not carry the mode:
-    /// Claude Code's peer registry record has no permission field (none of
-    /// the 360 records on a development machine carried one), and TBD does
-    /// not capture a mode from hooks. Reading the rendered screen is out by
-    /// rule.
+    /// branches, which carry `--dangerously-skip-permissions` while the
+    /// setting is on and no permission flag while it is off, so the class is
+    /// `ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions:)`.
+    /// The other machine interfaces do not carry the mode: Claude Code's peer
+    /// registry record has no permission field (none of the 360 records on a
+    /// development machine carried one), and TBD does not capture a mode from
+    /// hooks. Reading the rendered screen is out by rule.
     ///
-    /// The class can drift after launch — a user can leave bypass mode
-    /// mid-session, managed settings can disable it, or a plain `claude` can
-    /// be run by hand in the terminal — and then the receiver prompts while TBD
-    /// stamps `bypass`. That fails closed: the receiver holds the message as
-    /// `mode-mismatch` for a human to approve.
-    static let spawnedPermissionClass = ClaudeSpawnCommandBuilder.spawnedPermissionClass
+    /// No mode is recorded per session, so the stamp follows the setting as it
+    /// is now, not as it was when a session started. A session started before
+    /// the operator changed the setting runs in the old class until it starts
+    /// or resumes again. The class can also drift after launch — a user can
+    /// leave bypass mode mid-session, managed settings can disable it, or a
+    /// plain `claude` can be run by hand in the terminal. Either way the stamp
+    /// differs from the receiver's class, and that fails closed: the receiver
+    /// holds the message as `mode-mismatch` for a human to approve.
+    ///
+    /// A config read that fails stamps the class the shipped default gives.
+    func currentPermissionClass() async -> ShadowPeerPermissionClass {
+        let skipPermissions: Bool
+        do {
+            skipPermissions = try await config.get().claudeSkipPermissionsEnabled
+        } catch {
+            logger.error(
+                "roster: could not read the skip-permissions setting, stamping the shipped default's class: \(String(describing: error), privacy: .public)")
+            skipPermissions = Config.claudeSkipPermissionsEnabledDefault
+        }
+        return ClaudeSpawnCommandBuilder.spawnedPermissionClass(skipPermissions: skipPermissions)
+    }
 }
 
 // MARK: - Reading Claude Code's registry

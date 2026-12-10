@@ -1141,7 +1141,8 @@ struct DatabaseLocalSessionDirectoryTests {
     private func makeDB() throws -> TBDDatabase { try TBDDatabase(inMemory: true) }
 
     private func directory(_ db: TBDDatabase) -> DatabaseLocalSessionDirectory {
-        DatabaseLocalSessionDirectory(worktrees: db.worktrees, terminals: db.terminals)
+        DatabaseLocalSessionDirectory(
+            worktrees: db.worktrees, terminals: db.terminals, config: db.config)
     }
 
     private func makeRepo(_ db: TBDDatabase) async throws -> Repo {
@@ -1186,8 +1187,9 @@ struct DatabaseLocalSessionDirectoryTests {
         #expect(session.terminalID == made.terminal.id)
         #expect(session.displayName == "useful-swallow")
         #expect(session.claudeSessionID == "4E12DD65-92B8-4D8E-9920-214C6553FC63")
-        // Every Claude terminal TBD spawns is launched with
-        // `--dangerously-skip-permissions`, so the directory vouches `bypass`.
+        // The skip-permissions setting is at its default (on), so every Claude
+        // terminal TBD spawns is launched with `--dangerously-skip-permissions`
+        // and the directory vouches `bypass`.
         #expect(session.permissionClass == .bypass)
     }
 
@@ -1371,7 +1373,7 @@ struct RosterWatcherAnnouncedNameTests {
         let subject = RosterWatcher(
             sessionsDirectory: directory,
             sessions: DatabaseLocalSessionDirectory(
-                worktrees: db.worktrees, terminals: db.terminals),
+                worktrees: db.worktrees, terminals: db.terminals, config: db.config),
             origin: "laptop",
             interval: .seconds(2),
             procStartForPID: { [4242, 4343, 4444].contains($0) ? liveProcStart : nil },

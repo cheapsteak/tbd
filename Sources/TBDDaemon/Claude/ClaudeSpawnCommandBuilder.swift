@@ -13,7 +13,7 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 /// resolving the profile secret (if any) before invoking.
 ///
 /// Behavior:
-/// - `resumeID` non-nil → `claude --resume <id> --dangerously-skip-permissions`
+/// - `resumeID` non-nil → `claude --resume <id> [--dangerously-skip-permissions] [--chrome]`
 ///   with optional trailing initial-prompt arg (delivered atomically with the
 ///   resume — no post-spawn paste, so it can never land in the wrong process).
 ///   Every initial prompt, inline or from a file, follows a `--` so that
@@ -22,7 +22,7 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 ///   `--resume` REUSES the original session ID unless that flag is passed, and
 ///   the `.fork` swap mode needs a genuinely new ID because the source session
 ///   stays live (otherwise both processes write the same session JSONL).
-/// - `freshSessionID` non-nil → `claude --session-id <id> --dangerously-skip-permissions`
+/// - `freshSessionID` non-nil → `claude --session-id <id> [--dangerously-skip-permissions] [--chrome]`
 ///   with optional `--append-system-prompt` and trailing initial-prompt arg.
 /// - `initialPromptFilePath` (used only when `initialPrompt` is empty) hands the
 ///   prompt over as `"$(cat <path>)"`, read by the launching shell. tmux packs
@@ -30,6 +30,14 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 ///   longer one ("command too long"), so a prompt that can exceed that must
 ///   travel as a file. The caller owns the file's lifetime.
 /// - Otherwise → `cmd` if set, else `shellFallback`.
+///
+/// `skipPermissions` is the operator's setting
+/// (`Config.claudeSkipPermissionsEnabled`, default on), and decides the first
+/// bracketed flag above. True adds `--dangerously-skip-permissions` to both
+/// claude branches; false leaves it out, and Claude Code asks for permission
+/// as it does when run by hand. It never touches `cmd` / `shellFallback`,
+/// which are not claude. Every caller that builds a claude command passes the
+/// setting it read for this spawn.
 ///
 /// `sessionName`, when non-nil and not blank, adds ` --name <escaped>` to both
 /// claude branches (never to `cmd` / `shellFallback`, which are not claude).
@@ -45,8 +53,9 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 /// text, so the name is sanitized here rather than at the rename handler (see
 /// `sanitizedSessionName`) — renaming must keep meaning what the user typed.
 ///
-/// `chrome: true` adds ` --chrome` to both claude branches, right after the
-/// permission flag, and never to `cmd` / `shellFallback`. Callers pass the
+/// `chrome` decides the second bracketed flag: `true` adds ` --chrome` to
+/// both claude branches, right after the permission flag when there is one,
+/// and never to `cmd` / `shellFallback`. Callers pass the
 /// operator's `Config.claudeChromeEnabled` (on by default), so every Claude
 /// session TBD starts — a new tab, a resume after hibernation, a revive, a
 /// profile swap, a fork — opens with Claude in Chrome whichever profile it
@@ -81,20 +90,27 @@ private let pluginDirLogger = Logger(subsystem: "com.tbd.daemon", category: "cla
 /// `sensitiveEnv` is **not** populated when the resolved path is `cmd` or
 /// `shellFallback`, since those branches are for non-claude shells.
 enum ClaudeSpawnCommandBuilder {
-    /// The permission flag both Claude branches carry, unconditionally.
+    /// The permission flag both Claude branches carry while the
+    /// skip-permissions setting is on (`build`'s `skipPermissions`).
     static let skipPermissionsFlag = "--dangerously-skip-permissions"
 
     /// The flag both Claude branches carry when the caller passes `chrome: true`.
     static let chromeFlag = "--chrome"
 
-    /// The permission class `skipPermissionsFlag` starts a session in.
+    /// The permission class a session `build` launches starts in, for a given
+    /// skip-permissions setting: `bypass` when the setting is on, because both
+    /// Claude branches then carry `skipPermissionsFlag`; `prompting` when it is
+    /// off, because they then carry no permission flag at all.
     ///
-    /// Read by the peer roster (`DatabaseLocalSessionDirectory`) as the class
-    /// every TBD-spawned Claude session runs as, so a remote peer's message
-    /// into one is stamped `from-mode="bypass"` — the class Claude Code
-    /// requires before a bypass receiver delivers without a click. Kept beside
-    /// the flag so making the flag conditional means revisiting this too.
-    static let spawnedPermissionClass: ShadowPeerPermissionClass = .bypass
+    /// Read by the peer roster (`DatabaseLocalSessionDirectory`) with the
+    /// setting's current value, as the class every TBD-spawned Claude session
+    /// runs as. A remote peer's message into one is stamped with it as
+    /// `from-mode`; Claude Code delivers without a click only when that class
+    /// equals the receiver's own. Kept beside the flag so a change to when the
+    /// flag is passed means revisiting this too.
+    static func spawnedPermissionClass(skipPermissions: Bool) -> ShadowPeerPermissionClass {
+        skipPermissions ? .bypass : .prompting
+    }
 
     struct Result: Equatable {
         let command: String
@@ -126,6 +142,7 @@ enum ClaudeSpawnCommandBuilder {
         extraPluginDirs: [String] = [],
         envSettingOverrides: [String: ClaudeEnvValue] = [:],
         sessionName: String? = nil,
+        skipPermissions: Bool = true,
         chrome: Bool = false,
         sessionModEnvironment: [String: String] = [:],
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
@@ -197,6 +214,9 @@ enum ClaudeSpawnCommandBuilder {
             promptArgument = ""
         }
 
+        // The operator's skip-permissions setting. Off leaves Claude Code to
+        // ask for permission, as it does when run by hand.
+        let permissionFlag = skipPermissions ? " \(skipPermissionsFlag)" : ""
         // Claude in Chrome, by the operator's setting. Only ever added: with
         // the setting off, each profile's own default decides.
         let chromeFlagText = chrome ? " \(chromeFlag)" : ""
@@ -204,12 +224,12 @@ enum ClaudeSpawnCommandBuilder {
         let base: String
         if let resumeID {
             let forkFlag = forkSession ? " --fork-session" : ""
-            var b = "claude --resume \(resumeID)\(forkFlag) \(skipPermissionsFlag)\(chromeFlagText)"
+            var b = "claude --resume \(resumeID)\(forkFlag)\(permissionFlag)\(chromeFlagText)"
                 + "\(nameFlag)\(settingsFlag)\(pluginFlag)"
             b += promptArgument
             base = b
         } else if let sessionID = freshSessionID {
-            var b = "claude --session-id \(sessionID) \(skipPermissionsFlag)\(chromeFlagText)"
+            var b = "claude --session-id \(sessionID)\(permissionFlag)\(chromeFlagText)"
                 + "\(nameFlag)\(settingsFlag)\(pluginFlag)"
             if let prompt = appendSystemPrompt {
                 b += " --append-system-prompt \(shellEscape(prompt))"
