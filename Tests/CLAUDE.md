@@ -502,9 +502,12 @@ healthy latency of the very hop it is guarding, and a one-minute suite limit
 sits inside pass 1a's range of slowest tests and below the p99 of pass 2 as
 one step on every run measured. Both fire on healthy runs, and both did. Three
 exceptions, and only these: a **negative-assertion window** ("nothing fires
-within X") is the assertion and is never lengthened; a **discriminating
-threshold** that decides between two diagnoses (`FileWatcherTests`'
-`attemptWindow`) is likewise the assertion; and a **gate's own self-release
+within X") is the assertion and is never lengthened; a **registration retry
+window** (the `attemptWindow` in `FileWatcherTests.writeUntilArmed` and in
+`MarkdownStylesheetTests`) decides only when one attempt counts as lost to the
+dispatch-source registration race and earns another write, so it fails nothing
+by itself, is not a hang guard, and leaves the wait that can fail on the shared
+constant; and a **gate's own self-release
 cap** takes `TestGate.deadline`,
 which is sized to dominate `saturatedPass` so the hold cannot expire mid-
 observation. Everything else — including a wait reached only through production
