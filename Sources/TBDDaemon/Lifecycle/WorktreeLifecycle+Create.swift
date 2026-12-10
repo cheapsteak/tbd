@@ -1877,6 +1877,7 @@ extension WorktreeLifecycle {
                 extraPluginDirs: primarySpawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: spawnTitle.name,
+                chrome: config.claudeChromeEnabled,
                 sessionModEnvironment: sessionMod?.environment ?? [:]
             )
             primaryCommand = spawn.command
@@ -2115,6 +2116,7 @@ extension WorktreeLifecycle {
                     extraPluginDirs: restoreSpawnExtras?.pluginDirs ?? [],
                     envSettingOverrides: claudeEnvOverrides,
                     sessionName: restoreSpawnTitle.name,
+                    chrome: config.claudeChromeEnabled,
                     sessionModEnvironment: restoreSessionMod?.environment ?? [:]
                 )
                 let perTermEnv: [String: String] = [
