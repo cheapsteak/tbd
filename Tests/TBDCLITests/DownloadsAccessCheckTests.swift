@@ -124,6 +124,7 @@ struct DownloadsAccessCheckTests {
         #expect(text.contains("Files and Folders"))
         #expect(text.contains("Downloads Folder"))
         #expect(text.contains("started the TBD daemon"))
+        #expect(text.contains("sandbox"))
 
         let trimmed = lines.map { $0.trimmingCharacters(in: .whitespaces) }
         #expect(trimmed.contains("open \"\(Self.settingsLink)\""))

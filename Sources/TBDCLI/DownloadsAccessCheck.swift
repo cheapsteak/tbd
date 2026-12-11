@@ -18,7 +18,7 @@ enum DownloadsAccessCheck {
     enum Outcome: Equatable {
         /// The listing succeeded.
         case ok
-        /// macOS privacy controls refused the listing (`EPERM`).
+        /// The listing failed with `EPERM`: macOS privacy controls refused it, or a sandbox around this process did.
         case denied
         /// There is no folder at the path (`ENOENT`).
         case noFolder
@@ -87,6 +87,8 @@ enum DownloadsAccessCheck {
                 indent + "If another app started the TBD daemon, turn it on under that app instead.",
                 indent + "To open that page, paste this line:",
                 indent + "open \"\(settingsURL)\"",
+                indent + "If this ran inside a sandbox, such as an agent's sandboxed shell, the sandbox",
+                indent + "may be what refused. Run `tbd doctor` in a TBD terminal's own shell to be sure.",
             ]
         case .noFolder:
             return [label + "NO FOLDER — there is no folder at \(downloadsPath) to check."]

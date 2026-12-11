@@ -38,7 +38,10 @@ struct DoctorCommand: AsyncParsableCommand {
         let downloads = DownloadsAccessCheck.run(
             environment: ProcessInfo.processInfo.environment,
             downloadsPath: downloadsPath,
-            beforeListing: { print(DownloadsAccessCheck.promptNotice) },
+            beforeListing: {
+                print(DownloadsAccessCheck.promptNotice)
+                fflush(stdout)
+            },
             list: DownloadsAccessCheck.listDirectory
         )
         for line in DownloadsAccessCheck.lines(for: downloads, downloadsPath: downloadsPath) {
