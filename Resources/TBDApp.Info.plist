@@ -31,6 +31,12 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Programs running in TBD terminals, such as coding agents, use files on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Programs running in TBD terminals, such as coding agents, use files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Programs running in TBD terminals, such as coding agents, use files you download.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>

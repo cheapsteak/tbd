@@ -158,7 +158,8 @@ The bottom folder: code that several daemon folders share and that uses no other
 ## Sources/TBDCLI/
 - `TBD.swift` — `@main`, registers subcommands
 - `SocketClient.swift` / `PathResolver.swift` / `Utilities.swift` — POSIX RPC client, `$PWD`→repo/worktree resolution, helpers
-- `Commands/` — `RepoCommands`, `WorktreeCommands` (+`WorktreePosition`), `ConfigCommands` (`tbd config get|set`), `TerminalCommands`, `NotifyCommand`, `HooksCommand`, `SetupHooksCommand` (deprecated), `SessionEventCommand`, `AskUserQuestionEventCommand`, `StopRenameCheckCommand`, `StopFailureCommand` (`tbd hooks stop-failure` — notify on API-error turn death), `LinkCommand`, `CleanupCommand`, `DaemonCommands`, `DoctorCommand` (`tbd doctor` — diagnose/repair CLI install), `SessionTitleHookCommand` (`tbd hooks session-title` — the `UserPromptSubmit` hook that hands a Claude session its title)
+- `DownloadsAccessCheck.swift` — `tbd doctor`'s Downloads check: lists `~/Downloads` in a TBD terminal and maps the result to OK, DENIED, NO FOLDER, UNKNOWN or SKIPPED
+- `Commands/` — `RepoCommands`, `WorktreeCommands` (+`WorktreePosition`), `ConfigCommands` (`tbd config get|set`), `TerminalCommands`, `NotifyCommand`, `HooksCommand`, `SetupHooksCommand` (deprecated), `SessionEventCommand`, `AskUserQuestionEventCommand`, `StopRenameCheckCommand`, `StopFailureCommand` (`tbd hooks stop-failure` — notify on API-error turn death), `LinkCommand`, `CleanupCommand`, `DaemonCommands`, `DoctorCommand` (`tbd doctor` — diagnose/repair CLI install, and check Downloads access from a TBD terminal), `SessionTitleHookCommand` (`tbd hooks session-title` — the `UserPromptSubmit` hook that hands a Claude session its title)
 
 ## Sources/TBDApp/
 - `TBDApp.swift` — `@main` App + AppDelegate

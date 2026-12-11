@@ -118,10 +118,9 @@ them: tccd logs `Service kTCCServiceScreenCapture does not allow prompting;
 returning denied` and the access fails. Those still have to be added back by
 hand in System Settings, reset or not.
 
-Once re-granted, grants and denials persist across rebuilds. Folder prompts work
-the same way: the first one is the last one. Click **Don't Allow** (Claude only
-probes those folders; TBD worktrees live under `~/tbd/`, which isn't
-protected), and it stays denied silently.
+Once re-granted, grants and denials persist across rebuilds; the first answer
+to a folder prompt is the last. [Folder access](#folder-access) says which
+answer to give for each folder.
 
 ### Removing the identity
 
@@ -132,6 +131,88 @@ security delete-keychain ~/Library/Keychains/tbd-signing.keychain-db
 This deletes the keychain, the certificate and the key. The next install
 creates a new identity with a new certificate, so every permission needs
 granting again once more.
+
+## Folder access
+
+macOS protects `~/Downloads`, `~/Desktop` and `~/Documents`. When a program in
+a TBD terminal opens one of them for the first time, macOS asks under the name
+of the app that started the TBD daemon: TBD, or a terminal app (see
+[Which app's entry counts](#which-apps-entry-counts)). This often happens just
+as an agent session starts, because Claude Code looks in those folders when it
+starts. One answer covers every agent and every shell in every TBD terminal,
+because they all use that app's grants.
+`Resources/TBDApp.Info.plist` carries a purpose string for each folder
+(`NSDownloadsFolderUsageDescription`, `NSDesktopFolderUsageDescription` and
+`NSDocumentsFolderUsageDescription`), so the prompt says why it appears.
+
+- **Downloads** – click **Allow**. Agents often need a file you just
+  downloaded: a config, a log, a credential file. With Downloads denied, no
+  program in a TBD terminal can read it.
+- **Desktop and Documents** – your choice. **Allow** lets every program in a
+  TBD terminal read and change what you keep there. **Don't Allow** keeps
+  agents out, and they get `Operation not permitted` when they try.
+
+### When Downloads is denied
+
+A denied grant looks like a broken file system. `ls ~/Downloads` fails with
+`Operation not permitted`, and a glob there matches nothing. `test -f` on the
+exact path of a file still succeeds, but reading, copying or moving the file
+fails with `Operation not permitted`. The same commands fail in your own shell
+in a TBD terminal, because that shell uses the same grants.
+
+`tbd doctor`, run in a TBD terminal, checks this. It lists `~/Downloads` and
+prints `Downloads access: OK`, or `DENIED` with the steps to fix it. When the
+CLI install checks pass and Downloads is denied, it exits 6. If you have not
+answered the Downloads prompt yet, the check makes macOS ask, and doctor says
+so before it tries. Outside a TBD terminal doctor skips the check, because
+there it would test another app's grant. A sandbox refuses a listing with the
+same error macOS does, so when an agent runs doctor inside a sandboxed shell, a
+`DENIED` can come from the sandbox. Run doctor in a TBD terminal's own shell to
+be sure.
+
+### Changing a decision
+
+In **System Settings > Privacy & Security > Files and Folders**, find TBD, or
+the app that started the TBD daemon, and turn each folder's switch on or off. To open that page from a terminal:
+
+```bash
+open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+```
+
+A change applies at once, with no restart. To clear TBD's Downloads decision,
+so that macOS asks again the next time a program opens the folder:
+
+```bash
+tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd
+```
+
+For another app's entry, use that app's bundle ID in place of TBD's; iTerm2's
+is `com.googlecode.iterm2`.
+
+### Which app's entry counts
+
+The decision belongs to the app that started the TBD daemon.
+
+- **TBD** – when the app started the daemon, which it does when none is
+  running, or when `scripts/restart.sh` or `tbd update` ran in a TBD terminal.
+  TBD's entry in Files and Folders is then the one that counts.
+- **Another terminal app** – `scripts/restart.sh` and `tbd update` start the
+  new daemon from the shell they run in. Run in another terminal app, such as
+  iTerm2 or Terminal, they charge every session to that app. That app's entry
+  in Files and Folders is the one that counts, and macOS asks under that app's
+  name.
+- **A terminal app that disclaims its programs** – iTerm2's experimental
+  "Disclaim ownership of children" setting makes each program it runs answer
+  for itself. A daemon started there is then charged as itself, an unsigned
+  binary that every rebuild replaces, so its grants do not last.
+
+A session keeps the app it started under, because its pty holder outlives a
+daemon handover. After a restart from another terminal app, tabs opened before
+it and tabs opened after it can be charged to different apps, and `tbd doctor`
+checks only the terminal it runs in.
+
+To make TBD's entry the one that counts, run `scripts/restart.sh` or
+`tbd update` in a TBD terminal; tabs opened from then on use it.
 
 ## Microphone access
 
