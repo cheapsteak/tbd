@@ -577,6 +577,12 @@ provision_signing_identity() (
         echo "note: in System Settings > Privacy & Security, remove TBD from each list that"
         echo "note: grants it access (Screen Recording, for example) and add it back."
         echo "note: From then on, grants persist across rebuilds."
+        echo "note: When a program in a TBD terminal opens Downloads, Desktop or Documents,"
+        echo "note: macOS asks under TBD's name. Click Allow for Downloads: agents often"
+        echo "note: need a file you just downloaded. Desktop and Documents are your choice."
+        echo "note: To change a choice later, run"
+        echo "note:   open \"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders\""
+        echo "note: or see docs/tcc-signing.md."
     } >&2
     exit 0
 )

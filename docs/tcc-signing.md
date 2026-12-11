@@ -118,10 +118,9 @@ them: tccd logs `Service kTCCServiceScreenCapture does not allow prompting;
 returning denied` and the access fails. Those still have to be added back by
 hand in System Settings, reset or not.
 
-Once re-granted, grants and denials persist across rebuilds. Folder prompts work
-the same way: the first one is the last one. Click **Don't Allow** (Claude only
-probes those folders; TBD worktrees live under `~/tbd/`, which isn't
-protected), and it stays denied silently.
+Once re-granted, grants and denials persist across rebuilds; the first answer
+to a folder prompt is the last. [Folder access](#folder-access) says which
+answer to give for each folder.
 
 ### Removing the identity
 
@@ -132,6 +131,66 @@ security delete-keychain ~/Library/Keychains/tbd-signing.keychain-db
 This deletes the keychain, the certificate and the key. The next install
 creates a new identity with a new certificate, so every permission needs
 granting again once more.
+
+## Folder access
+
+macOS protects `~/Downloads`, `~/Desktop` and `~/Documents`. When a program in
+a TBD terminal opens one of them for the first time, macOS asks under TBD's
+name. This often happens just as an agent session starts, because Claude Code
+looks in those folders when it starts. One answer covers every agent and every
+shell in every TBD terminal, because they all use TBD's grants.
+`Resources/TBDApp.Info.plist` carries a purpose string for each folder
+(`NSDownloadsFolderUsageDescription`, `NSDesktopFolderUsageDescription` and
+`NSDocumentsFolderUsageDescription`), so the prompt says why it appears.
+
+- **Downloads** – click **Allow**. Agents often need a file you just
+  downloaded: a config, a log, a credential file. With Downloads denied, no
+  program in a TBD terminal can read it.
+- **Desktop and Documents** – your choice. **Allow** lets every program in a
+  TBD terminal read and change what you keep there. **Don't Allow** keeps
+  agents out, and they get `Operation not permitted` when they try.
+
+### When Downloads is denied
+
+A denied grant looks like a broken file system. `ls ~/Downloads` fails with
+`Operation not permitted`, and a glob there matches nothing. `test -f` on the
+exact path of a file still succeeds, but reading, copying or moving the file
+fails with `Operation not permitted`. The same commands fail in your own shell
+in a TBD terminal, because that shell uses TBD's grants too.
+
+`tbd doctor`, run in a TBD terminal, checks this. It lists `~/Downloads` and
+prints `Downloads access: OK`, or `DENIED` with the steps to fix it. When the
+CLI install checks pass and Downloads is denied, it exits 6. If you have not
+answered the Downloads prompt yet, the check makes macOS ask, and doctor says
+so before it tries. Outside a TBD terminal doctor skips the check, because
+there it would test another app's grant.
+
+### Changing a decision
+
+In **System Settings > Privacy & Security > Files and Folders**, find TBD and
+turn each folder's switch on or off. To open that page from a terminal:
+
+```bash
+open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+```
+
+A change applies at once, with no restart. To clear the Downloads decision, so
+that macOS asks again the next time a program opens the folder:
+
+```bash
+tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd
+```
+
+### Which app's entry counts
+
+The decision belongs to the app that started the TBD daemon.
+
+- **TBD** – the usual case. TBD started the daemon, so TBD's entry in Files and
+  Folders is the one that counts.
+- **Another terminal app** – a daemon started by `scripts/restart.sh` run in
+  another terminal app, such as iTerm2, charges its sessions to that app. That
+  app's entry in Files and Folders is the one that counts, and macOS asks
+  under that app's name.
 
 ## Microphone access
 

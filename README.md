@@ -52,6 +52,19 @@ scripts/restart.sh --app    # restart app only
 scripts/restart.sh --quick  # skip build
 ```
 
+## Privacy permissions
+
+Programs in TBD terminals use TBD's privacy permissions, so macOS asks under
+TBD's name when one of them first opens `~/Downloads`, `~/Desktop` or
+`~/Documents`. This often happens just as an agent session starts. Click
+**Allow** for Downloads: agents often need a file you just downloaded. Desktop
+and Documents are your choice. Allow lets agents read and change what you keep
+there, and Don't Allow keeps them out.
+
+To change a choice later, open **System Settings > Privacy & Security > Files
+and Folders > TBD**. To check Downloads access, run `tbd doctor` in a TBD
+terminal. More in [docs/tcc-signing.md](docs/tcc-signing.md#folder-access).
+
 ## Updating
 
 `tbd update` moves the whole installation to the head of `main`. It builds in a
