@@ -53,16 +53,18 @@ Downloads grant and prints the fix.
   com.github.cheapsteak.tbd` clears TBD's decision, so macOS asks again on next use; another
   app's entry takes that app's bundle ID.
 - **Which app's entry counts.** The decision belongs to the app that started the TBD daemon.
-  That is TBD when the app started it, which it does when none is running, or when
-  `scripts/restart.sh` or `tbd update` ran in a TBD terminal. Those two start the new daemon
-  from the shell they run in, so run in another terminal app, such as iTerm2, they charge
-  every session they start to that app, and that app's entry in Files and Folders is the one
-  that counts. A session keeps the app it started under, since its pty holder outlives a
-  daemon handover, so tabs opened before and after such a restart can differ. A terminal app that disclaims responsibility
-  for its programs (iTerm2's experimental "Disclaim ownership of children" setting) leaves
-  the daemon charged as itself, an unsigned binary whose grants do not survive a rebuild.
-  Each message that gives the fix says which app's entry counts, and the doc says to run
-  `scripts/restart.sh` or `tbd update` in a TBD terminal to make it TBD's.
+  That is TBD when the TBD app started it, which it does whenever no daemon is running, or
+  when `scripts/restart.sh` or `tbd update` ran in a terminal already charged to TBD. Those
+  two start the new daemon from the shell they run in, so run in another terminal app, such
+  as iTerm2, they charge every session they start to that app, and that app's entry in Files
+  and Folders is the one that counts. A TBD terminal opened under such a daemon is charged to
+  that app as well. A session keeps the app it started under, since its pty holder outlives
+  a daemon handover, so tabs opened before and after a restart can differ. A terminal app
+  that disclaims responsibility for its programs (iTerm2's experimental "Disclaim ownership
+  of children" setting) leaves the daemon charged as itself, an unsigned binary whose grants
+  do not survive a rebuild. Each message that gives the fix says which app's entry counts.
+  The doc says how to make it TBD's: stop the daemon so that the TBD app starts a new one,
+  or run `scripts/restart.sh` or `tbd update` in a tab already charged to TBD.
 
 ### Purpose strings
 

@@ -193,14 +193,16 @@ is `com.googlecode.iterm2`.
 
 The decision belongs to the app that started the TBD daemon.
 
-- **TBD** – when the app started the daemon, which it does when none is
-  running, or when `scripts/restart.sh` or `tbd update` ran in a TBD terminal.
-  TBD's entry in Files and Folders is then the one that counts.
+- **TBD** – when the TBD app started the daemon, which it does whenever no
+  daemon is running, or when `scripts/restart.sh` or `tbd update` ran in a
+  terminal that was already charged to TBD. TBD's entry in Files and Folders is
+  then the one that counts.
 - **Another terminal app** – `scripts/restart.sh` and `tbd update` start the
   new daemon from the shell they run in. Run in another terminal app, such as
   iTerm2 or Terminal, they charge every session to that app. That app's entry
   in Files and Folders is the one that counts, and macOS asks under that app's
-  name.
+  name. A TBD terminal opened under that daemon is charged to that app too, so
+  running either command there keeps the charge where it is.
 - **A terminal app that disclaims its programs** – iTerm2's experimental
   "Disclaim ownership of children" setting makes each program it runs answer
   for itself. A daemon started there is then charged as itself, an unsigned
@@ -211,8 +213,19 @@ daemon handover. After a restart from another terminal app, tabs opened before
 it and tabs opened after it can be charged to different apps, and `tbd doctor`
 checks only the terminal it runs in.
 
-To make TBD's entry the one that counts, run `scripts/restart.sh` or
-`tbd update` in a TBD terminal; tabs opened from then on use it.
+To make TBD's entry the one that counts, let the TBD app start the daemon.
+With the app running, stop the daemon:
+
+```bash
+kill "$(cat ~/tbd/tbdd.pid)"
+```
+
+The app sees within a few seconds that no daemon is running and starts one,
+charged to TBD. Sessions keep running in their pty holders, and the new daemon
+adopts them. Tabs opened from then on use TBD's entry; a tab opened earlier
+keeps the app it started under until you close it and open a new one. Running
+`scripts/restart.sh` or `tbd update` in a tab that is already charged to TBD
+has the same effect.
 
 ## Microphone access
 
