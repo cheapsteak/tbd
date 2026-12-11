@@ -136,7 +136,7 @@ granting again once more.
 
 macOS protects `~/Downloads`, `~/Desktop` and `~/Documents`. When a program in
 a TBD terminal opens one of them for the first time, macOS asks under the name
-of the app that started the TBD daemon, normally TBD (see
+of the app that started the TBD daemon: TBD, or a terminal app (see
 [Which app's entry counts](#which-apps-entry-counts)). This often happens just
 as an agent session starts, because Claude Code looks in those folders when it
 starts. One answer covers every agent and every shell in every TBD terminal,
@@ -179,21 +179,23 @@ the app that started the TBD daemon, and turn each folder's switch on or off. To
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
 ```
 
-A change applies at once, with no restart. To clear the Downloads decision, so
-that macOS asks again the next time a program opens the folder:
+A change applies at once, with no restart. To clear TBD's Downloads decision,
+so that macOS asks again the next time a program opens the folder:
 
 ```bash
 tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd
 ```
 
+For another app's entry, use that app's bundle ID in place of TBD's; iTerm2's
+is `com.googlecode.iterm2`.
+
 ### Which app's entry counts
 
 The decision belongs to the app that started the TBD daemon.
 
-- **TBD** – the usual case. The app starts the daemon when none is running,
-  and `scripts/restart.sh` or `tbd update` run in a TBD terminal starts it from
-  that terminal. Either way TBD's entry in Files and Folders is the one that
-  counts.
+- **TBD** – when the app started the daemon, which it does when none is
+  running, or when `scripts/restart.sh` or `tbd update` ran in a TBD terminal.
+  TBD's entry in Files and Folders is then the one that counts.
 - **Another terminal app** – `scripts/restart.sh` and `tbd update` start the
   new daemon from the shell they run in. Run in another terminal app, such as
   iTerm2 or Terminal, they charge every session to that app. That app's entry
@@ -204,8 +206,13 @@ The decision belongs to the app that started the TBD daemon.
   for itself. A daemon started there is then charged as itself, an unsigned
   binary that every rebuild replaces, so its grants do not last.
 
+A session keeps the app it started under, because its pty holder outlives a
+daemon handover. After a restart from another terminal app, tabs opened before
+it and tabs opened after it can be charged to different apps, and `tbd doctor`
+checks only the terminal it runs in.
+
 To make TBD's entry the one that counts, run `scripts/restart.sh` or
-`tbd update` in a TBD terminal.
+`tbd update` in a TBD terminal; tabs opened from then on use it.
 
 ## Microphone access
 

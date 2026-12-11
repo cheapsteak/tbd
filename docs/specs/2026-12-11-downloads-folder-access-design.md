@@ -50,12 +50,15 @@ Downloads grant and prints the fix.
 - **Changing a decision later.** System Settings > Privacy & Security > Files and Folders >
   TBD. The deep link `x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders`
   opens that pane. A change applies at once. `tccutil reset SystemPolicyDownloadsFolder
-  com.github.cheapsteak.tbd` clears the decision, so macOS asks again on next use.
+  com.github.cheapsteak.tbd` clears TBD's decision, so macOS asks again on next use; another
+  app's entry takes that app's bundle ID.
 - **Which app's entry counts.** The decision belongs to the app that started the TBD daemon.
-  Normally that is TBD: the app starts the daemon when none is running. `scripts/restart.sh`
-  and `tbd update` start the new daemon from the shell they run in, so run in another
-  terminal app, such as iTerm2, they charge every session to that app, and that app's entry
-  in Files and Folders is the one that counts. A terminal app that disclaims responsibility
+  That is TBD when the app started it, which it does when none is running, or when
+  `scripts/restart.sh` or `tbd update` ran in a TBD terminal. Those two start the new daemon
+  from the shell they run in, so run in another terminal app, such as iTerm2, they charge
+  every session they start to that app, and that app's entry in Files and Folders is the one
+  that counts. A session keeps the app it started under, since its pty holder outlives a
+  daemon handover, so tabs opened before and after such a restart can differ. A terminal app that disclaims responsibility
   for its programs (iTerm2's experimental "Disclaim ownership of children" setting) leaves
   the daemon charged as itself, an unsigned binary whose grants do not survive a rebuild.
   Each message that gives the fix says which app's entry counts, and the doc says to run
@@ -114,8 +117,10 @@ waits for the answer.
 - **Results**, printed in doctor's existing `Label: value` layout as `Downloads access:`:
   - **OK** – the listing succeeded.
   - **DENIED** – the listing failed with `EPERM`, the error macOS privacy controls return.
-    Doctor prints the fix: turn on Downloads Folder under TBD in Files and Folders (or under
-    the app that started the TBD daemon), with the deep link as an `open` command to paste.
+    Doctor's first line names what failed; the next lines give the fix: turn on Downloads
+    Folder in Files and Folders under the app that started the TBD daemon (TBD, or the
+    terminal app that ran `scripts/restart.sh` or `tbd update`), with the deep link as an
+    `open` command to paste.
     A sandbox refuses with `EPERM` too, so an agent running doctor in a sandboxed shell can
     see DENIED from its sandbox; the output says so and says to run doctor in a TBD
     terminal's own shell to be sure.
