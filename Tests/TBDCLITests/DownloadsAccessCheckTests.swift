@@ -9,6 +9,9 @@ private final class CallLog {
     var entries: [String] = []
 }
 
+/// Tier 1, except the three real-lister tests at the end, which are tier 2:
+/// they list temp folders on the real filesystem. Everything else drives the
+/// check through an injected environment and listing function.
 @Suite("DownloadsAccessCheck")
 struct DownloadsAccessCheckTests {
     private static let downloadsPath = "/Users/me/Downloads"
@@ -175,7 +178,7 @@ struct DownloadsAccessCheckTests {
         }
     }
 
-    // MARK: - The real lister, on folders macOS does not protect
+    // MARK: - The real lister, on folders macOS does not protect (tier 2)
 
     @Test func theRealListerSucceedsOnAFolderWithAFile() throws {
         let dir = FileManager.default.temporaryDirectory
