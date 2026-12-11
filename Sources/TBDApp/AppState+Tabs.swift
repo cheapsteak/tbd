@@ -152,6 +152,11 @@ extension AppState {
     /// retry path, and an unconditional write to a tracked property notifies
     /// every reader of it for a response that changed nothing.
     func loadTabStates(worktreeID: UUID) async {
+        // Snapshot the user-selection counter BEFORE the fetch suspends. If the
+        // user picks a tab while the fetch is in flight, the persisted active
+        // tab in the response is stale relative to that click and must not
+        // overwrite it (the click would look ignored under load).
+        let selectionAtFetchStart = userTabSelectionCount(worktreeID: worktreeID)
         do {
             let response = try await tabStatesFetcher(worktreeID)
             if worktreeTabOrders[worktreeID] != response.order {
@@ -185,7 +190,8 @@ extension AppState {
             // ID no longer exists (tab was deleted), gracefully fall through and
             // leave activeTabIndices unchanged (the view layer then shows the
             // first non-note tab via `resolvedActiveTabIndex`).
-            if let activeID = response.activeTabID,
+            if userTabSelectionCount(worktreeID: worktreeID) == selectionAtFetchStart,
+               let activeID = response.activeTabID,
                let arr = tabs[worktreeID],
                let idx = arr.firstIndex(where: { $0.id == activeID }),
                activeTabIndices[worktreeID] != idx {
@@ -224,12 +230,20 @@ extension AppState {
 
     // MARK: - Active tab persistence
 
+    /// How many times the user has explicitly selected a tab in this worktree.
+    /// `loadTabStates` compares it before and after its fetch to tell whether a
+    /// selection landed while the response was in flight.
+    func userTabSelectionCount(worktreeID: UUID) -> Int {
+        tabSelectionCounts[worktreeID] ?? 0
+    }
+
     /// Update the in-memory active tab index for a worktree AND persist the
     /// underlying tab.id to the daemon. Use this anywhere the UI changes the
     /// active selection so the choice survives a restart. Also auto-wakes parked
     /// resumable terminals in the newly-activated tab, so the user sees them
     /// unfrozen when they click over.
     func setActiveTab(worktreeID: UUID, tabIndex: Int) {
+        tabSelectionCounts[worktreeID, default: 0] += 1
         activeTabIndices[worktreeID] = tabIndex
         guard let arr = tabs[worktreeID], arr.indices.contains(tabIndex) else { return }
         // Activating a tab clears its unread-completion bold.
