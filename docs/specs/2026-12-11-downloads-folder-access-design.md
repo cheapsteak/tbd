@@ -21,7 +21,7 @@ Downloads grant and prints the fix.
   ```
   Handling access request to kTCCServiceSystemPolicyDownloadsFolder, from Sub:{com.github.cheapsteak.tbd}
   Resp:{TCCDProcess: identifier=com.github.cheapsteak.tbd, ... responsible_path=/Applications/TBD.app/Contents/MacOS/TBDApp,
-  binary_path=/nix/store/...-coreutils-9.8/bin/coreutils}, ReqResult(Auth Right: Denied (User Consent), promptType: 1, DB Action:None)
+  binary_path=.../bin/coreutils}, ReqResult(Auth Right: Denied (User Consent), promptType: 1, DB Action:None)
   ```
 
   Turning on **System Settings > Privacy & Security > Files and Folders > TBD > Downloads
@@ -52,9 +52,14 @@ Downloads grant and prints the fix.
   opens that pane. A change applies at once. `tccutil reset SystemPolicyDownloadsFolder
   com.github.cheapsteak.tbd` clears the decision, so macOS asks again on next use.
 - **Which app's entry counts.** The decision belongs to the app that started the TBD daemon.
-  Normally that is TBD. A daemon started by `scripts/restart.sh` run in another terminal app,
-  such as iTerm2, charges its sessions to that app, and that app's entry in Files and Folders
-  is the one that counts. Each message that gives the fix says so.
+  Normally that is TBD: the app starts the daemon when none is running. `scripts/restart.sh`
+  and `tbd update` start the new daemon from the shell they run in, so run in another
+  terminal app, such as iTerm2, they charge every session to that app, and that app's entry
+  in Files and Folders is the one that counts. A terminal app that disclaims responsibility
+  for its programs (iTerm2's experimental "Disclaim ownership of children" setting) leaves
+  the daemon charged as itself, an unsigned binary whose grants do not survive a rebuild.
+  Each message that gives the fix says which app's entry counts, and the doc says to run
+  `scripts/restart.sh` or `tbd update` in a TBD terminal to make it TBD's.
 
 ### Purpose strings
 
@@ -81,9 +86,13 @@ text. Decisions already recorded are kept.
   removed; that section points to the new one.
 - **`provision_signing_identity`** in `scripts/restart-bundle-lib.sh` prints its note when it
   creates the signing identity, which is the first install on a machine. The note gains lines
-  saying that macOS asks under TBD's name when a program in a TBD terminal opens Downloads,
-  Desktop or Documents; to click Allow for Downloads; that Desktop and Documents are the
-  person's choice; and the deep link and `docs/tcc-signing.md` for changing a decision later.
+  saying that programs in TBD terminals use the folder permissions of the app that started the
+  daemon, normally the terminal app the install ran in, and macOS asks under that app's name;
+  to click Allow for Downloads; that Desktop and Documents are the person's choice; and the
+  deep link and `docs/tcc-signing.md` for changing a decision later.
+- **Existing installs** do not see that note, since their identity already exists. An install
+  that followed the old "Don't Allow" advice learns of the change from `README.md`,
+  `docs/tcc-signing.md` or `tbd doctor`.
 - **`README.md`** gets a short "Privacy permissions" section after "Build & Run" with the same
   recommendation, the System Settings path, `tbd doctor`, and a link to `docs/tcc-signing.md`.
 
@@ -107,6 +116,9 @@ waits for the answer.
   - **DENIED** – the listing failed with `EPERM`, the error macOS privacy controls return.
     Doctor prints the fix: turn on Downloads Folder under TBD in Files and Folders (or under
     the app that started the TBD daemon), with the deep link as an `open` command to paste.
+    A sandbox refuses with `EPERM` too, so an agent running doctor in a sandboxed shell can
+    see DENIED from its sandbox; the output says so and says to run doctor in a TBD
+    terminal's own shell to be sure.
   - **NO FOLDER** – `ENOENT`: there is no `~/Downloads` to check.
   - **UNKNOWN** – any other error, printed as its message. `EACCES` lands here: it comes from
     ordinary file permissions, not from macOS privacy controls.
@@ -143,7 +155,7 @@ is where the CLI's diagnostics already live, and it changes no state.
   - `TBD_WORKTREE_ID` unset gives SKIPPED, and the listing function is never called.
   - `TBD_WORKTREE_ID` set calls the listing function once, on the path given.
   - Success gives OK; `EPERM` gives DENIED; `ENOENT` gives NO FOLDER; `EACCES` gives UNKNOWN.
-  - The DENIED output contains the deep link.
+  - The DENIED output contains the deep link and names the sandbox case.
   - Exit status: DENIED asks for exit 6; every other result asks for no failure exit.
 - **`scripts/restart-bundle-lib.test.sh`**: the existing assertion that
   `NSMicrophoneUsageDescription` reaches the assembled bundle's `Info.plist` covers the three
@@ -161,6 +173,9 @@ is where the CLI's diagnostics already live, and it changes no state.
   Disk Access to read, and its format is private.
 - **Name the charged app with `responsibility_get_pid_responsible_for_pid`.** That is private
   API. The messages name both cases instead: TBD, or the app that started the daemon.
+- **Detect a sandbox and report UNKNOWN instead of DENIED.** `sandbox_check` is private API,
+  and the markers agent CLIs leave in a sandboxed shell's environment differ from one CLI to
+  the next. The DENIED output names the sandbox case instead.
 - **The app tries `~/Downloads` at launch to raise the prompt early.** It acts with no gesture,
   moves the surprise to a different moment rather than explaining it, and tests TBD.app's own
   grant even when the sessions are charged to another app.

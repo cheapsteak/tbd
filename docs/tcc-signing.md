@@ -135,10 +135,12 @@ granting again once more.
 ## Folder access
 
 macOS protects `~/Downloads`, `~/Desktop` and `~/Documents`. When a program in
-a TBD terminal opens one of them for the first time, macOS asks under TBD's
-name. This often happens just as an agent session starts, because Claude Code
-looks in those folders when it starts. One answer covers every agent and every
-shell in every TBD terminal, because they all use TBD's grants.
+a TBD terminal opens one of them for the first time, macOS asks under the name
+of the app that started the TBD daemon, normally TBD (see
+[Which app's entry counts](#which-apps-entry-counts)). This often happens just
+as an agent session starts, because Claude Code looks in those folders when it
+starts. One answer covers every agent and every shell in every TBD terminal,
+because they all use that app's grants.
 `Resources/TBDApp.Info.plist` carries a purpose string for each folder
 (`NSDownloadsFolderUsageDescription`, `NSDesktopFolderUsageDescription` and
 `NSDocumentsFolderUsageDescription`), so the prompt says why it appears.
@@ -156,19 +158,22 @@ A denied grant looks like a broken file system. `ls ~/Downloads` fails with
 `Operation not permitted`, and a glob there matches nothing. `test -f` on the
 exact path of a file still succeeds, but reading, copying or moving the file
 fails with `Operation not permitted`. The same commands fail in your own shell
-in a TBD terminal, because that shell uses TBD's grants too.
+in a TBD terminal, because that shell uses the same grants.
 
 `tbd doctor`, run in a TBD terminal, checks this. It lists `~/Downloads` and
 prints `Downloads access: OK`, or `DENIED` with the steps to fix it. When the
 CLI install checks pass and Downloads is denied, it exits 6. If you have not
 answered the Downloads prompt yet, the check makes macOS ask, and doctor says
 so before it tries. Outside a TBD terminal doctor skips the check, because
-there it would test another app's grant.
+there it would test another app's grant. A sandbox refuses a listing with the
+same error macOS does, so when an agent runs doctor inside a sandboxed shell, a
+`DENIED` can come from the sandbox. Run doctor in a TBD terminal's own shell to
+be sure.
 
 ### Changing a decision
 
-In **System Settings > Privacy & Security > Files and Folders**, find TBD and
-turn each folder's switch on or off. To open that page from a terminal:
+In **System Settings > Privacy & Security > Files and Folders**, find TBD, or
+the app that started the TBD daemon, and turn each folder's switch on or off. To open that page from a terminal:
 
 ```bash
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
@@ -185,12 +190,22 @@ tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd
 
 The decision belongs to the app that started the TBD daemon.
 
-- **TBD** – the usual case. TBD started the daemon, so TBD's entry in Files and
-  Folders is the one that counts.
-- **Another terminal app** – a daemon started by `scripts/restart.sh` run in
-  another terminal app, such as iTerm2, charges its sessions to that app. That
-  app's entry in Files and Folders is the one that counts, and macOS asks
-  under that app's name.
+- **TBD** – the usual case. The app starts the daemon when none is running,
+  and `scripts/restart.sh` or `tbd update` run in a TBD terminal starts it from
+  that terminal. Either way TBD's entry in Files and Folders is the one that
+  counts.
+- **Another terminal app** – `scripts/restart.sh` and `tbd update` start the
+  new daemon from the shell they run in. Run in another terminal app, such as
+  iTerm2 or Terminal, they charge every session to that app. That app's entry
+  in Files and Folders is the one that counts, and macOS asks under that app's
+  name.
+- **A terminal app that disclaims its programs** – iTerm2's experimental
+  "Disclaim ownership of children" setting makes each program it runs answer
+  for itself. A daemon started there is then charged as itself, an unsigned
+  binary that every rebuild replaces, so its grants do not last.
+
+To make TBD's entry the one that counts, run `scripts/restart.sh` or
+`tbd update` in a TBD terminal.
 
 ## Microphone access
 

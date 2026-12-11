@@ -54,16 +54,18 @@ scripts/restart.sh --quick  # skip build
 
 ## Privacy permissions
 
-Programs in TBD terminals use TBD's privacy permissions, so macOS asks under
-TBD's name when one of them first opens `~/Downloads`, `~/Desktop` or
-`~/Documents`. This often happens just as an agent session starts. Click
-**Allow** for Downloads: agents often need a file you just downloaded. Desktop
-and Documents are your choice. Allow lets agents read and change what you keep
-there, and Don't Allow keeps them out.
+Programs in TBD terminals use the privacy permissions of the app that started
+the TBD daemon. That is TBD, unless you ran `scripts/restart.sh` or
+`tbd update` in another terminal app, such as iTerm2: then it is that app.
+macOS asks under that app's name when a program first opens `~/Downloads`,
+`~/Desktop` or `~/Documents`. This often happens just as an agent session
+starts. Click **Allow** for Downloads: agents often need a file you just
+downloaded. Desktop and Documents are your choice. Allow lets agents read and
+change what you keep there, and Don't Allow keeps them out.
 
 To change a choice later, open **System Settings > Privacy & Security > Files
-and Folders > TBD**. To check Downloads access, run `tbd doctor` in a TBD
-terminal. More in [docs/tcc-signing.md](docs/tcc-signing.md#folder-access).
+and Folders** and find that app. To check Downloads access, run `tbd doctor`
+in a TBD terminal. More in [docs/tcc-signing.md](docs/tcc-signing.md#folder-access).
 
 ## Updating
 
