@@ -81,14 +81,15 @@ enum DownloadsAccessCheck {
             return [label + "OK"]
         case .denied:
             return [
-                label + "DENIED — macOS blocks programs in TBD terminals from reading \(downloadsPath).",
-                indent + "To fix it, turn on Downloads Folder under TBD in",
+                label + "DENIED — listing \(downloadsPath) failed: Operation not permitted.",
+                indent + "Usually macOS privacy controls refused it. To fix it, turn on Downloads Folder",
+                indent + "under the app that started the TBD daemon (TBD, or the terminal app that ran",
+                indent + "scripts/restart.sh or tbd update) in",
                 indent + "System Settings > Privacy & Security > Files and Folders.",
-                indent + "If another app started the TBD daemon, turn it on under that app instead.",
                 indent + "To open that page, paste this line:",
                 indent + "open \"\(settingsURL)\"",
-                indent + "If this ran inside a sandbox, such as an agent's sandboxed shell, the sandbox",
-                indent + "may be what refused. Run `tbd doctor` in a TBD terminal's own shell to be sure.",
+                indent + "A sandbox refuses the same way. If this ran in an agent's sandboxed shell,",
+                indent + "run `tbd doctor` in a TBD terminal's own shell to be sure.",
             ]
         case .noFolder:
             return [label + "NO FOLDER — there is no folder at \(downloadsPath) to check."]

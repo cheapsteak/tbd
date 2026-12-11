@@ -13,8 +13,8 @@ struct DoctorCommand: AsyncParsableCommand {
         macOS lets programs in TBD terminals read it. If you have not answered
         the Downloads prompt yet, macOS may ask while this runs. When access is
         denied, prints how to turn it on in System Settings and exits 6, unless
-        the CLI install check fails first. Outside a TBD terminal this check is
-        skipped.
+        the CLI install check also fails: its exit code, 2 to 5, takes
+        precedence. Outside a TBD terminal this check is skipped.
 
         CLI install: verifies that ~/.local/bin/tbd is a hard link to the
         TBDCLI binary sibling to the running daemon. Repairs a missing, stale,
