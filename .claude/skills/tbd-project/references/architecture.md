@@ -185,5 +185,5 @@ See `Sources/TBDCLI/Commands/`. Highlights:
 - `tbd session-event`, `tbd ask-user-question pre|post`, `tbd hooks session-title` — internal hooks fired by the settings overlay
 - `tbd config get|set` — show/set global settings (e.g. auto-archive-on-merge default, env overrides)
 - `tbd link [<worktree>] [--terminal <uuid> | --this-terminal] [--https]` — print a `tbd://` deep link for a worktree (default: current), optionally anchored to one terminal's tab; `--https` prints the shareable redirector form
-- `tbd doctor [--dry-run]` — diagnose and repair the `~/.local/bin/tbd` CLI install (checks that it is a hard link to the TBDCLI binary sibling of the running daemon; repairs stale or missing links)
+- `tbd doctor [--dry-run]` — diagnose and repair the `~/.local/bin/tbd` CLI install (checks that it is a hard link to the TBDCLI binary sibling of the running daemon; repairs stale or missing links); also checks Downloads access when run in a TBD terminal (lists `~/Downloads`, prints the System Settings fix and exits 6 when macOS denies it)
 - `tbd notify`, `tbd daemon status`, `tbd cleanup`, `tbd setup-hooks` (deprecated)

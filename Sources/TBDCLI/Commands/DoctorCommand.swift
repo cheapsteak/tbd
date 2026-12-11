@@ -5,11 +5,21 @@ import TBDShared
 struct DoctorCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "doctor",
-        abstract: "Diagnose and repair the tbd CLI install",
+        abstract: "Check Downloads access, and diagnose and repair the tbd CLI install",
         discussion: """
-        Verifies that ~/.local/bin/tbd is a hard link to the TBDCLI binary
-        sibling to the running daemon. Repairs a missing, stale, or legacy
-        symlink install in place. Use --dry-run to inspect without writing.
+        Runs two checks.
+
+        Downloads access: in a TBD terminal, lists ~/Downloads to see whether
+        macOS lets programs in TBD terminals read it. If you have not answered
+        the Downloads prompt yet, macOS may ask while this runs. When access is
+        denied, prints how to turn it on in System Settings and exits 6, unless
+        the CLI install check fails first. Outside a TBD terminal this check is
+        skipped.
+
+        CLI install: verifies that ~/.local/bin/tbd is a hard link to the
+        TBDCLI binary sibling to the running daemon. Repairs a missing, stale,
+        or legacy symlink install in place. Use --dry-run to inspect without
+        writing.
 
         Hard links require the install path and the source binary to be on the
         same filesystem. If they aren't (e.g. your project lives on a separate
@@ -22,6 +32,30 @@ struct DoctorCommand: AsyncParsableCommand {
     var dryRun = false
 
     mutating func run() async throws {
+        // Runs first and needs no daemon, so an unreachable daemon does not
+        // hide it. It only reads, so it runs under --dry-run too.
+        let downloadsPath = NSHomeDirectory() + "/Downloads"
+        let downloads = DownloadsAccessCheck.run(
+            environment: ProcessInfo.processInfo.environment,
+            downloadsPath: downloadsPath,
+            beforeListing: { print(DownloadsAccessCheck.promptNotice) },
+            list: DownloadsAccessCheck.listDirectory
+        )
+        for line in DownloadsAccessCheck.lines(for: downloads, downloadsPath: downloadsPath) {
+            print(line)
+        }
+
+        // The CLI install's exit codes, 2 to 5, win over Downloads'.
+        try await checkCLIInstall()
+
+        if let code = DownloadsAccessCheck.failureExitCode(for: downloads) {
+            throw ExitCode(code)
+        }
+    }
+
+    /// Checks, and unless --dry-run repairs, the ~/.local/bin/tbd hard link.
+    /// Throws `ExitCode` 2 to 5 on failure.
+    private func checkCLIInstall() async throws {
         let client = SocketClient()
         let status: DaemonStatusResult
         do {

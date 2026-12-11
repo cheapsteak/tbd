@@ -1,0 +1,116 @@
+import Darwin
+import Foundation
+
+/// `tbd doctor`'s check that programs in a TBD terminal can read `~/Downloads`.
+///
+/// macOS charges protected-folder access for every program in a TBD terminal
+/// to the app that started the TBD daemon, normally TBD. No public API reads
+/// that grant, so the check lists the folder and sees whether macOS refuses.
+/// The `tbd` process is charged the same way as an agent only inside a TBD
+/// terminal, so the check runs only there (`TBD_WORKTREE_ID` is set).
+/// Elsewhere it never touches the folder: that would test, and could prompt
+/// for, another app's grant.
+///
+/// The environment, the path and the listing function are parameters, so
+/// tests drive every branch without touching a real folder.
+/// Design: docs/specs/2026-12-11-downloads-folder-access-design.md.
+enum DownloadsAccessCheck {
+    enum Outcome: Equatable {
+        /// The listing succeeded.
+        case ok
+        /// macOS privacy controls refused the listing (`EPERM`).
+        case denied
+        /// There is no folder at the path (`ENOENT`).
+        case noFolder
+        /// Any other error, carried as its message.
+        case unknown(String)
+        /// Not in a TBD terminal, so the folder was not tried.
+        case skipped
+    }
+
+    /// The System Settings page that lists Files and Folders grants.
+    static let settingsURL =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+
+    /// Printed just before the listing, so a prompt that appears has a
+    /// visible cause.
+    static let promptNotice =
+        "Checking Downloads access. If macOS asks now whether to allow it, click Allow."
+
+    /// The exit status doctor uses when Downloads is denied.
+    static let deniedExitCode: Int32 = 6
+
+    /// Matches the `Label:` column of doctor's other lines.
+    private static let label = "Downloads access:    "
+    private static let indent = String(repeating: " ", count: label.count)
+
+    /// Whether `environment` is a TBD terminal's.
+    static func isTBDTerminal(_ environment: [String: String]) -> Bool {
+        guard let worktreeID = environment["TBD_WORKTREE_ID"] else { return false }
+        return !worktreeID.isEmpty
+    }
+
+    /// Run the check. `list` gets `downloadsPath` and returns 0 on success or
+    /// an `errno`. `beforeListing` runs just before `list`; neither runs
+    /// outside a TBD terminal.
+    static func run(
+        environment: [String: String],
+        downloadsPath: String,
+        beforeListing: () -> Void = {},
+        list: (String) -> Int32
+    ) -> Outcome {
+        guard isTBDTerminal(environment) else { return .skipped }
+        beforeListing()
+        switch list(downloadsPath) {
+        case 0:
+            return .ok
+        case EPERM:
+            return .denied
+        case ENOENT:
+            return .noFolder
+        case let code:
+            return .unknown(String(cString: strerror(code)))
+        }
+    }
+
+    /// Doctor's output for `outcome`, in its `Label:    value` layout, with
+    /// continuation lines starting at the value column.
+    static func lines(for outcome: Outcome, downloadsPath: String) -> [String] {
+        switch outcome {
+        case .ok:
+            return [label + "OK"]
+        case .denied:
+            return [
+                label + "DENIED — macOS blocks programs in TBD terminals from reading \(downloadsPath).",
+                indent + "To fix it, turn on Downloads Folder under TBD in",
+                indent + "System Settings > Privacy & Security > Files and Folders.",
+                indent + "If another app started the TBD daemon, turn it on under that app instead.",
+                indent + "To open that page, paste this line:",
+                indent + "open \"\(settingsURL)\"",
+            ]
+        case .noFolder:
+            return [label + "NO FOLDER — there is no folder at \(downloadsPath) to check."]
+        case .unknown(let message):
+            return [label + "UNKNOWN — could not list \(downloadsPath): \(message)"]
+        case .skipped:
+            return [
+                label + "SKIPPED — this is not a TBD terminal.",
+                indent + "Run `tbd doctor` in a TBD terminal to check it.",
+            ]
+        }
+    }
+
+    /// The exit status `outcome` asks for, or nil when it is not a failure.
+    static func failureExitCode(for outcome: Outcome) -> Int32? {
+        outcome == .denied ? deniedExitCode : nil
+    }
+
+    /// Open `path` and read one entry. Returns 0 on success or the `errno` of
+    /// the call that failed. A directory with no entries is a success.
+    static func listDirectory(_ path: String) -> Int32 {
+        guard let directory = opendir(path) else { return errno }
+        defer { closedir(directory) }
+        errno = 0
+        return readdir(directory) == nil ? errno : 0
+    }
+}

@@ -1,0 +1,203 @@
+import Foundation
+import Testing
+
+@testable import TBDCLI
+
+/// Records what the injected closures saw, in order. A class so that the
+/// notice closure and the listing closure can append to one log.
+private final class CallLog {
+    var entries: [String] = []
+}
+
+@Suite("DownloadsAccessCheck")
+struct DownloadsAccessCheckTests {
+    private static let downloadsPath = "/Users/me/Downloads"
+    private static let tbdTerminal = ["TBD_WORKTREE_ID": "00000000-0000-0000-0000-000000000001"]
+    private static let settingsLink =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+    /// The width of doctor's `Label:` column, where every value starts.
+    private static let valueColumn = String(repeating: " ", count: 21)
+
+    /// Run the check in a TBD terminal with a lister that returns `code`.
+    private static func outcome(listing code: Int32) -> DownloadsAccessCheck.Outcome {
+        DownloadsAccessCheck.run(
+            environment: tbdTerminal,
+            downloadsPath: downloadsPath,
+            list: { _ in code }
+        )
+    }
+
+    // MARK: - The TBD terminal gate
+
+    @Test func outsideATBDTerminalItSkipsAndNeverLists() {
+        let log = CallLog()
+        let outcome = DownloadsAccessCheck.run(
+            environment: ["HOME": "/Users/me", "TERM": "xterm-256color"],
+            downloadsPath: Self.downloadsPath,
+            beforeListing: { log.entries.append("notice") },
+            list: { path in
+                log.entries.append("list \(path)")
+                return 0
+            }
+        )
+        #expect(outcome == .skipped)
+        #expect(log.entries.isEmpty)
+    }
+
+    @Test func anEmptyWorktreeIDCountsAsOutsideATBDTerminal() {
+        let log = CallLog()
+        let outcome = DownloadsAccessCheck.run(
+            environment: ["TBD_WORKTREE_ID": ""],
+            downloadsPath: Self.downloadsPath,
+            list: { path in
+                log.entries.append("list \(path)")
+                return 0
+            }
+        )
+        #expect(outcome == .skipped)
+        #expect(log.entries.isEmpty)
+    }
+
+    @Test func inATBDTerminalItListsTheGivenPathOnce() {
+        let log = CallLog()
+        let outcome = DownloadsAccessCheck.run(
+            environment: Self.tbdTerminal,
+            downloadsPath: Self.downloadsPath,
+            list: { path in
+                log.entries.append("list \(path)")
+                return 0
+            }
+        )
+        #expect(outcome == .ok)
+        #expect(log.entries == ["list \(Self.downloadsPath)"])
+    }
+
+    @Test func theNoticeComesBeforeTheListing() {
+        let log = CallLog()
+        _ = DownloadsAccessCheck.run(
+            environment: Self.tbdTerminal,
+            downloadsPath: Self.downloadsPath,
+            beforeListing: { log.entries.append("notice") },
+            list: { path in
+                log.entries.append("list \(path)")
+                return 0
+            }
+        )
+        #expect(log.entries == ["notice", "list \(Self.downloadsPath)"])
+    }
+
+    // MARK: - Mapping the listing's result
+
+    @Test func successIsOK() {
+        #expect(Self.outcome(listing: 0) == .ok)
+    }
+
+    @Test func epermIsDenied() {
+        #expect(Self.outcome(listing: EPERM) == .denied)
+    }
+
+    @Test func enoentIsNoFolder() {
+        #expect(Self.outcome(listing: ENOENT) == .noFolder)
+    }
+
+    /// `EACCES` comes from ordinary file permissions, not from macOS privacy
+    /// controls, so it must not read as DENIED.
+    @Test func eaccesIsUnknownWithItsMessage() {
+        let expected = String(cString: strerror(EACCES))
+        #expect(Self.outcome(listing: EACCES) == .unknown(expected))
+    }
+
+    // MARK: - Output lines
+
+    @Test func okIsOneLine() {
+        let lines = DownloadsAccessCheck.lines(for: .ok, downloadsPath: Self.downloadsPath)
+        #expect(lines == ["Downloads access:    OK"])
+    }
+
+    @Test func deniedLinesGiveTheFixAndTheDeepLink() throws {
+        let lines = DownloadsAccessCheck.lines(for: .denied, downloadsPath: Self.downloadsPath)
+        let first = try #require(lines.first)
+        #expect(first.hasPrefix("Downloads access:    DENIED"))
+
+        let text = lines.joined(separator: "\n")
+        #expect(text.contains(Self.settingsLink))
+        #expect(text.contains("Files and Folders"))
+        #expect(text.contains("Downloads Folder"))
+        #expect(text.contains("started the TBD daemon"))
+
+        let trimmed = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(trimmed.contains("open \"\(Self.settingsLink)\""))
+    }
+
+    @Test func noFolderNamesThePath() {
+        let lines = DownloadsAccessCheck.lines(for: .noFolder, downloadsPath: Self.downloadsPath)
+        let text = lines.joined(separator: "\n")
+        #expect(text.hasPrefix("Downloads access:    NO FOLDER"))
+        #expect(text.contains(Self.downloadsPath))
+    }
+
+    @Test func unknownCarriesTheMessage() {
+        let lines = DownloadsAccessCheck.lines(
+            for: .unknown("Permission denied"),
+            downloadsPath: Self.downloadsPath
+        )
+        let text = lines.joined(separator: "\n")
+        #expect(text.hasPrefix("Downloads access:    UNKNOWN"))
+        #expect(text.contains("Permission denied"))
+        #expect(text.contains(Self.downloadsPath))
+    }
+
+    @Test func skippedSaysWhereToRunIt() {
+        let lines = DownloadsAccessCheck.lines(for: .skipped, downloadsPath: Self.downloadsPath)
+        let text = lines.joined(separator: "\n")
+        #expect(text.hasPrefix("Downloads access:    SKIPPED"))
+        #expect(text.contains("Run `tbd doctor` in a TBD terminal"))
+    }
+
+    @Test func continuationLinesStartAtTheValueColumn() {
+        let outcomes: [DownloadsAccessCheck.Outcome] = [.ok, .denied, .noFolder, .unknown("x"), .skipped]
+        for outcome in outcomes {
+            let lines = DownloadsAccessCheck.lines(for: outcome, downloadsPath: Self.downloadsPath)
+            for line in lines.dropFirst() {
+                #expect(line.hasPrefix(Self.valueColumn), "\(outcome): \(line)")
+            }
+        }
+    }
+
+    // MARK: - Exit status
+
+    @Test func onlyDeniedAsksForExit6() {
+        #expect(DownloadsAccessCheck.failureExitCode(for: .denied) == 6)
+        let others: [DownloadsAccessCheck.Outcome] = [.ok, .noFolder, .unknown("x"), .skipped]
+        for outcome in others {
+            #expect(DownloadsAccessCheck.failureExitCode(for: outcome) == nil, "\(outcome)")
+        }
+    }
+
+    // MARK: - The real lister, on folders macOS does not protect
+
+    @Test func theRealListerSucceedsOnAFolderWithAFile() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("downloads-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("x".utf8).write(to: dir.appendingPathComponent("file.txt"))
+
+        #expect(DownloadsAccessCheck.listDirectory(dir.path) == 0)
+    }
+
+    @Test func theRealListerSucceedsOnAnEmptyFolder() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("downloads-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        #expect(DownloadsAccessCheck.listDirectory(dir.path) == 0)
+    }
+
+    @Test func theRealListerReportsAMissingFolderAsENOENT() {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("downloads-check-missing-\(UUID().uuidString)")
+        #expect(DownloadsAccessCheck.listDirectory(missing.path) == ENOENT)
+    }
+}
