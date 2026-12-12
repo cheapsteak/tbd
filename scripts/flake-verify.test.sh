@@ -366,7 +366,7 @@ test_a_failing_iteration_fails_at_test_scope() {
 # What `failing_lines` keeps from a log, as the verifier writes it: indented
 # under its iteration in failing-lines.txt.
 kept_lines() { sed -n 's/^    //p' "$1/failing-lines.txt"; }
-# The forms of the old selection, which found its words anywhere in a line.
+# A mutant whose selection finds its failure words anywhere in a line.
 UNANCHORED='s/FAILURE_LINE\.match\(ln\)/re.search(r"✘|Expectation failed|Issue recorded|error:|Test .* failed", ln)/'
 
 test_passing_tests_named_failed_never_fill_the_failing_lines() {
@@ -402,6 +402,7 @@ test_an_error_in_a_tests_name_is_not_an_error_line() {
   # Build and tool errors explain an iteration whose tests never ran, so they
   # are kept: a line that begins `error: `, or one word and `: error: `. A
   # passing test whose name holds "error:" begins with its glyph and is not.
+  # `error: fatalError` is how a compile killed for memory ends.
   local d mutant; d="$(mktmpd)"
   it "$d" 1 --kind FAIL --reason "no 'Test run with N tests' summary — truncated log (rc=1)" --outcome absent --log \
 "◇ Test \"a decode error: the row is skipped\" started.
@@ -421,15 +422,60 @@ error: fatalError"
   assert_contains "mutation: matched anywhere, the passing test is kept" "$(kept_lines "$d")" "✔ Test \"a decode error: the row is skipped\" passed"
 }
 
+test_a_crashed_iteration_keeps_its_cause() {
+  # A test process that crashes reports no failing test: the Swift runtime
+  # prints `<file>:<line>: Fatal error: <message>` and the process dies. That
+  # line is the cause, so it is kept; a passing test named for one is not.
+  local d mutant; d="$(mktmpd)"
+  it "$d" 1 --kind FAIL --reason "no 'Test run with N tests' summary — truncated log (rc=1)" --outcome absent --log \
+"◇ Test \"a Fatal error: line reads as a crash\" started.
+✔ Test \"a Fatal error: line reads as a crash\" passed after 0.004 seconds.
+◇ Test lockIsReacquirableAfterRelease() started.
+Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range
+TBDDaemonLib/Holder.swift:120: Fatal error: Unexpectedly found nil while unwrapping an Optional value"
+  it "$d" 2; it "$d" 3
+  assert_eq "a truncated iteration" "rc=1 fail" "$(judge "$d")"
+  assert_contains "the runtime's crash line is kept" "$(kept_lines "$d")" "Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range"
+  assert_contains "and one from the code under test" "$(kept_lines "$d")" \
+    "TBDDaemonLib/Holder.swift:120: Fatal error: Unexpectedly found nil while unwrapping an Optional value"
+  assert_lacks "the passing test is not" "$(kept_lines "$d")" "a Fatal error: line reads as a crash"
+  # MUTATION: keep `error:` lines only, and the cause of the crash is gone.
+  mutant="$(mutant_of 's/[(]error[|]Fatal error[)]: /error: /' "$VPY")"
+  rm -f "$d/verdict.json"; judge "$d" test 3 no "$mutant" > /dev/null
+  assert_lacks "mutation: without the crash form, the cause is lost" "$(kept_lines "$d")" "Fatal error"
+}
+
+test_a_coloured_failure_line_is_kept() {
+  # Swift Testing colours its glyphs when it writes to a pipe and TERM names a
+  # colour terminal: the line begins with an escape sequence, not `✘`. The
+  # colour is removed before the line is looked at.
+  local d mutant; d="$(mktmpd)"
+  it "$d" 1 --kind FAIL --outcome failed --log \
+    $'\e[90m◇\e[0m Test lockIsReacquirableAfterRelease() started.\n\e[91m✘\e[0m Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld'
+  it "$d" 2; it "$d" 3
+  assert_eq "a failing iteration" "rc=1 fail" "$(judge "$d")"
+  assert_contains "the coloured failure is kept, without its colour" "$(kept_lines "$d")" \
+    "✘ Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld"
+  assert_lacks "and nothing of the test starting" "$(kept_lines "$d")" "started"
+  # MUTATION: look at a line with its colour still on, and the failure is lost.
+  mutant="$(mutant_of 's/SGR\.sub\("", raw\)/raw/' "$VPY")"
+  rm -f "$d/verdict.json"; judge "$d" test 3 no "$mutant" > /dev/null
+  assert_lacks "mutation: with the colour on, the failure is lost" "$(kept_lines "$d")" "recorded an issue"
+}
+
 test_the_verifiers_failure_forms_are_the_stress_scripts() {
   # One rule in two files: the forms the nightly report's Signatures block
-  # selects (`failing_tests_from` in nightly-flake-stress.sh) are the forms the
-  # verifier selects, character for character.
+  # selects (`failing_tests_from` in nightly-flake-stress.sh), and the colour
+  # codes it removes first, are the verifier's, character for character.
   local sh py
   sh="$(bash -c 'source "$1"; printf "%s" "$SIGNATURE_FAILURE_ERE"' _ "$HERE/nightly-flake-stress.sh")"
   py="$(python3 -c 'import runpy, sys; sys.stdout.write(runpy.run_path(sys.argv[1])["STRESS_FAILURE_FORMS"])' "$VPY")"
   assert_eq "the stress script defines its forms" "yes" "$([[ -n "$sh" ]] && echo yes || echo no)"
   assert_eq "and the verifier's are the same" "$sh" "$py"
+  sh="$(bash -c 'source "$1"; printf "%s" "$SIGNATURE_SGR_ERE"' _ "$HERE/nightly-flake-stress.sh")"
+  py="$(python3 -c 'import runpy, sys; sys.stdout.write(runpy.run_path(sys.argv[1])["SGR_ESCAPE"])' "$VPY")"
+  assert_eq "the stress script defines its colour codes" "yes" "$([[ -n "$sh" ]] && echo yes || echo no)"
+  assert_eq "and the verifier removes the same ones" "$sh" "$py"
 }
 
 test_a_wedged_iteration_fails() {

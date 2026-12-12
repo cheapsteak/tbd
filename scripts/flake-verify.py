@@ -413,18 +413,29 @@ class Verdict:
 # "a connect that merely failed establishes nothing" passed after …`, and a
 # pattern that looks for "failed" or "error:" anywhere in a line selects it.
 # Kept in log order, such lines can fill FAILING_LINES_PER_ITERATION before the
-# real failure is reached. STRESS_FAILURE_FORMS is SIGNATURE_FAILURE_ERE in
-# scripts/nightly-flake-stress.sh character for character (flake-verify.test.sh
-# fails when they differ), and the comment there shows an example of each
-# form: Swift Testing's `✘ ` glyph, and XCTest's failed case, failed suite and
-# recorded assertion. The verifier also keeps build and tool errors, which
-# explain an iteration whose tests never ran: a line that begins `error: `, or
-# one word and then `: error: `, the word being a tool's name (`clang: error:
-# …`) or a file's path and position (`File.swift:L:C: error: …`). A passing
-# (`✔`) or starting (`◇`) line begins with none of these, because its glyph is
-# followed by a space.
-STRESS_FAILURE_FORMS = r"^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^/.+:[0-9]+: error: -\[[^]]+] : "
-FAILURE_LINE = re.compile(STRESS_FAILURE_FORMS + r"|^([^ ]+: )?error: ")
+# real failure is reached. The logs are the stress loop's, so their failure
+# glyph is the plain `✘` its TEST_OUTPUT_ENV pins. Colour codes are removed
+# from a line before it is looked at, with SGR_ESCAPE, and so is surrounding
+# whitespace. STRESS_FAILURE_FORMS and SGR_ESCAPE are SIGNATURE_FAILURE_ERE and
+# SIGNATURE_SGR_ERE in scripts/nightly-flake-stress.sh character for character
+# (flake-verify.test.sh fails when they differ), and the comments there show an
+# example of each form and say where the colour comes from: Swift Testing's
+# `✘ ` glyph, and XCTest's failed case, failed suite and recorded assertion.
+# The verifier also keeps two kinds of line the stress loop's report leaves
+# out, because together they explain an iteration whose tests never reported:
+#   - a build or tool error: a line that begins `error: ` (`error: fatalError`
+#     is how a compiler killed for memory ends), or one word and then
+#     `: error: `, the word being a tool's name (`clang: error: …`) or a file's
+#     path and position (`File.swift:L:C: error: …`);
+#   - a runtime crash, which the Swift runtime prints as `<file>:<line>: Fatal
+#     error: <message>` (`Swift/ContiguousArrayBuffer.swift:690: Fatal error:
+#     Index out of range`) before the test process dies.
+# A passing (`✔`), starting (`◇`) or known-issue (`━`) line begins with none of
+# these, because its glyph is followed by a space.
+STRESS_FAILURE_FORMS = r"^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : "
+SGR_ESCAPE = "\x1b" r"\[[0-9;]*m"
+FAILURE_LINE = re.compile(STRESS_FAILURE_FORMS + r"|^([^ ]+: )?(error|Fatal error): ")
+SGR = re.compile(SGR_ESCAPE)
 
 
 def failing_lines(log: Path) -> list[str]:
@@ -432,7 +443,7 @@ def failing_lines(log: Path) -> list[str]:
         text = log.read_text(errors="replace")
     except OSError:
         return []
-    keep = [ln for ln in (raw.strip() for raw in text.splitlines()) if FAILURE_LINE.match(ln)]
+    keep = [ln for ln in (SGR.sub("", raw).strip() for raw in text.splitlines()) if FAILURE_LINE.match(ln)]
     return keep[:FAILING_LINES_PER_ITERATION]
 
 

@@ -268,6 +268,23 @@ SWIFT_DEADLINE_GRACE_S=30
 # value must not decide what this harness measures.
 NO_VALVE_ENV=(TBD_REMOTE_VERIFY=0 TBD_SWIFT_QUEUE_YIELD_SECONDS=)
 
+# THE FAILURE GLYPH IS PINNED TO `✘` FOR EVERY ITERATION. `failing_tests_from`
+# recognises a Swift Testing failure line by the `✘ ` it begins with, and Swift
+# Testing prints a different glyph on a Mac that has the SF Pro font: it uses an
+# SF Symbols private-use character (U+100884 for a failure, followed by two
+# spaces) whenever /Library/Fonts/SF-Pro.ttf exists, whether or not anyone
+# reads the output in a terminal. SF Pro is a separate download that developer
+# Macs often carry, while CI's runner logs hold the plain `✘`, so without the
+# pin a local iteration's block would name no failing test. Swift Testing
+# reads `SWT_SF_SYMBOLS_ENABLED` as a flag, where `0` turns the SF Symbols off
+# (`Event.ConsoleOutputRecorder.Options.for(_:)` in swift-testing). Nothing but
+# Swift Testing reads the variable, so no test can observe the pin. It is
+# ASSIGNED, as the valve's variables are, so an inherited value cannot decide
+# what the logs look like. Colour is not pinned: `NO_COLOR` is a convention
+# that any tool a test spawns may honour, so the selection removes colour codes
+# instead and the tests run in the environment they always get.
+TEST_OUTPUT_ENV=(SWT_SF_SYMBOLS_ENABLED=0)
+
 SPINNER_PIDS=()
 REPORT_DIR=""
 FAILED_TARGETS=0
@@ -644,11 +661,15 @@ run_governed_swift() {
 #
 # `ITER_METRICS_PATH`, when run_target set it, reaches the test process as
 # `TBD_RETRY_METRICS_PATH` — the only way `.flaky` writes a record.
+#
+# `TEST_OUTPUT_ENV` is applied on this leg only, the one whose log
+# `failing_tests_from` reads; see its definition above.
 run_governed_fenced() {
   local command_deadline_s="$1" log="$2"; shift 2
   local outer_deadline_s; outer_deadline_s="$(governed_outer_deadline "$command_deadline_s")"
   run_with_deadline "$outer_deadline_s" "$log" env \
     "${NO_VALVE_ENV[@]}" \
+    "${TEST_OUTPUT_ENV[@]}" \
     ${ITER_METRICS_PATH:+"TBD_RETRY_METRICS_PATH=$ITER_METRICS_PATH"} \
     TBD_SWIFT_LOCK_TIMEOUT_SECONDS="$SWIFT_LOCK_TIMEOUT_S" \
     "$SCRIPT_DIR/test.sh" "$@"
@@ -723,23 +744,38 @@ SIGNATURE_SUITE_LINES=4
 # the `✘` glyph does the same to a name containing those. Such lines sort
 # ahead of most real failures and fill the detail budget: one night's block
 # held twelve passing and starting lines and never named the one test that
-# failed, nor its assertion. So, with leading whitespace stripped, a line
-# qualifies only when it begins with one of these, and a passing (`✔`) or
-# starting (`◇`) line begins with none of them, whatever its test is called:
-#   - `✘ ` — Swift Testing's failure glyph. It begins every line Swift Testing
-#     prints for a recorded issue (`✘ Test f() recorded an issue at
-#     File.swift:L:C: Expectation failed: …`), a failed test (`✘ Test "…"
-#     failed after N seconds with K issues.`), a failed suite, and a failed run.
+# failed, nor its assertion. So, with colour codes and leading whitespace
+# removed, a line qualifies only when it begins with one of these, and a
+# passing (`✔`), starting (`◇`) or known-issue (`━`) line begins with none of
+# them, whatever its test is called:
+#   - `✘ ` — Swift Testing's failure glyph, which `TEST_OUTPUT_ENV` pins. It
+#     begins every line Swift Testing prints for a recorded issue (`✘ Test f()
+#     recorded an issue at File.swift:L:C: Expectation failed: …`, or for a
+#     parameterised test `✘ Test "…" recorded an issue with 2 arguments a → 1,
+#     b → 2 at …: Time limit was exceeded: 300.000 seconds`), a failed test
+#     (`✘ Test "…" failed after N seconds with K issues.`, or `✘ Test "…"
+#     with 2 test cases failed after …`), a failed suite, and a failed run.
 #   - `Test Case '-[M.C testX]' failed (N seconds).` — an XCTest case failing.
 #     Some suites are XCTestCase classes, and XCTest prints no glyph.
 #   - `Test Suite 'C' failed at <time>.` — an XCTest suite failing.
 #   - `/path/File.swift:L: error: -[M.C testX] : <assertion>` — the issue an
 #     XCTest case records. The path is absolute because XCTest's assertions
-#     default `file:` to `#filePath`.
+#     default `file:` to `#filePath`. An issue with no source location, such
+#     as an error the test method throws, names the file `<unknown>`:
+#     `<unknown>:0: error: -[M.C testX] : failed: caught error: "…"`.
 # `failing_lines` in scripts/flake-verify.py selects these four forms with the
 # same expression, character for character, as its STRESS_FAILURE_FORMS, and
-# adds build and tool errors to them.
-SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^/.+:[0-9]+: error: -\[[^]]+] : "
+# adds build, tool and runtime-crash errors to them.
+SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : "
+# THE COLOUR CODES COME OUT BEFORE A LINE IS LOOKED AT. Swift Testing colours
+# its glyphs when three things hold: its output goes to a pipe, which is how
+# `swift test` runs it; TERM is set to anything but `dumb`, as it is in a
+# developer's shell; and NO_COLOR is unset. The line then reads
+# `ESC[91m✘ESC[0m Test …` and begins with no `✘`. Each colour code is an SGR
+# escape sequence, ESC `[` parameters `m`. `failing_lines` in
+# scripts/flake-verify.py removes the same sequences with the same expression,
+# its SGR_ESCAPE.
+SIGNATURE_SGR_ERE=$'\033''\[[0-9;]*m'
 # The summary lines: a suite's verdict, from either framework, and the whole
 # run's. They name no test and carry no assertion, so they draw on the smaller
 # budget and can never take a detail line's place.
@@ -750,14 +786,22 @@ failing_tests_from() {
   # kind, and each partition capped so one bad run cannot produce a comment
   # nobody will read. The priority is stated here rather than inherited from
   # the glyph's sort order.
+  #
+  # Every step runs with LC_ALL=C and compares bytes. A test can print bytes
+  # that are not UTF-8. Under a UTF-8 locale, macOS's `sed` stops at the first
+  # such line ("illegal byte sequence"), losing every failure line after it,
+  # and GNU `grep` withholds a matching line that contains such bytes. In bytes,
+  # the `✘` in these expressions is the three bytes it is in this file, and
+  # matches them.
   local all detail suites
-  all="$(sed 's/^[[:space:]]*//' "$1" 2>/dev/null | grep -E "$SIGNATURE_FAILURE_ERE" | sort -u)"
+  all="$(LC_ALL=C sed -E "s/${SIGNATURE_SGR_ERE}//g; s/^[[:space:]]*//" "$1" 2>/dev/null \
+    | LC_ALL=C grep -E "$SIGNATURE_FAILURE_ERE" | LC_ALL=C sort -u)"
   [[ -n "$all" ]] || return 0
 
   # Detail first, so a truncated reader still sees the assertions.
-  detail="$(printf '%s\n' "$all" | grep -vE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_DETAIL_LINES")"
-  suites="$(printf '%s\n' "$all" | grep -E "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_SUITE_LINES")"
-  printf '%s\n' "$detail" "$suites" | grep -v '^[[:space:]]*$'
+  detail="$(printf '%s\n' "$all" | LC_ALL=C grep -vE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_DETAIL_LINES")"
+  suites="$(printf '%s\n' "$all" | LC_ALL=C grep -E "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_SUITE_LINES")"
+  printf '%s\n' "$detail" "$suites" | LC_ALL=C grep -v '^[[:space:]]*$'
 }
 
 # --- one target ---------------------------------------------------------------

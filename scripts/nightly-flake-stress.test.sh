@@ -392,6 +392,96 @@ test_an_xctest_failure_is_named_with_its_assertion() {
   rm -rf "$d"
 }
 
+test_an_xctest_issue_with_no_source_location_is_kept() {
+  # An error a test method throws has no source location, and XCTest names the
+  # file `<unknown>`, line 0, in place of an absolute path.
+  local d; d="$(mktmpd)"
+  mk_log "$d/thrown.log" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' started." \
+    "<unknown>:0: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : failed: caught error: \"the store is closed\"" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' failed (0.004 seconds)."
+  assert_contains "the thrown error is kept" "$(failing_tests_from "$d/thrown.log")" \
+    "<unknown>:0: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : failed: caught error"
+  rm -rf "$d"
+}
+
+test_a_time_limit_a_parameterised_test_and_a_known_issue() {
+  # Swift Testing's other issue and verdict shapes: a time limit recorded for a
+  # parameterised test names its arguments, a parameterised test's verdict
+  # counts its cases, and a known issue is printed with `━`, not `✘`, because
+  # it fails nothing.
+  local d sigs; d="$(mktmpd)"
+  mk_log "$d/shapes.log" \
+    '◇ Test "a sweep stays inside its budget" started.' \
+    '✘ Test "a sweep stays inside its budget" recorded an issue with 2 arguments mode → 1, count → 3 at SweepBudgetTests.swift:40:4: Time limit was exceeded: 300.000 seconds' \
+    '✘ Test "a sweep stays inside its budget" with 2 test cases failed after 300.012 seconds with 1 issue.' \
+    '━ Test knownGap() recorded a known issue at GapTests.swift:12:5: Expectation failed: gap.isClosed' \
+    '━ Test knownGap() passed after 0.010 seconds with 1 known issue.'
+  sigs="$(failing_tests_from "$d/shapes.log")"
+  assert_contains "a time limit is kept with its arguments" "$sigs" \
+    '✘ Test "a sweep stays inside its budget" recorded an issue with 2 arguments mode → 1, count → 3 at SweepBudgetTests.swift:40:4: Time limit was exceeded: 300.000 seconds'
+  assert_contains "a parameterised verdict is kept" "$sigs" '✘ Test "a sweep stays inside its budget" with 2 test cases failed after'
+  assert_eq "and a known issue is not" "0" "$(printf '%s\n' "$sigs" | grep -c 'knownGap')"
+  rm -rf "$d"
+}
+
+test_an_indented_failure_line_is_kept() {
+  local d mutant sigs; d="$(mktmpd)"
+  mk_log "$d/indented.log" \
+    "   ✘ Test reapsItsPTYChild() recorded an issue at TerminalTests.swift:88:5: Expectation failed: child.isRunning" \
+    $'\t✘ Test reapsItsPTYChild() failed after 0.200 seconds with 1 issue.'
+  sigs="$(failing_tests_from "$d/indented.log")"
+  assert_eq "a line indented with spaces is kept, unindented" "1" \
+    "$(printf '%s\n' "$sigs" | grep -c '^✘ Test reapsItsPTYChild() recorded an issue at TerminalTests.swift:88:5')"
+  assert_eq "and one indented with a tab" "1" \
+    "$(printf '%s\n' "$sigs" | grep -c '^✘ Test reapsItsPTYChild() failed after 0.200 seconds')"
+  # MUTATION: look at a line with its indentation still on, and neither is kept.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant failing_tests_from 's#; s/\^\[\[:space:\]\]\*//##' || { rm -rf "$d"; return; }
+  assert_eq "mutation: with the indentation on, nothing is kept" "" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/indented.log'")"
+  rm -rf "$d"
+}
+
+test_a_coloured_failure_line_is_kept() {
+  # Swift Testing colours its glyphs when it writes to a pipe and TERM names a
+  # colour terminal, as in a developer's shell: the line begins with an escape
+  # sequence, not `✘`. The block holds it with the colour removed.
+  local d mutant sigs; d="$(mktmpd)"
+  mk_log "$d/colour.log" \
+    $'\e[90m◇\e[0m Test b() started.' \
+    $'\e[91m✘\e[0m Test b() recorded an issue at B.swift:1:2: Expectation failed: x' \
+    $'\e[91m✘\e[0m Test b() failed after 0.1 seconds with 1 issue.' \
+    $'\e[92m✔\e[0m Test c() passed after 0.1 seconds.'
+  sigs="$(failing_tests_from "$d/colour.log")"
+  assert_contains "the coloured failure is kept" "$sigs" "✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x"
+  assert_contains "with its verdict" "$sigs" "✘ Test b() failed after 0.1 seconds with 1 issue."
+  assert_eq "with no escape left in the block" "0" "$(printf '%s\n' "$sigs" | grep -c $'\e')"
+  assert_eq "and nothing of the tests that started or passed" "0" "$(printf '%s\n' "$sigs" | grep -cE 'started|passed')"
+  # MUTATION: look at a line with its colour still on, and the failure is lost.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant failing_tests_from 's#s/\$\{SIGNATURE_SGR_ERE\}//g; ##' || { rm -rf "$d"; return; }
+  assert_eq "mutation: with the colour on, nothing is kept" "" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/colour.log'")"
+  rm -rf "$d"
+}
+
+test_a_line_that_is_not_utf8_loses_nothing_after_it() {
+  # A test can print any bytes. Under a UTF-8 locale macOS's `sed` stops at the
+  # first line that is not UTF-8, and GNU `grep` withholds a matching line that
+  # holds such bytes; the selection compares bytes, so neither happens. The
+  # assertion's own text carries a stray byte here too.
+  local d sigs; d="$(mktmpd)"
+  printf '%s\n' '◇ Test b() started.' $'\xff\xfe garbage line from a test' \
+    $'✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: (data \xff) == x' \
+    '✘ Test b() failed after 0.1 seconds with 1 issue.' > "$d/bytes.log"
+  sigs="$(export LC_ALL=C.UTF-8; failing_tests_from "$d/bytes.log")"
+  assert_contains "under a UTF-8 locale, the failure after the bad line is named" "$sigs" \
+    "✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: (data "
+  assert_contains "with its verdict" "$sigs" "✘ Test b() failed after 0.1 seconds with 1 issue."
+  rm -rf "$d"
+}
+
 # ---------------------------------------------------------------------------
 # Kill discipline — proven with `sleep`, which costs zero CPU
 # ---------------------------------------------------------------------------
@@ -531,6 +621,7 @@ mk_stub_wrapper() {
   printf 'TBD_REMOTE_VERIFY=%s\n' "${TBD_REMOTE_VERIFY-<unset>}"
   printf 'TBD_SWIFT_QUEUE_YIELD_SECONDS=%s\n' "${TBD_SWIFT_QUEUE_YIELD_SECONDS-<unset>}"
   printf 'TBD_RETRY_METRICS_PATH=%s\n' "${TBD_RETRY_METRICS_PATH-<unset>}"
+  printf 'SWT_SF_SYMBOLS_ENABLED=%s\n' "${SWT_SF_SYMBOLS_ENABLED-<unset>}"
   printf 'argv=%s\n' "$*"
 } > "$STUB_RECORD"
 EOF
@@ -643,6 +734,37 @@ test_disabling_the_valve_is_load_bearing() {
     "1" "$(recorded "$record" TBD_REMOTE_VERIFY)"
   assert_eq "and so does the caller's yield bound" "5" \
     "$(recorded "$record" TBD_SWIFT_QUEUE_YIELD_SECONDS)"
+  rm -rf "$d"
+}
+
+# On a Mac with the SF Pro font, Swift Testing prints its failures with an SF
+# Symbols private-use glyph and two spaces, and `failing_tests_from` keeps only
+# lines that begin `✘ `: such a log names no failing test. So every iteration
+# runs with the glyph pinned to `✘`, whatever the caller's shell says.
+test_an_iteration_prints_the_plain_failure_glyph() {
+  local d record mutant; d="$(mktmpd)"; record="$d/record"
+  printf '\xf4\x80\xa2\x84  Test b() recorded an issue at B.swift:1:2: Expectation failed: x\n' > "$d/sf.log"
+  assert_eq "a log in the SF Symbols form names no failing test" "" "$(failing_tests_from "$d/sf.log")"
+
+  mk_stub_wrapper "$d/scripts" test.sh
+  STUB_RECORD="$record" SWT_SF_SYMBOLS_ENABLED=1 \
+    bash -c "source '$SCRIPT'; SCRIPT_DIR='$d/scripts'; \
+             run_governed_fenced 5 '$d/out.log' --no-fingerprint --filter Foo"
+  assert_eq "so the iteration runs with the SF Symbols off, over the caller's choice" "0" \
+    "$(recorded "$record" SWT_SF_SYMBOLS_ENABLED)"
+  rm -f "$record"
+  STUB_RECORD="$record" bash -c "unset SWT_SF_SYMBOLS_ENABLED; source '$SCRIPT'; SCRIPT_DIR='$d/scripts'; \
+             run_governed_fenced 5 '$d/out.log' --no-fingerprint --filter Foo"
+  assert_eq "and when the caller never set it" "0" "$(recorded "$record" SWT_SF_SYMBOLS_ENABLED)"
+
+  # MUTATION: leave the pin off the iteration, and the caller's setting reaches it.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_governed_fenced '/^    "\$\{TEST_OUTPUT_ENV\[@\]\}" \\$/d' || { rm -rf "$d"; return; }
+  rm -f "$record"
+  STUB_RECORD="$record" SWT_SF_SYMBOLS_ENABLED=1 \
+    bash -c "source '$mutant'; SCRIPT_DIR='$d/scripts'; \
+             run_governed_fenced 5 '$d/out.log' --no-fingerprint --filter Foo"
+  assert_eq "mutation: without the pin the SF Symbols stay on" "1" "$(recorded "$record" SWT_SF_SYMBOLS_ENABLED)"
   rm -rf "$d"
 }
 
