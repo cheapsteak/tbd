@@ -283,6 +283,115 @@ test_a_run_with_no_failure_lines_yields_nothing() {
   rm -rf "$d"
 }
 
+test_a_passing_test_whose_name_says_failed_never_reaches_the_block() {
+  # The shape of a real night: its one failure was a fork-transport test with
+  # two failed expectations, and six tests that passed have "failed" in their
+  # display names. Their `◇ … started.` and `✔ … passed` lines sort ahead of
+  # every line of the real failure, both byte-wise and in a collation that
+  # ignores the glyphs, so a selection that finds "failed" anywhere in a line
+  # fills all twelve detail lines with them and the block never names the test
+  # that failed.
+  local d name; d="$(mktmpd)"
+  : > "$d/night.log"
+  for name in \
+    "a connect that merely failed establishes nothing" \
+    "a failed flush is re-flushed, never rewritten — the row lands once" \
+    "a failed launch writes no row and abandons nothing" \
+    "a failed outcome carries its result and the error text" \
+    "a failed process-table read is the accepted fallback: the cwd rule decides alone, no-marker roots included" \
+    "a failed retry after a real dispatch leaves the act still owed an observation"; do
+    printf '◇ Test "%s" started.\n✔ Test "%s" passed after 34.216 seconds.\n' "$name" "$name" >> "$d/night.log"
+  done
+  # The other texts a selection could look for inside a line, each in the name
+  # of a test that passed.
+  cat >> "$d/night.log" <<'EOF'
+◇ Test "Issue recorded twice is reported once" started.
+✔ Test "Issue recorded twice is reported once" passed after 0.004 seconds.
+✔ Test "a row reading Expectation failed keeps its ✘ glyph" passed after 0.003 seconds.
+◇ Test "a fork tab spawns onto the holder and recaptures through its child" started.
+✘ Test "a fork tab spawns onto the holder and recaptures through its child" recorded an issue at ForkSwapTransportGateTests.swift:214:9: Expectation failed: landed
+✘ Test "a fork tab spawns onto the holder and recaptures through its child" recorded an issue at ForkSwapTransportGateTests.swift:215:9: Expectation failed: (fixture.probe.targets → []) == ([.holderChild(pid: launch.handle.childPID)] → [TBDDaemonLib.SessionRecaptureTarget.holderChild(pid: 1000002)])
+✘ Test "a fork tab spawns onto the holder and recaptures through its child" failed after 180.453 seconds with 2 issues.
+✘ Suite "terminal.swapProfile fork transport gate" failed after 180.529 seconds with 2 issues.
+✘ Test run with 3449 tests in 412 suites failed after 412.003 seconds with 2 issues.
+EOF
+
+  local sigs; sigs="$(failing_tests_from "$d/night.log")"
+  assert_eq "the block names the failing test" "3" \
+    "$(printf '%s\n' "$sigs" | grep -c '^✘ Test "a fork tab spawns onto the holder and recaptures through its child" ')"
+  assert_contains "and carries its first assertion" "$sigs" "ForkSwapTransportGateTests.swift:214:9: Expectation failed: landed"
+  assert_contains "and its second" "$sigs" "ForkSwapTransportGateTests.swift:215:9: Expectation failed: (fixture.probe.targets"
+  assert_contains "and the suite's summary" "$sigs" '✘ Suite "terminal.swapProfile fork transport gate" failed'
+  assert_eq "and no line of a test that passed or started, whatever its name says" "0" \
+    "$(printf '%s\n' "$sigs" | grep -cE '^(✔|◇) ')"
+  assert_eq "so every line is a failure line" "0" "$(printf '%s\n' "$sigs" | grep -vc '^✘ ')"
+
+  # MUTATION: find the failure words anywhere in a line, and the passing tests'
+  # lines take the whole detail budget. The failing test goes unnamed.
+  local mutant unanchored
+  mutant_of mutant failing_tests_from 's#^SIGNATURE_FAILURE_ERE=.*#SIGNATURE_FAILURE_ERE="✘|Expectation failed|Issue recorded|Test .* failed"#' || { rm -rf "$d"; return; }
+  unanchored="$(bash -c "source '$mutant'; failing_tests_from '$d/night.log'")"
+  assert_eq "mutation: matched anywhere, the failing test is never named" "0" \
+    "$(printf '%s\n' "$unanchored" | grep -c 'a fork tab spawns')"
+  assert_eq "mutation: and every detail line is a passing or starting line" "$SIGNATURE_DETAIL_LINES" \
+    "$(printf '%s\n' "$unanchored" | grep -cE '^(✔|◇) ')"
+  rm -rf "$d"
+}
+
+test_the_run_summary_never_takes_a_failing_tests_line() {
+  # `✘ Test run with N tests … failed` begins as a failing test's line does
+  # but names no test. Twelve failing tests whose names sort after it must keep
+  # all twelve detail lines, and the run's verdict goes to the summary budget.
+  local d i; d="$(mktmpd)"
+  : > "$d/run.log"
+  for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    echo "✘ Test sweepsStaleHolder$i() recorded an issue at HolderGCTests.swift:40:5: Expectation failed: swept" >> "$d/run.log"
+  done
+  echo "✘ Test run with 300 tests in 40 suites failed after 61.002 seconds with 12 issues." >> "$d/run.log"
+
+  local sigs; sigs="$(failing_tests_from "$d/run.log")"
+  assert_eq "all twelve failing tests keep their lines" "12" "$(printf '%s\n' "$sigs" | grep -c '^✘ Test sweepsStaleHolder')"
+  assert_contains "and the run's summary still appears" "$sigs" "✘ Test run with 300 tests"
+  assert_eq "after them, as a summary" "✘ Test run with 300 tests in 40 suites failed after 61.002 seconds with 12 issues." \
+    "$(printf '%s\n' "$sigs" | tail -1)"
+
+  # MUTATION: count the run's summary as detail, and it takes the twelfth
+  # test's line.
+  local mutant as_detail
+  mutant_of mutant failing_tests_from 's#^SIGNATURE_SUMMARY_ERE=.*#SIGNATURE_SUMMARY_ERE="^✘ Suite "#' || { rm -rf "$d"; return; }
+  as_detail="$(bash -c "source '$mutant'; failing_tests_from '$d/run.log'")"
+  assert_eq "mutation: as detail, the run's summary cuts a failing test" "0" \
+    "$(printf '%s\n' "$as_detail" | grep -c 'sweepsStaleHolder12()')"
+  rm -rf "$d"
+}
+
+test_an_xctest_failure_is_named_with_its_assertion() {
+  # XCTest prints no glyph: a failing case is a `Test Case '…' failed (…)`
+  # line, and the assertion it recorded is a `<path>:<line>: error: -[…] : …`
+  # line, which carries no "Test " for a pattern on test words to find.
+  local d; d="$(mktmpd)"
+  mk_log "$d/xctest.log" \
+    "Test Suite 'ArchiveTombstoneTests' started at 2026-12-11 03:12:00.001." \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testVisibleWorktreesExcludesTombstonedWorktree]' started." \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testVisibleWorktreesExcludesTombstonedWorktree]' passed (0.002 seconds)." \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' started." \
+    "/src/Tests/TBDAppTests/ArchiveTombstoneTests.swift:170: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : XCTAssertEqual failed: (\"2\") is not equal to (\"3\")" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' failed (0.004 seconds)." \
+    "Test Suite 'ArchiveTombstoneTests' failed at 2026-12-11 03:12:00.040." \
+    $'\t Executed 2 tests, with 1 failure (0 unexpected) in 0.006 (0.007) seconds'
+
+  local sigs; sigs="$(failing_tests_from "$d/xctest.log")"
+  assert_contains "the block carries the case's assertion" "$sigs" \
+    "ArchiveTombstoneTests.swift:170: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : XCTAssertEqual failed"
+  assert_contains "and names the failing case" "$sigs" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' failed (0.004 seconds)."
+  assert_eq "and gives the suite's verdict last, as a summary" "Test Suite 'ArchiveTombstoneTests' failed at 2026-12-11 03:12:00.040." \
+    "$(printf '%s\n' "$sigs" | tail -1)"
+  assert_eq "and nothing of the case that passed" "0" "$(printf '%s\n' "$sigs" | grep -c 'testVisibleWorktreesExcludesTombstonedWorktree')"
+  assert_eq "or of the suite starting" "0" "$(printf '%s\n' "$sigs" | grep -c 'started')"
+  rm -rf "$d"
+}
+
 # ---------------------------------------------------------------------------
 # Kill discipline — proven with `sleep`, which costs zero CPU
 # ---------------------------------------------------------------------------

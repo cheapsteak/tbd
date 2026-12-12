@@ -714,18 +714,46 @@ judge_iteration() {
 SIGNATURE_DETAIL_LINES=12
 SIGNATURE_SUITE_LINES=4
 
+# A FAILURE LINE IS RECOGNISED BY HOW IT STARTS, NEVER BY A WORD INSIDE IT. A
+# test's name is free text, repeated on every line the test prints, and dozens
+# of this suite's display names contain "failed". A pattern that looks for
+# "failed" anywhere in a line therefore selects `✔ Test "a connect that merely
+# failed establishes nothing" passed after 34.216 seconds.` and that test's
+# `◇ … started.` line, and one that looks anywhere for "Expectation failed" or
+# the `✘` glyph does the same to a name containing those. Such lines sort
+# ahead of most real failures and fill the detail budget: one night's block
+# held twelve passing and starting lines and never named the one test that
+# failed, nor its assertion. So, with leading whitespace stripped, a line
+# qualifies only when it begins with one of these, and a passing (`✔`) or
+# starting (`◇`) line begins with none of them, whatever its test is called:
+#   - `✘ ` — Swift Testing's failure glyph. It begins every line Swift Testing
+#     prints for a recorded issue (`✘ Test f() recorded an issue at
+#     File.swift:L:C: Expectation failed: …`), a failed test (`✘ Test "…"
+#     failed after N seconds with K issues.`), a failed suite, and a failed run.
+#   - `Test Case '-[M.C testX]' failed (N seconds).` — an XCTest case failing.
+#     Some suites are XCTestCase classes, and XCTest prints no glyph.
+#   - `Test Suite 'C' failed at <time>.` — an XCTest suite failing.
+#   - `/path/File.swift:L: error: -[M.C testX] : <assertion>` — the issue an
+#     XCTest case records. The path is absolute because XCTest's assertions
+#     default `file:` to `#filePath`.
+SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^/.+:[0-9]+: error: -\[[^]]+] : "
+# The summary lines: a suite's verdict, from either framework, and the whole
+# run's. They name no test and carry no assertion, so they draw on the smaller
+# budget and can never take a detail line's place.
+SIGNATURE_SUMMARY_ERE="^✘ Suite |^✘ Test run with |^Test Suite '"
+
 failing_tests_from() {
-  # Swift Testing's failure lines, deduplicated, partitioned by kind, and each
-  # partition capped so one bad run cannot produce a comment nobody will read.
-  # The priority is stated here rather than inherited from the glyph's sort order.
+  # The failure lines of Swift Testing and XCTest, deduplicated, partitioned by
+  # kind, and each partition capped so one bad run cannot produce a comment
+  # nobody will read. The priority is stated here rather than inherited from
+  # the glyph's sort order.
   local all detail suites
-  all="$(grep -E '✘|Expectation failed|Issue recorded|Test .* failed' "$1" 2>/dev/null \
-    | sed 's/^[[:space:]]*//' | sort -u)"
+  all="$(sed 's/^[[:space:]]*//' "$1" 2>/dev/null | grep -E "$SIGNATURE_FAILURE_ERE" | sort -u)"
   [[ -n "$all" ]] || return 0
 
   # Detail first, so a truncated reader still sees the assertions.
-  detail="$(printf '%s\n' "$all" | grep -vE '^✘ Suite ' | head -"$SIGNATURE_DETAIL_LINES")"
-  suites="$(printf '%s\n' "$all" | grep -E '^✘ Suite ' | head -"$SIGNATURE_SUITE_LINES")"
+  detail="$(printf '%s\n' "$all" | grep -vE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_DETAIL_LINES")"
+  suites="$(printf '%s\n' "$all" | grep -E "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_SUITE_LINES")"
   printf '%s\n' "$detail" "$suites" | grep -v '^[[:space:]]*$'
 }
 
