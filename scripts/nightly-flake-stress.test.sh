@@ -452,10 +452,12 @@ test_a_coloured_failure_line_is_kept() {
     $'\e[90m◇\e[0m Test b() started.' \
     $'\e[91m✘\e[0m Test b() recorded an issue at B.swift:1:2: Expectation failed: x' \
     $'\e[91m✘\e[0m Test b() failed after 0.1 seconds with 1 issue.' \
+    $'\e[1;91m✘\e[0m Test d() recorded an issue at D.swift:3:4: Expectation failed: y' \
     $'\e[92m✔\e[0m Test c() passed after 0.1 seconds.'
   sigs="$(failing_tests_from "$d/colour.log")"
   assert_contains "the coloured failure is kept" "$sigs" "✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x"
   assert_contains "with its verdict" "$sigs" "✘ Test b() failed after 0.1 seconds with 1 issue."
+  assert_contains "and one whose code has two parameters" "$sigs" "✘ Test d() recorded an issue at D.swift:3:4: Expectation failed: y"
   assert_eq "with no escape left in the block" "0" "$(printf '%s\n' "$sigs" | grep -c $'\e')"
   assert_eq "and nothing of the tests that started or passed" "0" "$(printf '%s\n' "$sigs" | grep -cE 'started|passed')"
   # MUTATION: look at a line with its colour still on, and the failure is lost.
@@ -468,9 +470,15 @@ test_a_coloured_failure_line_is_kept() {
 
 test_a_line_that_is_not_utf8_loses_nothing_after_it() {
   # A test can print any bytes. Under a UTF-8 locale macOS's `sed` stops at the
-  # first line that is not UTF-8, and GNU `grep` withholds a matching line that
-  # holds such bytes; the selection compares bytes, so neither happens. The
-  # assertion's own text carries a stray byte here too.
+  # first line that is not UTF-8 ("illegal byte sequence"), and GNU `grep`
+  # withholds a matching line that holds such bytes; the selection compares
+  # bytes, so neither happens. The assertion's own text carries a stray byte
+  # here too.
+  #
+  # On macOS this case guards the LC_ALL=C on the selection's `sed`: without
+  # it, both failure lines after the bad one are lost. CI runs this harness on
+  # Linux, where GNU `sed` does not stop at such a line, so there the case
+  # passes with or without that LC_ALL=C.
   local d sigs; d="$(mktmpd)"
   printf '%s\n' '◇ Test b() started.' $'\xff\xfe garbage line from a test' \
     $'✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: (data \xff) == x' \
@@ -479,6 +487,62 @@ test_a_line_that_is_not_utf8_loses_nothing_after_it() {
   assert_contains "under a UTF-8 locale, the failure after the bad line is named" "$sigs" \
     "✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: (data "
   assert_contains "with its verdict" "$sigs" "✘ Test b() failed after 0.1 seconds with 1 issue."
+  rm -rf "$d"
+}
+
+test_a_nul_byte_in_the_log_hides_no_failure() {
+  # A test can print a NUL byte, and a `grep` that finds one treats its input as
+  # binary: macOS's prints `Binary file (standard input) matches` in place of
+  # the lines, and GNU's prints no line once it has found the NUL, which in a
+  # log this short is before the first. The selection's `grep -a` reads the log
+  # as text on both.
+  local d mutant sigs; d="$(mktmpd)"
+  printf '◇ Test b() started.\nnoise \000 from a test\n✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x\n✘ Test b() failed after 0.1 seconds with 1 issue.\n' > "$d/nul.log"
+  sigs="$(failing_tests_from "$d/nul.log")"
+  assert_eq "the failure after the NUL is the block, with its verdict" \
+    "$(printf '%s\n' '✘ Test b() failed after 0.1 seconds with 1 issue.' '✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x')" \
+    "$sigs"
+  # MUTATION: read the log as grep's default does, and the block names nothing.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant failing_tests_from 's#grep -aE "\$SIGNATURE_FAILURE_ERE"#grep -E "$SIGNATURE_FAILURE_ERE"#' || { rm -rf "$d"; return; }
+  assert_eq "mutation: read as binary, no failure line is kept" "0" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/nul.log'" 2>/dev/null | grep -c '^✘ ')"
+  rm -rf "$d"
+}
+
+test_a_crashed_iteration_is_named_by_its_crash_line() {
+  # A test that traps takes the test process down before the test reports, so
+  # the test that was running prints no `✘` line and the Swift runtime's crash
+  # line is the one that names the cause. This one is a bare `precondition`,
+  # with no message, as NIO's check that code runs on its event loop is. A
+  # passing test whose name holds a crash kind stays out.
+  local d mutant sigs; d="$(mktmpd)"
+  mk_log "$d/crash.log" \
+    '◇ Test "a Precondition failed: line reads as a crash" started.' \
+    '✔ Test "a Precondition failed: line reads as a crash" passed after 0.004 seconds.' \
+    '◇ Test "a write from another thread hops onto the loop" started.' \
+    'NIOPosix/SelectableEventLoop.swift:410: Precondition failed'
+  sigs="$(failing_tests_from "$d/crash.log")"
+  assert_eq "the block is the crash line" "NIOPosix/SelectableEventLoop.swift:410: Precondition failed" "$sigs"
+
+  # Every shape the runtime writes: the file and line, the kind, and
+  # `: <message>` only when there is one; `<kind>: <message>` with no file.
+  local shape
+  for shape in \
+    'TBDDaemonLib/Holder.swift:12: Precondition failed: the session is closed' \
+    'TBDDaemonLib/Holder.swift:9: Assertion failed: count == 1' \
+    'TBDDaemonLib/Holder.swift:120: Fatal error' \
+    'Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range' \
+    'Fatal error: Unexpectedly found nil while unwrapping an Optional value'; do
+    mk_log "$d/shape.log" "◇ Test sweep() started." "$shape"
+    assert_eq "a crash line is kept: $shape" "$shape" "$(failing_tests_from "$d/shape.log")"
+  done
+
+  # MUTATION: keep only a `Fatal error` with a message, and the bare
+  # precondition is lost: the block is empty.
+  mutant_of mutant failing_tests_from 's#[(]Fatal error[|]Precondition failed[|]Assertion failed[)][(]:[|][$][)]#(Fatal error): #' || { rm -rf "$d"; return; }
+  assert_eq "mutation: with only the message form of one kind, the crash goes unnamed" "" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/crash.log'")"
   rm -rf "$d"
 }
 

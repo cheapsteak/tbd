@@ -419,22 +419,25 @@ class Verdict:
 # whitespace. STRESS_FAILURE_FORMS and SGR_ESCAPE are SIGNATURE_FAILURE_ERE and
 # SIGNATURE_SGR_ERE in scripts/nightly-flake-stress.sh character for character
 # (flake-verify.test.sh fails when they differ), and the comments there show an
-# example of each form and say where the colour comes from: Swift Testing's
-# `✘ ` glyph, and XCTest's failed case, failed suite and recorded assertion.
-# The verifier also keeps two kinds of line the stress loop's report leaves
-# out, because together they explain an iteration whose tests never reported:
-#   - a build or tool error: a line that begins `error: ` (`error: fatalError`
-#     is how a compiler killed for memory ends), or one word and then
-#     `: error: `, the word being a tool's name (`clang: error: …`) or a file's
-#     path and position (`File.swift:L:C: error: …`);
-#   - a runtime crash, which the Swift runtime prints as `<file>:<line>: Fatal
-#     error: <message>` (`Swift/ContiguousArrayBuffer.swift:690: Fatal error:
-#     Index out of range`) before the test process dies.
+# example of each form and say where the colour comes from. The forms are
+# Swift Testing's `✘ ` glyph; XCTest's failed case, failed suite and recorded
+# assertion; and the Swift runtime's crash line, printed before the test
+# process dies. The runtime writes that line as the file and line, one of the
+# kinds `Fatal error`, `Precondition failed` or `Assertion failed`, and then
+# `: <message>` only when there is a message
+# (`Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range`,
+# or a bare `NIOPosix/SelectableEventLoop.swift:410: Precondition failed`).
+# The verifier also keeps one kind of line the stress loop's report leaves
+# out, because it explains an iteration whose tests never ran: a build or tool
+# error, a line that begins `error: ` (`error: fatalError` is how a compiler
+# killed for memory ends), or one word and then `: error: `, the word being a
+# tool's name (`clang: error: …`) or a file's path and position
+# (`File.swift:L:C: error: …`).
 # A passing (`✔`), starting (`◇`) or known-issue (`━`) line begins with none of
 # these, because its glyph is followed by a space.
-STRESS_FAILURE_FORMS = r"^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : "
+STRESS_FAILURE_FORMS = r"^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : |^([^ ]+: )?(Fatal error|Precondition failed|Assertion failed)(:|$)"
 SGR_ESCAPE = "\x1b" r"\[[0-9;]*m"
-FAILURE_LINE = re.compile(STRESS_FAILURE_FORMS + r"|^([^ ]+: )?(error|Fatal error): ")
+FAILURE_LINE = re.compile(STRESS_FAILURE_FORMS + r"|^([^ ]+: )?error: ")
 SGR = re.compile(SGR_ESCAPE)
 
 

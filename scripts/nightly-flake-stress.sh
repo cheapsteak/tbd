@@ -763,10 +763,22 @@ SIGNATURE_SUITE_LINES=4
 #     default `file:` to `#filePath`. An issue with no source location, such
 #     as an error the test method throws, names the file `<unknown>`:
 #     `<unknown>:0: error: -[M.C testX] : failed: caught error: "…"`.
-# `failing_lines` in scripts/flake-verify.py selects these four forms with the
+#   - `Module/File.swift:L: Precondition failed` — the Swift runtime's crash
+#     line. A test that traps takes the whole test process down before the
+#     test reports, so the test that was running prints no `✘` line, and this
+#     line is the one that names the cause. The runtime writes the file and
+#     line, then one of three kinds: `Fatal error` (`fatalError`,
+#     `preconditionFailure`, `assertionFailure`, a nil unwrapped, an index out
+#     of range), `Precondition failed` (`precondition`) or `Assertion failed`
+#     (`assert`), then `: <message>` only when there is a message. A bare
+#     `precondition`, such as NIO's check that code runs on its event loop,
+#     ends the line at the kind. With no file the runtime writes `<kind>:
+#     <message>`. The file part is one word, so a test whose name holds a kind
+#     does not qualify: its line begins with a glyph and a space.
+# `failing_lines` in scripts/flake-verify.py selects these five forms with the
 # same expression, character for character, as its STRESS_FAILURE_FORMS, and
-# adds build, tool and runtime-crash errors to them.
-SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : "
+# adds build and tool errors to them.
+SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : |^([^ ]+: )?(Fatal error|Precondition failed|Assertion failed)(:|$)"
 # THE COLOUR CODES COME OUT BEFORE A LINE IS LOOKED AT. Swift Testing colours
 # its glyphs when three things hold: its output goes to a pipe, which is how
 # `swift test` runs it; TERM is set to anything but `dumb`, as it is in a
@@ -793,15 +805,31 @@ failing_tests_from() {
   # and GNU `grep` withholds a matching line that contains such bytes. In bytes,
   # the `✘` in these expressions is the three bytes it is in this file, and
   # matches them.
+  #
+  # Every `grep` takes `-a` and reads its input as text. A test can print a NUL
+  # byte too, and a `grep` that finds one treats its input as binary: macOS's
+  # prints `Binary file (standard input) matches` in place of the lines, which
+  # would become the whole block, and GNU's prints no line once it has found
+  # the NUL.
+  #
+  # `sort -u` orders the lines by their bytes, and that order decides which
+  # lines fill SIGNATURE_DETAIL_LINES when more qualify. Every line that begins
+  # in ASCII comes first: XCTest's (`/…`, `<unknown>…`, `Test Case '…`) and the
+  # runtime's crash line. A run prints few of them, and a crash line is the
+  # one line that names a crashed run's cause, so they are the lines to keep
+  # first. The `✘` lines follow, ordered by test, so each test's issues sit
+  # beside its verdict: a quoted display name, then a function name in upper
+  # case, then one in lower case. In the C locale this is the order on a Mac
+  # and on CI's runner alike, whatever locale either has.
   local all detail suites
   all="$(LC_ALL=C sed -E "s/${SIGNATURE_SGR_ERE}//g; s/^[[:space:]]*//" "$1" 2>/dev/null \
-    | LC_ALL=C grep -E "$SIGNATURE_FAILURE_ERE" | LC_ALL=C sort -u)"
+    | LC_ALL=C grep -aE "$SIGNATURE_FAILURE_ERE" | LC_ALL=C sort -u)"
   [[ -n "$all" ]] || return 0
 
   # Detail first, so a truncated reader still sees the assertions.
-  detail="$(printf '%s\n' "$all" | LC_ALL=C grep -vE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_DETAIL_LINES")"
-  suites="$(printf '%s\n' "$all" | LC_ALL=C grep -E "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_SUITE_LINES")"
-  printf '%s\n' "$detail" "$suites" | LC_ALL=C grep -v '^[[:space:]]*$'
+  detail="$(printf '%s\n' "$all" | LC_ALL=C grep -avE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_DETAIL_LINES")"
+  suites="$(printf '%s\n' "$all" | LC_ALL=C grep -aE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_SUITE_LINES")"
+  printf '%s\n' "$detail" "$suites" | LC_ALL=C grep -av '^[[:space:]]*$'
 }
 
 # --- one target ---------------------------------------------------------------

@@ -424,25 +424,43 @@ error: fatalError"
 
 test_a_crashed_iteration_keeps_its_cause() {
   # A test process that crashes reports no failing test: the Swift runtime
-  # prints `<file>:<line>: Fatal error: <message>` and the process dies. That
-  # line is the cause, so it is kept; a passing test named for one is not.
+  # prints its crash line and the process dies. That line is the cause, so it
+  # is kept. The runtime writes the file and line, one of three kinds, and
+  # `: <message>` only when there is a message; a bare `precondition`, as NIO's
+  # check that code runs on its event loop is, has none. A passing test whose
+  # name holds a kind is not kept. (A process dies at its first crash; one log
+  # holds every shape here so one iteration checks them all.)
   local d mutant; d="$(mktmpd)"
   it "$d" 1 --kind FAIL --reason "no 'Test run with N tests' summary — truncated log (rc=1)" --outcome absent --log \
 "◇ Test \"a Fatal error: line reads as a crash\" started.
 ✔ Test \"a Fatal error: line reads as a crash\" passed after 0.004 seconds.
+◇ Test \"a Precondition failed: line reads as a crash\" started.
+✔ Test \"a Precondition failed: line reads as a crash\" passed after 0.004 seconds.
 ◇ Test lockIsReacquirableAfterRelease() started.
 Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range
-TBDDaemonLib/Holder.swift:120: Fatal error: Unexpectedly found nil while unwrapping an Optional value"
+TBDDaemonLib/Holder.swift:120: Fatal error: Unexpectedly found nil while unwrapping an Optional value
+TBDDaemonLib/Holder.swift:12: Precondition failed: the session is closed
+NIOPosix/SelectableEventLoop.swift:410: Precondition failed
+TBDDaemonLib/Holder.swift:9: Assertion failed: count == 1
+TBDDaemonLib/Holder.swift:121: Fatal error"
   it "$d" 2; it "$d" 3
   assert_eq "a truncated iteration" "rc=1 fail" "$(judge "$d")"
   assert_contains "the runtime's crash line is kept" "$(kept_lines "$d")" "Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range"
   assert_contains "and one from the code under test" "$(kept_lines "$d")" \
     "TBDDaemonLib/Holder.swift:120: Fatal error: Unexpectedly found nil while unwrapping an Optional value"
-  assert_lacks "the passing test is not" "$(kept_lines "$d")" "a Fatal error: line reads as a crash"
-  # MUTATION: keep `error:` lines only, and the cause of the crash is gone.
-  mutant="$(mutant_of 's/[(]error[|]Fatal error[)]: /error: /' "$VPY")"
+  assert_contains "a failed precondition with a message" "$(kept_lines "$d")" "TBDDaemonLib/Holder.swift:12: Precondition failed: the session is closed"
+  assert_eq "a bare precondition, whole" "1" \
+    "$(kept_lines "$d" | grep -cx 'NIOPosix/SelectableEventLoop.swift:410: Precondition failed')"
+  assert_contains "a failed assertion" "$(kept_lines "$d")" "TBDDaemonLib/Holder.swift:9: Assertion failed: count == 1"
+  assert_eq "a bare fatalError(), whole" "1" "$(kept_lines "$d" | grep -cx 'TBDDaemonLib/Holder.swift:121: Fatal error')"
+  assert_lacks "the passing test named for a fatal error is not" "$(kept_lines "$d")" "a Fatal error: line reads as a crash"
+  assert_lacks "nor the one named for a failed precondition" "$(kept_lines "$d")" "a Precondition failed: line reads as a crash"
+  # MUTATION: keep only a `Fatal error` with a message, and every other shape
+  # is lost.
+  mutant="$(mutant_of 's/[(]Fatal error[|]Precondition failed[|]Assertion failed[)][(]:[|][$][)]/(Fatal error): /' "$VPY")"
   rm -f "$d/verdict.json"; judge "$d" test 3 no "$mutant" > /dev/null
-  assert_lacks "mutation: without the crash form, the cause is lost" "$(kept_lines "$d")" "Fatal error"
+  assert_lacks "mutation: with only the message form of one kind, a failed precondition is lost" "$(kept_lines "$d")" "Precondition failed"
+  assert_lacks "mutation: and a failed assertion" "$(kept_lines "$d")" "Assertion failed"
 }
 
 test_a_coloured_failure_line_is_kept() {
@@ -451,11 +469,13 @@ test_a_coloured_failure_line_is_kept() {
   # colour is removed before the line is looked at.
   local d mutant; d="$(mktmpd)"
   it "$d" 1 --kind FAIL --outcome failed --log \
-    $'\e[90m◇\e[0m Test lockIsReacquirableAfterRelease() started.\n\e[91m✘\e[0m Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld'
+    $'\e[90m◇\e[0m Test lockIsReacquirableAfterRelease() started.\n\e[91m✘\e[0m Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld\n\e[1;91m✘\e[0m Test lockIsReacquirableAfterRelease() failed after 0.500 seconds with 1 issue.'
   it "$d" 2; it "$d" 3
   assert_eq "a failing iteration" "rc=1 fail" "$(judge "$d")"
   assert_contains "the coloured failure is kept, without its colour" "$(kept_lines "$d")" \
     "✘ Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld"
+  assert_contains "and one whose code has two parameters" "$(kept_lines "$d")" \
+    "✘ Test lockIsReacquirableAfterRelease() failed after 0.500 seconds with 1 issue."
   assert_lacks "and nothing of the test starting" "$(kept_lines "$d")" "started"
   # MUTATION: look at a line with its colour still on, and the failure is lost.
   mutant="$(mutant_of 's/SGR\.sub\("", raw\)/raw/' "$VPY")"
