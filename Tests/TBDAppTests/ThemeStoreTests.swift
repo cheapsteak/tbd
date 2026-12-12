@@ -18,6 +18,15 @@ struct ThemeStoreTests {
         return dir
     }
 
+    /// Returns a themes-directory URL under a unique temp path that nothing
+    /// creates, for tests that never touch the disk, so they leave nothing
+    /// behind.
+    private func missingThemesDir() -> URL {
+        URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("tbd-themestore-tests-\(UUID().uuidString)")
+            .appendingPathComponent("terminal-themes")
+    }
+
     @Test("returns empty when the themes dir doesn't exist yet")
     func emptyWhenDirMissing() async {
         // Pass a URL that doesn't exist — ThemeStore should handle it silently.
@@ -177,18 +186,20 @@ struct ThemeStoreTests {
 
     // MARK: - Watching
     //
-    // These tests never wait on a watcher: they hand `ThemeStore` a
-    // `FakeWatcherFactory`, or make the app's watcher without starting it, and
-    // report a change by calling the watcher's callback themselves. The
+    // These tests never wait on a watcher. A test that needs a change
+    // reported calls the watcher's callback itself, on a watcher from
+    // `FakeWatcherFactory` or on the app's watcher made without starting it,
+    // and none takes the app's watcher further than start and stop. The
     // watcher the app runs is an FSEvents stream, whose events come from
     // `fseventsd`, a daemon outside the test process: on a loaded CI runner
     // it took up to 88 s to deliver and sometimes delivered nothing in 120 s.
-    // Tier 1, apart from the temp themes directory most of them create and
-    // the theme file one of them writes into it.
+    // Tier 1, except that `watcherReloadsOnExternalAdd` writes a theme file
+    // to a temp directory, and `fsEventsWatcherCreatesItsDirectoryAndStopsTwice`
+    // creates one and starts a stream on it.
 
     @Test("startWatching starts one watcher, on the themes directory, however often it is called")
-    func startWatchingStartsOneWatcherOnTheThemesDirectory() throws {
-        let themesDir = try makeIsolatedThemesDir()
+    func startWatchingStartsOneWatcherOnTheThemesDirectory() {
+        let themesDir = missingThemesDir()
         let factory = FakeWatcherFactory()
         let store = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
         #expect(factory.made.isEmpty, "a store made a watcher before startWatching")
@@ -229,7 +240,7 @@ struct ThemeStoreTests {
 
     @Test("stopWatching stops the watcher, and a later startWatching starts a new one")
     func stopWatchingStopsTheWatcher() throws {
-        let themesDir = try makeIsolatedThemesDir()
+        let themesDir = missingThemesDir()
         let factory = FakeWatcherFactory()
         let store = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
         store.startWatching()
@@ -247,7 +258,7 @@ struct ThemeStoreTests {
 
     @Test("the watcher's callback does not keep the store alive, and does nothing once it is gone")
     func watcherCallbackHoldsTheStoreWeakly() throws {
-        let themesDir = try makeIsolatedThemesDir()
+        let themesDir = missingThemesDir()
         let factory = FakeWatcherFactory()
         var store: ThemeStore? = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
         store?.startWatching()
@@ -273,6 +284,28 @@ struct ThemeStoreTests {
         watcher.onChange()
 
         #expect(calls.value == 1)
+    }
+
+    /// Goes only as far as starting and stopping a stream, and asserts no file
+    /// event: events come from `fseventsd`, whose delivery a test cannot bound.
+    /// Starting and stopping one is safe in the test process, where every
+    /// `AppState()` starts one through `ThemeStore.startWatching()`.
+    @Test("the FSEvents watcher creates a missing directory on start, and stopping it twice is safe")
+    func fsEventsWatcherCreatesItsDirectoryAndStopsTwice() {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("tbd-themestore-tests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("terminal-themes")
+        let watcher = ThemeDirectoryWatcher(onChange: {})
+
+        watcher.start(directory: dir)
+        let created = FileManager.default.fileExists(atPath: dir.path)
+        #expect(created, "start(directory:) did not create the missing directory")
+
+        // `stopStream()` clears the stream it releases, so a second stop, and
+        // the stop in `deinit`, find nothing to release.
+        watcher.stop()
+        watcher.stop()
     }
 
     @Test("saveAs rejects display names that slugify to empty")
