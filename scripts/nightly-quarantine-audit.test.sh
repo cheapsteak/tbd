@@ -422,7 +422,9 @@ JSON
   printf '{"total_count":0,"artifacts":[]}\n' > "$fix/no-artifacts.json"
   printf '{"total_count":1,"artifacts":[{"id":9100,"name":"retry-metrics","expired":false}]}\n' > "$fix/artifacts-100.json"
   printf '%s\n' "$REAL_ARTIFACT" > "$fix/retry-metrics.jsonl"
-  (cd "$fix" && zip -q artifact-9100.zip retry-metrics.jsonl)
+  # python3's zipfile rather than `zip`, which a Linux runner need not carry.
+  python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "retry-metrics.jsonl")' \
+    "$fix/artifact-9100.zip" "$fix/retry-metrics.jsonl"
   _jobs_fixture ran          > "$fix/jobs-100.json"
   _jobs_fixture ran          > "$fix/jobs-101.json"
   _jobs_fixture not-started  > "$fix/jobs-102.json"
