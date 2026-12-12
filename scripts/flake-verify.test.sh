@@ -363,6 +363,75 @@ test_a_failing_iteration_fails_at_test_scope() {
   assert_contains "the failing lines name the iteration" "$(cat "$d/failing-lines.txt")" "iteration 1: the target failed"
 }
 
+# What `failing_lines` keeps from a log, as the verifier writes it: indented
+# under its iteration in failing-lines.txt.
+kept_lines() { sed -n 's/^    //p' "$1/failing-lines.txt"; }
+# The forms of the old selection, which found its words anywhere in a line.
+UNANCHORED='s/FAILURE_LINE\.match\(ln\)/re.search(r"✘|Expectation failed|Issue recorded|error:|Test .* failed", ln)/'
+
+test_passing_tests_named_failed_never_fill_the_failing_lines() {
+  # A test's name is on every line it prints, and many names say "failed".
+  # Twenty-four passing and starting lines of such tests come before the
+  # failure in log order, more than one iteration's twenty-line allowance, so
+  # a selection that finds "failed" anywhere keeps only them and never reaches
+  # the test that failed.
+  local d i log="" mutant; d="$(mktmpd)"
+  for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    log+="◇ Test \"a failed launch $i writes no row\" started."$'\n'
+    log+="✔ Test \"a failed launch $i writes no row\" passed after 0.004 seconds."$'\n'
+  done
+  log+="◇ Test lockIsReacquirableAfterRelease() started."$'\n'
+  log+="✘ Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld"$'\n'
+  log+="✘ Test lockIsReacquirableAfterRelease() failed after 0.500 seconds with 1 issue."$'\n'
+  log+="✘ Test run with 25 tests in 3 suites failed after 1.000 seconds with 1 issue."
+  it "$d" 1 --kind FAIL --outcome failed --log "$log"; it "$d" 2; it "$d" 3
+  assert_eq "a failing iteration" "rc=1 fail" "$(judge "$d")"
+  assert_contains "the failing lines carry the failing test's assertion" "$(kept_lines "$d")" \
+    "✘ Test lockIsReacquirableAfterRelease() recorded an issue at HolderLockTests.swift:42:9: Expectation failed: lock.isHeld"
+  assert_contains "and its verdict" "$(kept_lines "$d")" "✘ Test lockIsReacquirableAfterRelease() failed after 0.500 seconds"
+  assert_eq "and no line of a test that passed or started" "0" "$(kept_lines "$d" | grep -cE '^(✔|◇) ')"
+  # MUTATION: find the words anywhere in a line, and the passing tests' lines
+  # take the whole allowance.
+  mutant="$(mutant_of "$UNANCHORED" "$VPY")"
+  rm -f "$d/verdict.json"; judge "$d" test 3 no "$mutant" > /dev/null
+  assert_lacks "mutation: matched anywhere, the failing test's assertion is cut" "$(kept_lines "$d")" "Expectation failed: lock.isHeld"
+  assert_eq "mutation: and all twenty lines are passing or starting lines" "20" "$(kept_lines "$d" | grep -cE '^(✔|◇) ')"
+}
+
+test_an_error_in_a_tests_name_is_not_an_error_line() {
+  # Build and tool errors explain an iteration whose tests never ran, so they
+  # are kept: a line that begins `error: `, or one word and `: error: `. A
+  # passing test whose name holds "error:" begins with its glyph and is not.
+  local d mutant; d="$(mktmpd)"
+  it "$d" 1 --kind FAIL --reason "no 'Test run with N tests' summary — truncated log (rc=1)" --outcome absent --log \
+"◇ Test \"a decode error: the row is skipped\" started.
+✔ Test \"a decode error: the row is skipped\" passed after 0.004 seconds.
+/src/Sources/TBDDaemonLib/Holder.swift:10:5: error: cannot find 'x' in scope
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+error: fatalError"
+  it "$d" 2; it "$d" 3
+  assert_eq "a truncated iteration" "rc=1 fail" "$(judge "$d")"
+  assert_contains "a compiler error is kept" "$(kept_lines "$d")" "/src/Sources/TBDDaemonLib/Holder.swift:10:5: error: cannot find 'x' in scope"
+  assert_contains "a tool's error is kept" "$(kept_lines "$d")" "clang: error: linker command failed"
+  assert_contains "a bare error is kept" "$(kept_lines "$d")" "error: fatalError"
+  assert_lacks "the passing test is not" "$(kept_lines "$d")" "a decode error: the row is skipped"
+  # MUTATION: find "error:" anywhere, and the passing test's lines are kept.
+  mutant="$(mutant_of "$UNANCHORED" "$VPY")"
+  rm -f "$d/verdict.json"; judge "$d" test 3 no "$mutant" > /dev/null
+  assert_contains "mutation: matched anywhere, the passing test is kept" "$(kept_lines "$d")" "✔ Test \"a decode error: the row is skipped\" passed"
+}
+
+test_the_verifiers_failure_forms_are_the_stress_scripts() {
+  # One rule in two files: the forms the nightly report's Signatures block
+  # selects (`failing_tests_from` in nightly-flake-stress.sh) are the forms the
+  # verifier selects, character for character.
+  local sh py
+  sh="$(bash -c 'source "$1"; printf "%s" "$SIGNATURE_FAILURE_ERE"' _ "$HERE/nightly-flake-stress.sh")"
+  py="$(python3 -c 'import runpy, sys; sys.stdout.write(runpy.run_path(sys.argv[1])["STRESS_FAILURE_FORMS"])' "$VPY")"
+  assert_eq "the stress script defines its forms" "yes" "$([[ -n "$sh" ]] && echo yes || echo no)"
+  assert_eq "and the verifier's are the same" "$sh" "$py"
+}
+
 test_a_wedged_iteration_fails() {
   assert_eq "wedged" "rc=1 fail" "$(judge "$(three --kind FAIL --reason "wedged — no completion" --outcome absent)" pass)"
 }

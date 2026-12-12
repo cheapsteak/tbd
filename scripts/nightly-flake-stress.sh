@@ -736,6 +736,9 @@ SIGNATURE_SUITE_LINES=4
 #   - `/path/File.swift:L: error: -[M.C testX] : <assertion>` — the issue an
 #     XCTest case records. The path is absolute because XCTest's assertions
 #     default `file:` to `#filePath`.
+# `failing_lines` in scripts/flake-verify.py selects these four forms with the
+# same expression, character for character, as its STRESS_FAILURE_FORMS, and
+# adds build and tool errors to them.
 SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^/.+:[0-9]+: error: -\[[^]]+] : "
 # The summary lines: a suite's verdict, from either framework, and the whole
 # run's. They name no test and carry no assertion, so they draw on the smaller

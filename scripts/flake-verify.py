@@ -407,12 +407,32 @@ class Verdict:
     lines: list[str] = field(default_factory=list)
 
 
+# A failure line is recognised by how it begins, never by a word inside it. A
+# test's name is free text repeated on every line the test prints, so a passing
+# test named "a connect that merely failed establishes nothing" prints `✔ Test
+# "a connect that merely failed establishes nothing" passed after …`, and a
+# pattern that looks for "failed" or "error:" anywhere in a line selects it.
+# Kept in log order, such lines can fill FAILING_LINES_PER_ITERATION before the
+# real failure is reached. STRESS_FAILURE_FORMS is SIGNATURE_FAILURE_ERE in
+# scripts/nightly-flake-stress.sh character for character (flake-verify.test.sh
+# fails when they differ), and the comment there shows an example of each
+# form: Swift Testing's `✘ ` glyph, and XCTest's failed case, failed suite and
+# recorded assertion. The verifier also keeps build and tool errors, which
+# explain an iteration whose tests never ran: a line that begins `error: `, or
+# one word and then `: error: `, the word being a tool's name (`clang: error:
+# …`) or a file's path and position (`File.swift:L:C: error: …`). A passing
+# (`✔`) or starting (`◇`) line begins with none of these, because its glyph is
+# followed by a space.
+STRESS_FAILURE_FORMS = r"^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^/.+:[0-9]+: error: -\[[^]]+] : "
+FAILURE_LINE = re.compile(STRESS_FAILURE_FORMS + r"|^([^ ]+: )?error: ")
+
+
 def failing_lines(log: Path) -> list[str]:
     try:
         text = log.read_text(errors="replace")
     except OSError:
         return []
-    keep = [ln.strip() for ln in text.splitlines() if re.search(r"✘|Expectation failed|Issue recorded|error:|Test .* failed", ln)]
+    keep = [ln for ln in (raw.strip() for raw in text.splitlines()) if FAILURE_LINE.match(ln)]
     return keep[:FAILING_LINES_PER_ITERATION]
 
 
