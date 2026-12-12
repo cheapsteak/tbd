@@ -409,10 +409,10 @@ jobs:
 
       # Here because the audit itself runs on `ubuntu-latest` in `nightly.yml`,
       # with GNU grep, sed and awk, which read some patterns differently from
-      # the BSD tools on a Mac. It also needs `jq` and `unzip`, preinstalled on
-      # the runner, takes a stub `gh` through `AUDIT_GH_CMD`, and reads this
-      # file and `nightly.yml`: every test pass in the `test` job must keep the
-      # step-name prefix the audit matches.
+      # the BSD tools on a Mac. It also needs `jq`, `unzip` and `python3`,
+      # preinstalled on the runner, takes a stub `gh` through `AUDIT_GH_CMD`,
+      # and reads this file and `nightly.yml`: every test pass in the `test`
+      # job must keep the step-name prefix the audit matches.
       - name: Test scripts/nightly-quarantine-audit.sh
         if: ${{ !cancelled() }}
         run: bash scripts/nightly-quarantine-audit.test.sh

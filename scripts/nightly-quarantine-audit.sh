@@ -165,20 +165,24 @@ fetch() {
 # Reads one run's jobs (`GET /actions/runs/<id>/jobs`) on stdin and prints why
 # its `test` job owes no ledger, or nothing when it does:
 #   test-skipped      the job was skipped: the Swift suite gate answered `false`
-#   test-not-started  the job has no steps: no runner ever picked it up
+#   test-not-started  the job's steps are an empty list: no runner picked it up
 #   test-no-pass      no test-pass step ran to an end: the job stopped before
-#                     the passes, in the build or a step before it
-# A job with a pass that ran to an end, passing or failing, owes the artifact:
-# every later pass waits for pass 1a to end, and pass 1a runs
-# `retriesUntilPass()`, which writes a record on every run. Input that is not a
-# jobs list, or one with no `test` job, prints nothing and excuses nothing.
+#                     its first pass, or was cut off partway through it
+# A job with a pass that ran to an end, passing or failing, owes the artifact.
+# The passes after 1a wait for it to end, and 1a holds `retriesUntilPass()`,
+# which writes a record whenever it runs. A 1a that ends before reaching it (a
+# guard, a crash, a watchdog kill) leaves no ledger, and its run is reported as
+# missing one: the error lands on the side of reporting. Input that is not a
+# jobs list, one with no `test` job, or a `test` job whose `steps` is missing
+# or not a list prints nothing and excuses nothing.
 test_job_excuse() {
   jq -r --arg job "$TEST_JOB_NAME" --arg prefix "$TEST_PASS_STEP_PREFIX" '
     def is_test_pass: (.name // "") | startswith($prefix);
     def ran_to_an_end: .conclusion == "success" or .conclusion == "failure";
     [.jobs[]? | select(.name == $job)] | first // empty
     | if .conclusion == "skipped" then "test-skipped"
-      elif ((.steps // []) | length) == 0 then "test-not-started"
+      elif (.steps | type) != "array" then empty
+      elif (.steps | length) == 0 then "test-not-started"
       elif (any(.steps[]; is_test_pass and ran_to_an_end) | not) then "test-no-pass"
       else empty end
   ' 2>/dev/null

@@ -33,10 +33,10 @@ permissions:
   # REQUIRED by the quarantine audit, and easy to omit: declaring a
   # `permissions:` block sets every scope NOT listed to `none` rather than
   # leaving it at its default. `scripts/nightly-quarantine-audit.sh` reads the
-  # Actions API three ways — `gh run list --workflow test.yml`, the run's
-  # artifact list, and the artifact zip — and all three need `actions: read`.
-  # Without it the audit 403s, dies, and comments that it died: not silent, but
-  # never actually auditing anything, every night, forever.
+  # Actions API four ways — `gh run list --workflow test.yml`, a run's
+  # artifact list, the artifact zip, and a run's jobs — and all four need
+  # `actions: read`. Without it the audit 403s, dies, and comments that it
+  # died: not silent, but never actually auditing anything, every night, forever.
   # Precedent in this repo: claude-code-review.yml:34 and claude.yml:26.
   actions: read
 

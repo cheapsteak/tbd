@@ -23,7 +23,10 @@ FAIL=0
 assert_eq()       { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; else echo "FAIL - $1: expected [$2] got [$3]"; FAIL=1; fi; }
 assert_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output lacks [$3]"; FAIL=1; fi; }
 assert_lacks()    { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output unexpectedly contains [$3]"; FAIL=1; fi; }
-mktmpd()          { mktemp -d "${TMPDIR:-/tmp}/audit-test.XXXXXX"; }
+# Every temp dir lives under one root, removed when the harness exits.
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/audit-test.XXXXXX")"
+trap 'rm -rf "$SCRATCH"' EXIT
+mktmpd()          { mktemp -d "$SCRATCH/d.XXXXXX"; }
 
 # Build a work dir: $1 = ledger JSONL on stdin, plus default runs/states files.
 mk_work() {
@@ -337,7 +340,12 @@ test_f5_unreadable_artifact_is_informational_not_a_finding() {
 #   not-started  `test` cancelled with zero steps, no runner (run 48655253652)
 #   gate-skipped `test` skipped by the Swift suite gate (run 48634368625)
 #   no-pass      the build failed, so every pass step was skipped (run 46755090911)
+#   failed-pass  pass 1a ran and failed, so the later passes were skipped
+#   no-steps     a `test` job whose `steps` field is missing
 #   no-test-job  a jobs list that has no `test` job at all
+#
+# The stub sends a call the way gh does: `-f` fields without `-X GET` make it
+# a POST, which these read-only endpoints refuse.
 
 mk_gh_stub() {
   local dir; dir="$(mktmpd)"
@@ -346,15 +354,20 @@ mk_gh_stub() {
 set -uo pipefail
 fix="$STUB_FIX"
 printf '%s\n' "$*" >> "$fix/calls.log"
-jq_expr="." path="" sub="$1"; shift
+jq_expr="." path="" method="" default_method=GET sub="$1"; shift
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --jq) jq_expr="$2"; shift 2 ;;
-    -X|-f|--repo|--workflow|--branch|--status|--limit|--json) shift 2 ;;
+    -X) method="$2"; shift 2 ;;
+    -f) default_method=POST; shift 2 ;;
+    --repo|--workflow|--branch|--status|--limit|--json) shift 2 ;;
     repos/*) path="$1"; shift ;;
     *) shift ;;
   esac
 done
+if [[ "$sub" == api && "${method:-$default_method}" != GET ]]; then
+  echo "gh: Not Found (HTTP 404)" >&2; exit 1
+fi
 case "$sub:$path" in
   run:) exec jq -r "$jq_expr" "$fix/runs.json" ;;
   api:*/actions/runs/*/artifacts)
@@ -397,6 +410,14 @@ _jobs_fixture() {
         {"number":16,"name":"Test (fast parallel pass 1b — the rest of TBDDaemonTests)","status":"completed","conclusion":"skipped"},
         {"number":19,"name":"Test (quiet pass — tier-3 live suites, serial, idle machine)","status":"completed","conclusion":"skipped"},
         {"number":21,"name":"Upload retry metrics","status":"completed","conclusion":"success"}]}' ;;
+    failed-pass) test_job='{"name":"test","status":"completed","conclusion":"failure","steps":[
+        {"number":1,"name":"Set up job","status":"completed","conclusion":"success"},
+        {"number":12,"name":"Build (every target, including the test targets, once for all five passes)","status":"completed","conclusion":"success"},
+        {"number":15,"name":"Test (fast parallel pass 1a — TBDDaemonTests A–O)","status":"completed","conclusion":"failure"},
+        {"number":16,"name":"Test (fast parallel pass 1b — the rest of TBDDaemonTests)","status":"completed","conclusion":"skipped"},
+        {"number":19,"name":"Test (quiet pass — tier-3 live suites, serial, idle machine)","status":"completed","conclusion":"skipped"},
+        {"number":21,"name":"Upload retry metrics","status":"completed","conclusion":"success"}]}' ;;
+    no-steps) test_job='{"name":"test","status":"completed","conclusion":"cancelled"}' ;;
     no-test-job) test_job='' ;;
   esac
   printf '{"total_count":2,"jobs":[{"name":"Swift suite gate","status":"completed","conclusion":"success","steps":[{"number":1,"name":"Set up job","status":"completed","conclusion":"success"}]}%s]}\n' \
@@ -416,7 +437,9 @@ mk_fetch_fixtures() {
   {"databaseId":103,"createdAt":"2099-01-04T00:00:00Z","conclusion":"success"},
   {"databaseId":104,"createdAt":"2099-01-05T00:00:00Z","conclusion":"failure"},
   {"databaseId":105,"createdAt":"2099-01-06T00:00:00Z","conclusion":"success"},
-  {"databaseId":106,"createdAt":"2099-01-07T00:00:00Z","conclusion":"success"}
+  {"databaseId":106,"createdAt":"2099-01-07T00:00:00Z","conclusion":"success"},
+  {"databaseId":107,"createdAt":"2099-01-08T00:00:00Z","conclusion":"failure"},
+  {"databaseId":108,"createdAt":"2099-01-09T00:00:00Z","conclusion":"failure"}
 ]
 JSON
   printf '{"total_count":0,"artifacts":[]}\n' > "$fix/no-artifacts.json"
@@ -432,6 +455,8 @@ JSON
   _jobs_fixture no-pass      > "$fix/jobs-104.json"
   _jobs_fixture no-test-job  > "$fix/jobs-105.json"
   # 106 has no jobs fixture: the stub fails that lookup.
+  _jobs_fixture failed-pass  > "$fix/jobs-107.json"
+  _jobs_fixture no-steps     > "$fix/jobs-108.json"
   printf '%s' "$fix"
 }
 
@@ -481,6 +506,29 @@ test_fetch_test_job_skipped_by_the_gate_owes_no_artifact() {
 test_fetch_test_job_no_runner_started_owes_no_artifact() {
   fetch_with "$SCRIPT"
   assert_eq "test cancelled with zero steps -> excused" "skipped:test-not-started" "$(run_status 102)"
+  # MUTATION: without `-X GET`, gh sends the `-f` fields as a POST, the jobs
+  # lookup fails, and every run no runner picked up reads as a lost ledger.
+  fetch_with "$(mk_mutant 's/api -X GET "repos/api "repos/')"
+  assert_eq "jobs lookup sent as a POST -> the excuse is lost" "no" "$(run_status 102)"
+}
+
+test_fetch_run_whose_first_pass_failed_still_owes_one() {
+  # A failing pass ran to an end. If only a passing one counted, every red run
+  # that lost its ledger would be excused: the wrong way for this audit to err.
+  fetch_with "$SCRIPT"
+  assert_eq "pass 1a failed, later passes skipped -> still no" "no" "$(run_status 107)"
+  fetch_with "$(mk_mutant 's/def ran_to_an_end: \.conclusion == "success" or \.conclusion == "failure";/def ran_to_an_end: .conclusion == "success";/')"
+  assert_eq "only-success mutation -> the failed pass is excused, so this case can fail" \
+    "skipped:test-no-pass" "$(run_status 107)"
+  # One pass ran to an end and the others did not: any, not all, of them counts.
+  fetch_with "$(mk_mutant 's/any\(\.steps\[\]; is_test_pass and ran_to_an_end\)/all(.steps[] | select(is_test_pass); ran_to_an_end)/')"
+  assert_eq "all-passes mutation -> the failed pass is excused, so this case can fail" \
+    "skipped:test-no-pass" "$(run_status 107)"
+}
+
+test_fetch_test_job_without_a_steps_list_excuses_nothing() {
+  fetch_with "$SCRIPT"
+  assert_eq "a test job with no steps field -> still no" "no" "$(run_status 108)"
 }
 
 test_fetch_test_job_that_stopped_before_the_passes_owes_no_artifact() {
@@ -492,34 +540,44 @@ test_fetch_excuses_nothing_without_evidence() {
   fetch_with "$SCRIPT"
   assert_eq "a jobs list with no test job -> still no" "no" "$(run_status 105)"
   assert_eq "a jobs lookup that fails -> still no" "no" "$(run_status 106)"
-  assert_contains "the jobs lookup asks for the newest attempt" \
-    "$(cat "${FETCH_DIR%/out}/calls.log")" "runs/101/jobs -f filter=latest"
+  local jobs_call; jobs_call="$(grep 'runs/101/jobs' "${FETCH_DIR%/out}/calls.log")"
+  assert_contains "the jobs lookup is a GET" "$jobs_call" "api -X GET repos/"
+  assert_contains "the jobs lookup asks for the newest attempt" "$jobs_call" "/jobs -f filter=latest"
 }
 
 test_f5_end_to_end_excuses_only_runs_whose_passes_never_ran() {
   # The fixture world through fetch and analyze: after the first ledger (100),
-  # one run ran its passes and uploaded nothing (101), three never ran a pass
-  # (102-104), and two give no evidence either way (105, 106). F5 must name
-  # 101, 105 and 106, and set the other three aside with their reasons.
+  # two runs ran a pass and uploaded nothing (101, 107), three never ran a pass
+  # (102-104), and three give no evidence either way (105, 106, 108). F5 must
+  # name the five that owe an artifact and set the other three aside with
+  # their reasons.
   fetch_with "$SCRIPT"
   printf '499\tOPEN\n' > "$FETCH_DIR/issue-states.tsv"
   analyze_in "$FETCH_DIR"; local out="$ANALYZE_OUT"
   assert_eq "a run that ran its passes without a ledger -> exit 1" "1" "$ANALYZE_RC"
   assert_contains "F5 names the runs that owed an artifact, and only them" "$out" \
-    "Run IDs: 101 105 106 (first ledger in window: 2099-01-01T00:00:00Z)"
+    "Run IDs: 101 105 106 107 108 (first ledger in window: 2099-01-01T00:00:00Z)"
   assert_contains "the excused runs stay visible, with their reasons" "$out" \
     "3 ineligible (test-no-pass: 1, test-not-started: 1, test-skipped: 1)"
 }
 
 # Prints each step of workflow $1 that runs a watched test pass and whose name
-# lacks prefix $2, or a line saying there is no such step at all.
+# lacks prefix $2, or a line saying there is no such step at all. Each list
+# item starts a step with no name, so a step that is not named first is never
+# credited with the name of the step above it; quotes around a name are not
+# part of it.
 _passes_lacking_prefix() {
   awk -v prefix="$2" '
     /^[[:space:]]*#/ { next }
-    /^[[:space:]]*- name:/ { name = $0; sub(/^[[:space:]]*- name:[[:space:]]*/, "", name) }
+    /^[[:space:]]*- / { name = "" }
+    /^[[:space:]]*(- )?name:/ {
+      name = $0
+      sub(/^[[:space:]]*(- )?name:[[:space:]]*/, "", name)
+      gsub(/^["\047]|["\047]$/, "", name)
+    }
     /scripts\/ci\/watched-test-pass\.sh/ {
       passes++
-      if (index(name, prefix) != 1) print "lacks prefix: " name
+      if (index(name, prefix) != 1) print "lacks prefix: " (name == "" ? "(unnamed step)" : name)
     }
     END { if (passes == 0) print "no watched test pass found" }
   ' "$1"
@@ -545,6 +603,32 @@ test_test_pass_prefix_names_every_pass_in_test_yml() {
   sed 's/- name: Test (quiet pass/- name: Quiet pass (/' "$wf" > "$renamed"
   assert_contains "a renamed pass is caught" "$(_passes_lacking_prefix "$renamed" "$prefix")" \
     "lacks prefix: Quiet pass ("
+  # A quoted name is the same name, and a step whose first key is not its name
+  # is judged by its own name, or as unnamed, never by the step above it.
+  local shapes; shapes="$(mktmpd)/shapes.yml"
+  cat > "$shapes" <<'YAML'
+jobs:
+  test:
+    steps:
+      - name: Test (one)
+        run: scripts/ci/watched-test-pass.sh --name one
+      - name: "Test (two)"
+        run: scripts/ci/watched-test-pass.sh --name two
+      - name: 'Test (three)'
+        run: scripts/ci/watched-test-pass.sh --name three
+      - if: always()
+        name: Renamed pass
+        run: |
+          scripts/ci/watched-test-pass.sh \
+            --name four
+      - name: Test (five)
+        run: echo five
+      - if: always()
+        run: scripts/ci/watched-test-pass.sh --name six
+YAML
+  assert_eq "quoted names pass; a step is judged by its own name, or as unnamed" \
+    "lacks prefix: Renamed pass
+lacks prefix: (unnamed step)" "$(_passes_lacking_prefix "$shapes" "$prefix")"
 }
 
 # ---------------------------------------------------------------------------
@@ -635,8 +719,10 @@ test_inventory_finds_the_real_selftests() {
 test_workflow_grants_actions_read_because_this_script_reads_the_actions_api() {
   # Declaring a `permissions:` block sets every scope NOT listed to `none`, so
   # omitting `actions: read` does not fall back to a default — it revokes it.
-  # `fetch()` reads the Actions API three ways; without the scope every one of
-  # them 403s and the audit dies without ever auditing anything.
+  # `fetch()` reads the Actions API four ways: the run list, a run's artifact
+  # list, the artifact zip and a run's jobs. Without the scope every one of
+  # them 403s, and the first, the run list, makes the audit die without ever
+  # auditing anything.
   #
   # DERIVED rather than hardcoded: the requirement is asserted only if this
   # script actually still calls the Actions API, so the check tracks the code
