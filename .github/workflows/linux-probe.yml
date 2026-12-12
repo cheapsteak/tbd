@@ -1,0 +1,157 @@
+# Throwaway measurement: how much of the non-app code compiles, and how many of
+# its tests pass, on a Linux runner. Runs only on the probe branch; never merges.
+name: Linux probe
+
+on:
+  push:
+    branches: ['probe/linux-compile']
+
+concurrency:
+  group: linux-probe
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: swift:6.3.3-noble
+    env:
+      BUILD_TARGETS: "TBDKernel TBDShared TBDCLI TBDHolder TBDPeerHelper TBDDaemonLib"
+      # "<test target>:<library it tests>" — built only once that library built.
+      TEST_BUILDS: "TBDKernelTests:TBDKernel TBDSharedTests:TBDShared TBDCLITests:TBDCLI TBDHolderTests:TBDHolder TBDPeerHelperTests:TBDPeerHelper TBDDaemonTests:TBDDaemonLib"
+      # Test targets to RUN with `swift test`. Read by the manifest on Linux, which keeps only
+      # these test targets so the single Linux test product can link. Empty: run nothing.
+      RUN_TEST_TARGETS: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          apt-get update -q
+          apt-get install -y -q libsqlite3-dev
+
+      - name: Probe
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p logs
+          SUMMARY=logs/summary.md
+          : > "$SUMMARY"
+          LOC='^[^ ]+:[0-9]+:[0-9]+: error:'
+          declare -A STATUS
+
+          {
+            echo "# Linux probe"
+            echo '```'
+            swift --version 2>&1
+            echo "nproc: $(nproc)"
+            free -g | head -2
+            echo "sha: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+            echo '```'
+          } >> "$SUMMARY"
+
+          summarize() {
+            local name=$1 log=$2 rc=$3 secs=$4
+            local located other
+            located=$(grep -E "$LOC" "$log" | sort -u | wc -l)
+            other=$(grep -E 'error:' "$log" | grep -vE "$LOC" | sort -u | wc -l)
+            {
+              echo "## $name: exit $rc, ${secs}s, $located located errors, $other other error lines"
+              echo '```'
+              if [ "$located" -gt 0 ]; then
+                echo "-- top messages (quoted names normalised)"
+                grep -E "$LOC" "$log" | sort -u | sed -E 's/^.*: error: //' | sed -E "s/'[^']*'/'_'/g" | sort | uniq -c | sort -rn | head -30
+                echo "-- top messages (raw)"
+                grep -E "$LOC" "$log" | sort -u | sed -E 's/^.*: error: //' | sort | uniq -c | sort -rn | head -30
+                echo "-- files with most errors"
+                grep -E "$LOC" "$log" | sort -u | sed -E 's/:[0-9]+:[0-9]+: error:.*//' | sed -E 's#^.*/(Sources|Tests|checkouts)/#\1/#' | sort | uniq -c | sort -rn | head -20
+              fi
+              echo "-- non-located error lines"
+              grep -E 'error:' "$log" | grep -vE "$LOC" | sort -u | head -20
+              echo "-- last 12 lines"
+              tail -12 "$log"
+              echo '```'
+            } >> "$SUMMARY"
+          }
+
+          run_step() {
+            local name=$1; shift
+            local log="logs/${name}.log"
+            local start end rc
+            echo "::group::$name"
+            start=$(date +%s)
+            "$@" > "$log" 2>&1
+            rc=$?
+            end=$(date +%s)
+            STATUS[$name]=$rc
+            echo "$name exit $rc in $((end-start))s"
+            tail -5 "$log"
+            echo "::endgroup::"
+            summarize "$name" "$log" "$rc" "$((end-start))"
+            return $rc
+          }
+
+          run_step 00-resolve swift package resolve
+
+          for t in $BUILD_TARGETS; do
+            if run_step "build-$t" swift build --target "$t"; then
+              run_step "warm-$t" swift build --target "$t"
+            fi
+          done
+
+          for p in TBDCLI TBDHolder TBDPeerHelper; do
+            if [ "${STATUS[build-$p]:-1}" = 0 ]; then
+              run_step "link-$p" swift build --product "$p"
+            fi
+          done
+
+          for pair in $TEST_BUILDS; do
+            tt=${pair%%:*}; lib=${pair##*:}
+            if [ "${STATUS[build-$lib]:-1}" = 0 ]; then
+              run_step "build-$tt" swift build --target "$tt"
+            else
+              echo "## build-$tt: skipped, $lib did not build" >> "$SUMMARY"
+            fi
+          done
+
+          if [ -n "$RUN_TEST_TARGETS" ]; then
+            scratch=$(mktemp -d)
+            mkdir -p "$scratch/home" "$scratch/tbd"
+            export TBD_LINUX_TEST_TARGETS="$RUN_TEST_TARGETS"
+            run_step test-build swift build --build-tests
+            if [ "${STATUS[test-build]}" = 0 ]; then
+              env TBD_TEST_SCRATCH_ROOT="$scratch" \
+                TBD_HOME="$scratch/tbd" \
+                TBD_SOCKET_PATH="$scratch/tbd/sock" \
+                TBD_CLAUDE_HOST_HOME="$scratch/tbd/claude-host" \
+                TBD_TEST_CODEX_HOME="$scratch/tbd/codex-host" \
+                DEV_SERVERS_DIR="$scratch/tbd/dev-servers" \
+                HOME="$scratch/home" \
+                bash -c 'swift test --skip-build --parallel --num-workers 4 --xunit-output logs/xunit.xml' \
+                > logs/test-run.log 2>&1
+              rc=$?
+              echo "## test-run: exit $rc" >> "$SUMMARY"
+              {
+                echo '```'
+                grep -E 'Test run with|Executed [0-9]+ test|tests? (passed|failed)' logs/test-run.log | tail -10
+                echo "-- failing tests"
+                grep -E '✘|failed|error:' logs/test-run.log | sort -u | head -80
+                echo '```'
+              } >> "$SUMMARY"
+            fi
+          fi
+
+          cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-probe-logs
+          path: logs/
+          if-no-files-found: warn
