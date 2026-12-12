@@ -309,8 +309,8 @@ jobs:
   # drives BSD `ps`, `script(1)` and `sample`.
   #
   # Nothing here touches the network, a real remote, `~/tbd`, or a real `gh`:
-  # each harness builds a fixture repo in a temp dir and puts a stub `gh` first
-  # on PATH.
+  # each harness builds its fixtures in a temp dir, and one that calls `gh`
+  # gets a stub, first on PATH or through a command variable.
   #
   # One step per harness, so a red check names the harness that failed. Every
   # harness step carries `!cancelled()` rather than the implicit `success()`,
@@ -329,11 +329,13 @@ jobs:
     # `test-claude-stub.py` at 14 s and `test-swift-safe.py` at 12 s;
     # `remote-verify.test.sh` and the two sweep harnesses take 5 to 6 s each,
     # `lint-daemon-layers.test.sh` about 15 s on a heavily loaded Mac, and every other
-    # step under 2 s. With the arm's cases, `nightly-flake-stress.test.sh` takes
-    # 80 to 81 s on a Mac (three runs); it has no CI figure yet. Were it to take
-    # that long here, about 55 s more than in that run, the bound would still
-    # leave room for a runner several times slower than that one; an unbounded
-    # wedge would occupy a Linux runner for six hours and leave this check
+    # step under 2 s. `nightly-quarantine-audit.test.sh`, which that run did
+    # not include, takes 4 to 5 s on a Mac (three runs). With the arm's cases,
+    # `nightly-flake-stress.test.sh` takes 80 to 81 s on a Mac (three runs).
+    # Neither has a CI figure yet. Were the stress harness to take that long
+    # here, about 55 s more than in that run, the bound would still leave room
+    # for a runner several times slower than that one; an unbounded wedge
+    # would occupy a Linux runner for six hours and leave this check
     # unreported for the whole of it.
     timeout-minutes: 10
     steps:
@@ -404,6 +406,16 @@ jobs:
       - name: Test scripts/nightly-flake-stress.sh
         if: ${{ !cancelled() }}
         run: bash scripts/nightly-flake-stress.test.sh
+
+      # Here because the audit itself runs on `ubuntu-latest` in `nightly.yml`,
+      # with GNU grep, sed and awk, which read some patterns differently from
+      # the BSD tools on a Mac. It also needs `jq`, `unzip` and `python3`,
+      # preinstalled on the runner, takes a stub `gh` through `AUDIT_GH_CMD`,
+      # and reads this file and `nightly.yml`: every test pass in the `test`
+      # job must keep the step-name prefix the audit matches.
+      - name: Test scripts/nightly-quarantine-audit.sh
+        if: ${{ !cancelled() }}
+        run: bash scripts/nightly-quarantine-audit.test.sh
 
       - name: Test scripts/restart-guard-lib.sh
         if: ${{ !cancelled() }}

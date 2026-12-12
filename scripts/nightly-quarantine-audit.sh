@@ -59,6 +59,14 @@ readonly DEFAULT_WINDOW_DAYS=7
 # not evidence a flake is gone; five is a week of nightlies-plus-merges.
 readonly DEFAULT_MIN_RUNS=5
 
+# The job in test.yml that writes and uploads the ledger, and the prefix its
+# test-pass steps share. A run owes a `retry-metrics` artifact only once one of
+# those steps has run to an end: the ledger is appended by the test process, so
+# a job that never reached a pass has nothing to upload. The harness holds the
+# prefix against test.yml, so a renamed pass cannot quietly excuse every run.
+readonly TEST_JOB_NAME="test"
+readonly TEST_PASS_STEP_PREFIX="Test ("
+
 GH_CMD="${AUDIT_GH_CMD:-gh}"
 REPO="${AUDIT_REPO:-cheapsteak/tbd}"
 
@@ -69,7 +77,7 @@ die() { echo "nightly-quarantine-audit: $*" >&2; exit 2; }
 # Downloads every `retry-metrics` artifact from `main` runs of the Test workflow
 # inside the window. Writes:
 #   $out/ledger/<runId>.jsonl   one file per run that produced an artifact
-#   $out/runs.tsv               runId \t createdAt \t yes|no|unreadable|skipped:<conclusion>
+#   $out/runs.tsv               runId \t createdAt \t yes|no|unreadable|skipped:<reason>
 # The runs.tsv "no" rows are the whole point of F5: `test.yml` uploads with
 # `if-no-files-found: warn`, which is invisible unless something looks for it.
 #
@@ -79,6 +87,17 @@ die() { echo "nightly-quarantine-audit: $*" >&2; exit 2; }
 # reported 30 missing artifacts, of which the three post-feature ones were all
 # `cancel-in-progress` cancellations. Ineligible runs are recorded as
 # `skipped:<conclusion>` so they stay visible without being counted.
+#
+# An eligible run without an artifact owes one only if its `test` job ran a
+# test pass; `test_job_excuse` reads the run's jobs to decide. A run's
+# conclusion does not say: when no macOS runner picks up `test`, GitHub cancels
+# that job with zero steps after about 15 minutes ("The job was not acquired by
+# Runner of type hosted even after multiple attempts") and concludes the RUN
+# `failure`. Measured on `main` in one week: six runs ended that way, each
+# with a zero-step `test` job and no artifacts at all. Excused runs are
+# recorded as `skipped:<reason>`, like the ineligible ones. A jobs lookup that
+# fails, or a jobs list with no `test` job, excuses nothing: the run stays
+# `no`, because only evidence that the passes never ran clears it.
 fetch() {
   local out_dir="" days="$DEFAULT_WINDOW_DAYS"
   while [[ $# -gt 0 ]]; do
@@ -107,7 +126,7 @@ fetch() {
     return 0
   fi
 
-  local run_id created conclusion artifact_id
+  local run_id created conclusion artifact_id excuse
   while IFS=$'\t' read -r run_id created conclusion; do
     [[ -n "$run_id" ]] || continue
     case "$conclusion" in
@@ -119,7 +138,15 @@ fetch() {
                      --jq '.artifacts[] | select(.name == "retry-metrics" and .expired == false) | .id' \
                      2>/dev/null | head -1)"
     if [[ -z "$artifact_id" ]]; then
-      printf '%s\t%s\tno\n' "$run_id" "$created" >> "$out_dir/runs.tsv"
+      # `filter=latest`: for a re-run, the attempt whose `test` job counts is
+      # the newest one, and its artifact is the one this run would carry.
+      excuse="$("$GH_CMD" api -X GET "repos/$REPO/actions/runs/$run_id/jobs" \
+                  -f filter=latest -f per_page=100 2>/dev/null | test_job_excuse)"
+      if [[ -n "$excuse" ]]; then
+        printf '%s\t%s\tskipped:%s\n' "$run_id" "$created" "$excuse" >> "$out_dir/runs.tsv"
+      else
+        printf '%s\t%s\tno\n' "$run_id" "$created" >> "$out_dir/runs.tsv"
+      fi
       continue
     fi
     local tmp_zip="$out_dir/ledger/$run_id.zip"
@@ -133,6 +160,32 @@ fetch() {
     fi
     rm -f "$tmp_zip"
   done <<< "$runs"
+}
+
+# Reads one run's jobs (`GET /actions/runs/<id>/jobs`) on stdin and prints why
+# its `test` job owes no ledger, or nothing when it does:
+#   test-skipped      the job was skipped: the Swift suite gate answered `false`
+#   test-not-started  the job's steps are an empty list: no runner picked it up
+#   test-no-pass      no test-pass step ran to an end: the job stopped before
+#                     its first pass, or was cut off partway through it
+# A job with a pass that ran to an end, passing or failing, owes the artifact.
+# The passes after 1a wait for it to end, and 1a holds `retriesUntilPass()`,
+# which writes a record whenever it runs. A 1a that ends before reaching it (a
+# guard, a crash, a watchdog kill) leaves no ledger, and its run is reported as
+# missing one: the error lands on the side of reporting. Input that is not a
+# jobs list, one with no `test` job, or a `test` job whose `steps` is missing
+# or not a list prints nothing and excuses nothing.
+test_job_excuse() {
+  jq -r --arg job "$TEST_JOB_NAME" --arg prefix "$TEST_PASS_STEP_PREFIX" '
+    def is_test_pass: (.name // "") | startswith($prefix);
+    def ran_to_an_end: .conclusion == "success" or .conclusion == "failure";
+    [.jobs[]? | select(.name == $job)] | first // empty
+    | if .conclusion == "skipped" then "test-skipped"
+      elif (.steps | type) != "array" then empty
+      elif (.steps | length) == 0 then "test-not-started"
+      elif (any(.steps[]; is_test_pass and ran_to_an_end) | not) then "test-no-pass"
+      else empty end
+  ' 2>/dev/null
 }
 
 iso_days_ago() {
@@ -320,17 +373,24 @@ analyze() {
   # exist. Using the observed first-ledger run rather than a hardcoded date keeps
   # this self-maintaining: nothing to update when the window rolls forward.
   # The all-missing case is NOT swallowed by that scoping — it is its own finding.
-  local runs_total=0 runs_with=0 runs_without=0 runs_unreadable=0 runs_skipped=0
+  local runs_total=0 runs_with=0 runs_without=0 runs_unreadable=0 runs_skipped=0 skip_reasons=""
   if [[ -n "$runs_file" && -f "$runs_file" ]]; then
     runs_total=$(count_matching '.' "$runs_file")
     runs_with=$(count_matching '\tyes$' "$runs_file")
     runs_unreadable=$(count_matching '\tunreadable$' "$runs_file")
     runs_skipped=$(count_matching '\tskipped:' "$runs_file")
     runs_without=$(count_matching '\tno$' "$runs_file")
+    # One "reason: count" per kind of ineligible run, so the report says which
+    # runs it set aside and why, e.g. "cancelled: 13, test-not-started: 6".
+    skip_reasons="$(awk -F'\t' '$3 ~ /^skipped:/ { print substr($3, 9) }' "$runs_file" \
+                      | LC_ALL=C sort | uniq -c | awk '{ printf "%s%s: %s", sep, $2, $1; sep = ", " }')"
 
     local first_ledger_at="" late_missing=""
     if [[ "$runs_with" -gt 0 ]]; then
-      first_ledger_at="$(grep '\tyes$' "$runs_file" | cut -f2 | sort | head -1)"
+      # awk, not `grep '\t…'`: `\t` in a grep pattern is a tab to BSD grep and
+      # a plain `t` to GNU grep, so on the ubuntu runner that pattern matches
+      # no row, the date is empty, and every `no` row counts as late.
+      first_ledger_at="$(awk -F'\t' '$3 == "yes" { print $2 }' "$runs_file" | sort | head -1)"
       late_missing="$(awk -F'\t' -v since="$first_ledger_at" \
         '$3 == "no" && $2 > since { print $1 }' "$runs_file" | tr '\n' ' ')"
     fi
@@ -364,7 +424,7 @@ analyze() {
   echo
   echo "Window: last $window_days days of \`main\` runs of \`test.yml\`. Source: the \`retry-metrics\` JSONL ledger (no log parsing)."
   echo
-  echo "- Runs examined: **$runs_total** — $runs_with with a ledger artifact, $runs_without without, $runs_unreadable unreadable, $runs_skipped ineligible (cancelled/skipped: never reach the upload step)"
+  echo "- Runs examined: **$runs_total** — $runs_with with a ledger artifact, $runs_without without, $runs_unreadable unreadable, $runs_skipped ineligible${skip_reasons:+ ($skip_reasons)}"
   echo "- Quarantined tests seen: **$test_count**, total records: **$total_records**"
   echo
 
