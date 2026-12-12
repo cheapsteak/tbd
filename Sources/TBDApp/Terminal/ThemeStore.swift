@@ -12,11 +12,11 @@ final class ThemeStore: ObservableObject {
     @Published private(set) var loadErrors: [LoadError] = []
 
     private let directoryOverride: URL?
-    private var watcher: ThemeDirectoryWatcher?
-    // Snapshot of themesDirectory taken at startWatching() time.
-    // Keeps the FSEvents callback pointing at the correct directory even if
-    // the watcher callback fires after a future directory change.
-    private var watchedDirectory: URL?
+    /// Builds the watcher `startWatching()` starts, given the callback that
+    /// reloads the store: a `ThemeDirectoryWatcher` unless a test injects a
+    /// fake. Internal, not private, so a test can call the default factory.
+    let makeWatcher: @MainActor (_ onChange: @escaping @MainActor () -> Void) -> any ThemeDirectoryWatching
+    private var watcher: (any ThemeDirectoryWatching)?
 
     struct LoadError: Equatable, Identifiable {
         let id = UUID()
@@ -28,8 +28,13 @@ final class ThemeStore: ObservableObject {
         }
     }
 
-    init(themesDirectory: URL? = nil) {
+    init(
+        themesDirectory: URL? = nil,
+        makeWatcher: @escaping @MainActor (_ onChange: @escaping @MainActor () -> Void) -> any ThemeDirectoryWatching
+            = { ThemeDirectoryWatcher(onChange: $0) }
+    ) {
         self.directoryOverride = themesDirectory
+        self.makeWatcher = makeWatcher
     }
 
     var themesDirectory: URL {
@@ -90,11 +95,10 @@ final class ThemeStore: ObservableObject {
 
     func startWatching() {
         guard watcher == nil else { return }
-        // Snapshot the directory URL now so the FSEvents callback reloads from
-        // the same path even if the watcher fires after a future directory change.
+        // Snapshot the directory URL now so the watcher's callback reloads from
+        // the same path even if it fires after a future directory change.
         let dir = themesDirectory
-        watchedDirectory = dir
-        let w = ThemeDirectoryWatcher { [weak self] in
+        let w = makeWatcher { [weak self] in
             self?.reloadFromDisk(at: dir)
         }
         w.start(directory: dir)
@@ -104,7 +108,6 @@ final class ThemeStore: ObservableObject {
     func stopWatching() {
         watcher?.stop()
         watcher = nil
-        watchedDirectory = nil
     }
 
     // MARK: - Save
