@@ -209,13 +209,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          # `2>&1` before the pipe, like the two steps above: the audit reports
-          # harness failures (bad gh call, auth hiccup) via die() on STDERR and
-          # exits 2, which this step treats as a failure and comments about. Without
-          # the redirect, $AUDIT_REPORT captures stdout only — measured at ZERO
-          # BYTES for a die() path — so the comment on #519 would arrive with no
-          # reason in it. That is the one case where the report has to carry the
-          # diagnosis, since a clean run posts nothing at all.
+          # `2>&1` before the pipe, like the stress loop's step above: the audit
+          # reports harness failures (bad gh call, auth hiccup) via die() on
+          # STDERR and exits 2, which this step treats as a failure and comments
+          # about. Without the redirect, $AUDIT_REPORT captures stdout only —
+          # measured at ZERO BYTES for a die() path — so the comment on #519
+          # would arrive with no reason in it. That is the one case where the
+          # report has to carry the diagnosis, since a clean run posts nothing at
+          # all. `scripts/nightly-report.test.sh` fails when a log a report step
+          # posts is not tee'd with stderr.
           #
           # The exit code is captured rather than just failing the step, because
           # 1 (findings) and 2 (harness error) deserve different titles — a
