@@ -281,6 +281,41 @@ test_f5_reports_a_total_absence_of_ledgers_as_its_own_finding() {
   rm -rf "$d"
 }
 
+# GNU grep reads `\t` in a pattern as a plain `t`; BSD grep reads it as a tab.
+# The audit runs on ubuntu and this harness often runs on macOS, where a
+# pattern that works only under BSD grep passes and then fails in the nightly.
+# A case run with this shim first on PATH gets GNU grep's reading anywhere.
+mk_gnu_grep_shim() {
+  local dir real; dir="$(mktmpd)"; real="$(command -v grep)"
+  cat > "$dir/grep" <<SHIM
+#!/usr/bin/env bash
+args=()
+for a in "\$@"; do args+=("\${a//\\\\t/t}"); done
+exec "$real" "\${args[@]}"
+SHIM
+  chmod +x "$dir/grep"
+  printf '%s' "$dir"
+}
+
+test_f5_scopes_to_the_first_ledger_under_gnu_grep() {
+  local shim; shim="$(mk_gnu_grep_shim)"
+  # Premise: the shim reads `\t` as GNU grep does, or this case proves nothing.
+  assert_eq "the shim reads \\t as a plain t" "0" \
+    "$(printf 'a\tyes\n' | "$shim/grep" -c '\tyes$')"
+  local d; d="$(printf '%s\n' "$REAL_ARTIFACT" | mk_work)"
+  printf '499\tOPEN\n' > "$d/issue-states.tsv"
+  {
+    printf '1\t2026-07-19T00:00:00Z\tno\n'
+    printf '2\t2026-07-20T00:00:00Z\tyes\n'
+    printf '3\t2026-07-21T00:00:00Z\tno\n'
+  } > "$d/runs.tsv"
+  PATH="$shim:$PATH" analyze_in "$d"; local out="$ANALYZE_OUT"
+  assert_eq "a run after the first ledger is still missing one -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "F5 names the first ledger's date under GNU grep" "$out" \
+    "Run IDs: 3 (first ledger in window: 2026-07-20T00:00:00Z)"
+  rm -rf "$d" "$shim"
+}
+
 test_f5_unreadable_artifact_is_informational_not_a_finding() {
   local d; d="$(printf '%s\n' "$REAL_ARTIFACT" | mk_work)"
   printf '499\tOPEN\n' > "$d/issue-states.tsv"
@@ -289,6 +324,225 @@ test_f5_unreadable_artifact_is_informational_not_a_finding() {
   assert_eq "unreadable artifact is a download failure, not a wiring break" "0" "$ANALYZE_RC"
   assert_contains "unreadable artifact -> informational" "$out" "could not download or unzip"
   rm -rf "$d"
+}
+
+# ---------------------------------------------------------------------------
+# fetch: which runs owe an artifact
+# ---------------------------------------------------------------------------
+
+# `fetch` runs against a stub `gh` (AUDIT_GH_CMD) that answers from fixture
+# files and applies `--jq` with jq, as gh does. The jobs fixtures keep the
+# fields the audit reads from real `GET /actions/runs/<id>/jobs` responses:
+#   ran          a run whose five passes all ran (run 48610417968)
+#   not-started  `test` cancelled with zero steps, no runner (run 48655253652)
+#   gate-skipped `test` skipped by the Swift suite gate (run 48634368625)
+#   no-pass      the build failed, so every pass step was skipped (run 46755090911)
+#   no-test-job  a jobs list that has no `test` job at all
+
+mk_gh_stub() {
+  local dir; dir="$(mktmpd)"
+  cat > "$dir/gh" <<'STUB'
+#!/usr/bin/env bash
+set -uo pipefail
+fix="$STUB_FIX"
+printf '%s\n' "$*" >> "$fix/calls.log"
+jq_expr="." path="" sub="$1"; shift
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --jq) jq_expr="$2"; shift 2 ;;
+    -X|-f|--repo|--workflow|--branch|--status|--limit|--json) shift 2 ;;
+    repos/*) path="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+case "$sub:$path" in
+  run:) exec jq -r "$jq_expr" "$fix/runs.json" ;;
+  api:*/actions/runs/*/artifacts)
+    id="${path%/artifacts}"; id="${id##*/}"
+    f="$fix/artifacts-$id.json"; [[ -f "$f" ]] || f="$fix/no-artifacts.json"
+    exec jq -r "$jq_expr" "$f" ;;
+  api:*/actions/runs/*/jobs)
+    id="${path%/jobs}"; id="${id##*/}"
+    [[ -f "$fix/jobs-$id.json" ]] || { echo "HTTP 502" >&2; exit 1; }
+    exec jq -r "$jq_expr" "$fix/jobs-$id.json" ;;
+  api:*/actions/artifacts/*/zip)
+    id="${path%/zip}"; id="${id##*/}"
+    exec cat "$fix/artifact-$id.zip" ;;
+esac
+echo "gh stub: unhandled call: $sub $path" >&2
+exit 1
+STUB
+  chmod +x "$dir/gh"
+  printf '%s' "$dir/gh"
+}
+
+_jobs_fixture() {
+  local test_job
+  case "$1" in
+    ran) test_job='{"name":"test","status":"completed","conclusion":"success","steps":[
+        {"number":1,"name":"Set up job","status":"completed","conclusion":"success"},
+        {"number":12,"name":"Build (every target, including the test targets, once for all five passes)","status":"completed","conclusion":"success"},
+        {"number":15,"name":"Test (fast parallel pass 1a — TBDDaemonTests A–O)","status":"completed","conclusion":"success"},
+        {"number":16,"name":"Test (fast parallel pass 1b — the rest of TBDDaemonTests)","status":"completed","conclusion":"success"},
+        {"number":17,"name":"Test (fast parallel pass 2a — TBDAppTests A–P)","status":"completed","conclusion":"success"},
+        {"number":18,"name":"Test (fast parallel pass 2b — everything else outside the daemon targets)","status":"completed","conclusion":"success"},
+        {"number":19,"name":"Test (quiet pass — tier-3 live suites, serial, idle machine)","status":"completed","conclusion":"success"},
+        {"number":21,"name":"Upload retry metrics","status":"completed","conclusion":"success"}]}' ;;
+    not-started) test_job='{"name":"test","status":"completed","conclusion":"cancelled","runner_name":"","steps":[]}' ;;
+    gate-skipped) test_job='{"name":"test","status":"completed","conclusion":"skipped","runner_name":null,"steps":[]}' ;;
+    no-pass) test_job='{"name":"test","status":"completed","conclusion":"failure","steps":[
+        {"number":1,"name":"Set up job","status":"completed","conclusion":"success"},
+        {"number":12,"name":"Build (every target, including the test targets, once for all five passes)","status":"completed","conclusion":"failure"},
+        {"number":15,"name":"Test (fast parallel pass 1a — TBDDaemonTests A–O)","status":"completed","conclusion":"skipped"},
+        {"number":16,"name":"Test (fast parallel pass 1b — the rest of TBDDaemonTests)","status":"completed","conclusion":"skipped"},
+        {"number":19,"name":"Test (quiet pass — tier-3 live suites, serial, idle machine)","status":"completed","conclusion":"skipped"},
+        {"number":21,"name":"Upload retry metrics","status":"completed","conclusion":"success"}]}' ;;
+    no-test-job) test_job='' ;;
+  esac
+  printf '{"total_count":2,"jobs":[{"name":"Swift suite gate","status":"completed","conclusion":"success","steps":[{"number":1,"name":"Set up job","status":"completed","conclusion":"success"}]}%s]}\n' \
+    "${test_job:+,$test_job}"
+}
+
+# A fixture world of one run per branch. Run 100 carries the artifact; every
+# other run has none and differs only in its jobs. Dates sit far in the future
+# so every run falls inside any window.
+mk_fetch_fixtures() {
+  local fix; fix="$(mktmpd)"
+  cat > "$fix/runs.json" <<'JSON'
+[
+  {"databaseId":100,"createdAt":"2099-01-01T00:00:00Z","conclusion":"success"},
+  {"databaseId":101,"createdAt":"2099-01-02T00:00:00Z","conclusion":"failure"},
+  {"databaseId":102,"createdAt":"2099-01-03T00:00:00Z","conclusion":"failure"},
+  {"databaseId":103,"createdAt":"2099-01-04T00:00:00Z","conclusion":"success"},
+  {"databaseId":104,"createdAt":"2099-01-05T00:00:00Z","conclusion":"failure"},
+  {"databaseId":105,"createdAt":"2099-01-06T00:00:00Z","conclusion":"success"},
+  {"databaseId":106,"createdAt":"2099-01-07T00:00:00Z","conclusion":"success"}
+]
+JSON
+  printf '{"total_count":0,"artifacts":[]}\n' > "$fix/no-artifacts.json"
+  printf '{"total_count":1,"artifacts":[{"id":9100,"name":"retry-metrics","expired":false}]}\n' > "$fix/artifacts-100.json"
+  printf '%s\n' "$REAL_ARTIFACT" > "$fix/retry-metrics.jsonl"
+  (cd "$fix" && zip -q artifact-9100.zip retry-metrics.jsonl)
+  _jobs_fixture ran          > "$fix/jobs-100.json"
+  _jobs_fixture ran          > "$fix/jobs-101.json"
+  _jobs_fixture not-started  > "$fix/jobs-102.json"
+  _jobs_fixture gate-skipped > "$fix/jobs-103.json"
+  _jobs_fixture no-pass      > "$fix/jobs-104.json"
+  _jobs_fixture no-test-job  > "$fix/jobs-105.json"
+  # 106 has no jobs fixture: the stub fails that lookup.
+  printf '%s' "$fix"
+}
+
+# Runs `fetch` from $1 (the script, or a mutant of it) against fresh fixtures.
+# Sets FETCH_DIR (its --out-dir) and FETCH_RC.
+FETCH_DIR=""
+FETCH_RC=0
+fetch_with() {
+  local script="$1" fix stub
+  fix="$(mk_fetch_fixtures)"; stub="$(mk_gh_stub)"
+  FETCH_DIR="$fix/out"
+  AUDIT_GH_CMD="$stub" STUB_FIX="$fix" bash "$script" fetch --out-dir "$FETCH_DIR" --days 7 >/dev/null 2>&1
+  FETCH_RC=$?
+}
+
+# The runs.tsv status fetch recorded for run $1.
+run_status() { awk -F'\t' -v id="$1" '$1 == id { print $3 }' "$FETCH_DIR/runs.tsv"; }
+
+mk_mutant() {
+  local mutant; mutant="$(mktmpd)/mutant.sh"
+  sed -E "$1" "$SCRIPT" > "$mutant"
+  printf '%s' "$mutant"
+}
+
+test_fetch_run_that_ran_and_uploaded_counts_as_a_ledger() {
+  fetch_with "$SCRIPT"
+  assert_eq "fetch against the stub -> exit 0" "0" "$FETCH_RC"
+  assert_eq "ran and uploaded -> yes" "yes" "$(run_status 100)"
+  assert_eq "ran and uploaded -> its ledger is the artifact's content" "$REAL_ARTIFACT" \
+    "$(cat "$FETCH_DIR/ledger/100.jsonl" 2>/dev/null)"
+}
+
+test_fetch_run_that_ran_and_did_not_upload_is_still_missing_one() {
+  fetch_with "$SCRIPT"
+  assert_eq "ran its passes, no artifact -> no" "no" "$(run_status 101)"
+  # MUTATION: a classifier that excuses every job would silence F5 for good.
+  fetch_with "$(mk_mutant 's/else empty end/else "excused" end/')"
+  assert_eq "excuse-everything mutation -> run 101 is excused, so this case can fail" \
+    "skipped:excused" "$(run_status 101)"
+}
+
+test_fetch_test_job_skipped_by_the_gate_owes_no_artifact() {
+  fetch_with "$SCRIPT"
+  assert_eq "test skipped by the Swift suite gate -> excused" "skipped:test-skipped" "$(run_status 103)"
+}
+
+test_fetch_test_job_no_runner_started_owes_no_artifact() {
+  fetch_with "$SCRIPT"
+  assert_eq "test cancelled with zero steps -> excused" "skipped:test-not-started" "$(run_status 102)"
+}
+
+test_fetch_test_job_that_stopped_before_the_passes_owes_no_artifact() {
+  fetch_with "$SCRIPT"
+  assert_eq "build failed, every pass skipped -> excused" "skipped:test-no-pass" "$(run_status 104)"
+}
+
+test_fetch_excuses_nothing_without_evidence() {
+  fetch_with "$SCRIPT"
+  assert_eq "a jobs list with no test job -> still no" "no" "$(run_status 105)"
+  assert_eq "a jobs lookup that fails -> still no" "no" "$(run_status 106)"
+  assert_contains "the jobs lookup asks for the newest attempt" \
+    "$(cat "${FETCH_DIR%/out}/calls.log")" "runs/101/jobs -f filter=latest"
+}
+
+test_f5_end_to_end_excuses_only_runs_whose_passes_never_ran() {
+  # The fixture world through fetch and analyze: after the first ledger (100),
+  # one run ran its passes and uploaded nothing (101), three never ran a pass
+  # (102-104), and two give no evidence either way (105, 106). F5 must name
+  # 101, 105 and 106, and set the other three aside with their reasons.
+  fetch_with "$SCRIPT"
+  printf '499\tOPEN\n' > "$FETCH_DIR/issue-states.tsv"
+  analyze_in "$FETCH_DIR"; local out="$ANALYZE_OUT"
+  assert_eq "a run that ran its passes without a ledger -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "F5 names the runs that owed an artifact, and only them" "$out" \
+    "Run IDs: 101 105 106 (first ledger in window: 2099-01-01T00:00:00Z)"
+  assert_contains "the excused runs stay visible, with their reasons" "$out" \
+    "3 ineligible (test-no-pass: 1, test-not-started: 1, test-skipped: 1)"
+}
+
+# Prints each step of workflow $1 that runs a watched test pass and whose name
+# lacks prefix $2, or a line saying there is no such step at all.
+_passes_lacking_prefix() {
+  awk -v prefix="$2" '
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*- name:/ { name = $0; sub(/^[[:space:]]*- name:[[:space:]]*/, "", name) }
+    /scripts\/ci\/watched-test-pass\.sh/ {
+      passes++
+      if (index(name, prefix) != 1) print "lacks prefix: " name
+    }
+    END { if (passes == 0) print "no watched test pass found" }
+  ' "$1"
+}
+
+test_test_pass_prefix_names_every_pass_in_test_yml() {
+  # The prefix is how the audit tells a job that ran its passes from one that
+  # did not. If a pass is renamed away from it, every run that ran that pass
+  # and lost its ledger would read as never having reached it — silence, not
+  # a finding. So: every step in test.yml that runs a watched test pass must
+  # carry the prefix, and there must be at least one.
+  local wf="$HERE/../.github/workflows/test.yml" prefix
+  prefix="$(sed -n 's/^readonly TEST_PASS_STEP_PREFIX="\(.*\)"$/\1/p' "$SCRIPT")"
+  assert_eq "the audit declares a test-pass prefix" "Test (" "$prefix"
+  # Premise: a prefix that names no step makes a job that DID run its passes
+  # read as one that never reached them.
+  fetch_with "$(mk_mutant 's/^readonly TEST_PASS_STEP_PREFIX=.*/readonly TEST_PASS_STEP_PREFIX="Nope ("/')"
+  assert_eq "prefix mutation -> a run that ran its passes is excused" "skipped:test-no-pass" "$(run_status 101)"
+  assert_eq "every watched test pass in test.yml carries the prefix" "" \
+    "$(_passes_lacking_prefix "$wf" "$prefix")"
+  # MUTATION: rename one pass in a copy of test.yml; the check must say so.
+  local renamed; renamed="$(mktmpd)/test.yml"
+  sed 's/- name: Test (quiet pass/- name: Quiet pass (/' "$wf" > "$renamed"
+  assert_contains "a renamed pass is caught" "$(_passes_lacking_prefix "$renamed" "$prefix")" \
+    "lacks prefix: Quiet pass ("
 }
 
 # ---------------------------------------------------------------------------
