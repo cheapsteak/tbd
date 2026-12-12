@@ -251,8 +251,13 @@ both produced wrong answers: one surfaced a deliberate known-issue self-test
 rather than the failure, and one matched 22 lines that were `#require is
 redundant` compiler warnings displaying source context, not failures at all. The
 repo's existing extractor, `failing_tests_from` in
-`scripts/nightly-flake-stress.sh`, greps for the same markers; it is correct
-against clean local `swift test` output and does not survive a CI log.
+`scripts/nightly-flake-stress.sh`, reads only the logs of `swift test` runs that
+script starts itself, with Swift Testing's SF Symbols glyphs turned off. It
+removes colour codes from each line and keeps the line only when it then begins
+with a failure marker: Swift Testing's `✘` glyph, one of XCTest's failure
+forms, or the Swift runtime's crash line. A CI job log puts a
+job/step/timestamp prefix before every line, so no line of one begins with a
+marker, and that extractor does not survive a CI log either.
 
 An extractor that silently reports the wrong failure is worse than no extractor.
 Structured output costs kilobytes, needs no regex archaeology, and does not break

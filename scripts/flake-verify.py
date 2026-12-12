@@ -407,12 +407,46 @@ class Verdict:
     lines: list[str] = field(default_factory=list)
 
 
+# A failure line is recognised by how it begins, never by a word inside it. A
+# test's name is free text repeated on every line the test prints, so a passing
+# test named "a connect that merely failed establishes nothing" prints `✔ Test
+# "a connect that merely failed establishes nothing" passed after …`, and a
+# pattern that looks for "failed" or "error:" anywhere in a line selects it.
+# Kept in log order, such lines can fill FAILING_LINES_PER_ITERATION before the
+# real failure is reached. The logs are the stress loop's, so their failure
+# glyph is the plain `✘` its TEST_OUTPUT_ENV pins. Colour codes are removed
+# from a line before it is looked at, with SGR_ESCAPE, and so is surrounding
+# whitespace. STRESS_FAILURE_FORMS and SGR_ESCAPE are SIGNATURE_FAILURE_ERE and
+# SIGNATURE_SGR_ERE in scripts/nightly-flake-stress.sh character for character
+# (flake-verify.test.sh fails when they differ), and the comments there show an
+# example of each form and say where the colour comes from. The forms are
+# Swift Testing's `✘ ` glyph; XCTest's failed case, failed suite and recorded
+# assertion; and the Swift runtime's crash line, printed before the test
+# process dies. The runtime writes that line as the file and line, one of the
+# kinds `Fatal error`, `Precondition failed` or `Assertion failed`, and then
+# `: <message>` only when there is a message
+# (`Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range`,
+# or a bare `NIOPosix/SelectableEventLoop.swift:410: Precondition failed`).
+# The verifier also keeps one kind of line the stress loop's report leaves
+# out, because it explains an iteration whose tests never ran: a build or tool
+# error, a line that begins `error: ` (`error: fatalError` is how a compiler
+# killed for memory ends), or one word and then `: error: `, the word being a
+# tool's name (`clang: error: …`) or a file's path and position
+# (`File.swift:L:C: error: …`).
+# A passing (`✔`), starting (`◇`) or known-issue (`━`) line begins with none of
+# these, because its glyph is followed by a space.
+STRESS_FAILURE_FORMS = r"^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : |^([^ ]+: )?(Fatal error|Precondition failed|Assertion failed)(:|$)"
+SGR_ESCAPE = "\x1b" r"\[[0-9;]*m"
+FAILURE_LINE = re.compile(STRESS_FAILURE_FORMS + r"|^([^ ]+: )?error: ")
+SGR = re.compile(SGR_ESCAPE)
+
+
 def failing_lines(log: Path) -> list[str]:
     try:
         text = log.read_text(errors="replace")
     except OSError:
         return []
-    keep = [ln.strip() for ln in text.splitlines() if re.search(r"✘|Expectation failed|Issue recorded|error:|Test .* failed", ln)]
+    keep = [ln for ln in (SGR.sub("", raw).strip() for raw in text.splitlines()) if FAILURE_LINE.match(ln)]
     return keep[:FAILING_LINES_PER_ITERATION]
 
 

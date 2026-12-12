@@ -283,6 +283,269 @@ test_a_run_with_no_failure_lines_yields_nothing() {
   rm -rf "$d"
 }
 
+test_a_passing_test_whose_name_says_failed_never_reaches_the_block() {
+  # The shape of a real night: its one failure was a fork-transport test with
+  # two failed expectations, and six tests that passed have "failed" in their
+  # display names. Their `◇ … started.` and `✔ … passed` lines sort ahead of
+  # every line of the real failure, both byte-wise and in a collation that
+  # ignores the glyphs, so a selection that finds "failed" anywhere in a line
+  # fills all twelve detail lines with them and the block never names the test
+  # that failed.
+  local d name; d="$(mktmpd)"
+  : > "$d/night.log"
+  for name in \
+    "a connect that merely failed establishes nothing" \
+    "a failed flush is re-flushed, never rewritten — the row lands once" \
+    "a failed launch writes no row and abandons nothing" \
+    "a failed outcome carries its result and the error text" \
+    "a failed process-table read is the accepted fallback: the cwd rule decides alone, no-marker roots included" \
+    "a failed retry after a real dispatch leaves the act still owed an observation"; do
+    printf '◇ Test "%s" started.\n✔ Test "%s" passed after 34.216 seconds.\n' "$name" "$name" >> "$d/night.log"
+  done
+  # The other texts a selection could look for inside a line, each in the name
+  # of a test that passed.
+  cat >> "$d/night.log" <<'EOF'
+◇ Test "Issue recorded twice is reported once" started.
+✔ Test "Issue recorded twice is reported once" passed after 0.004 seconds.
+✔ Test "a row reading Expectation failed keeps its ✘ glyph" passed after 0.003 seconds.
+◇ Test "a fork tab spawns onto the holder and recaptures through its child" started.
+✘ Test "a fork tab spawns onto the holder and recaptures through its child" recorded an issue at ForkSwapTransportGateTests.swift:214:9: Expectation failed: landed
+✘ Test "a fork tab spawns onto the holder and recaptures through its child" recorded an issue at ForkSwapTransportGateTests.swift:215:9: Expectation failed: (fixture.probe.targets → []) == ([.holderChild(pid: launch.handle.childPID)] → [TBDDaemonLib.SessionRecaptureTarget.holderChild(pid: 1000002)])
+✘ Test "a fork tab spawns onto the holder and recaptures through its child" failed after 180.453 seconds with 2 issues.
+✘ Suite "terminal.swapProfile fork transport gate" failed after 180.529 seconds with 2 issues.
+✘ Test run with 3449 tests in 412 suites failed after 412.003 seconds with 2 issues.
+EOF
+
+  local sigs; sigs="$(failing_tests_from "$d/night.log")"
+  assert_eq "the block names the failing test" "3" \
+    "$(printf '%s\n' "$sigs" | grep -c '^✘ Test "a fork tab spawns onto the holder and recaptures through its child" ')"
+  assert_contains "and carries its first assertion" "$sigs" "ForkSwapTransportGateTests.swift:214:9: Expectation failed: landed"
+  assert_contains "and its second" "$sigs" "ForkSwapTransportGateTests.swift:215:9: Expectation failed: (fixture.probe.targets"
+  assert_contains "and the suite's summary" "$sigs" '✘ Suite "terminal.swapProfile fork transport gate" failed'
+  assert_eq "and no line of a test that passed or started, whatever its name says" "0" \
+    "$(printf '%s\n' "$sigs" | grep -cE '^(✔|◇) ')"
+  assert_eq "so every line is a failure line" "0" "$(printf '%s\n' "$sigs" | grep -vc '^✘ ')"
+
+  # MUTATION: find the failure words anywhere in a line, and the passing tests'
+  # lines take the whole detail budget. The failing test goes unnamed.
+  local mutant unanchored
+  mutant_of mutant failing_tests_from 's#^SIGNATURE_FAILURE_ERE=.*#SIGNATURE_FAILURE_ERE="✘|Expectation failed|Issue recorded|Test .* failed"#' || { rm -rf "$d"; return; }
+  unanchored="$(bash -c "source '$mutant'; failing_tests_from '$d/night.log'")"
+  assert_eq "mutation: matched anywhere, the failing test is never named" "0" \
+    "$(printf '%s\n' "$unanchored" | grep -c 'a fork tab spawns')"
+  assert_eq "mutation: and every detail line is a passing or starting line" "$SIGNATURE_DETAIL_LINES" \
+    "$(printf '%s\n' "$unanchored" | grep -cE '^(✔|◇) ')"
+  rm -rf "$d"
+}
+
+test_the_run_summary_never_takes_a_failing_tests_line() {
+  # `✘ Test run with N tests … failed` begins as a failing test's line does
+  # but names no test. Twelve failing tests whose names sort after it must keep
+  # all twelve detail lines, and the run's verdict goes to the summary budget.
+  local d i; d="$(mktmpd)"
+  : > "$d/run.log"
+  for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    echo "✘ Test sweepsStaleHolder$i() recorded an issue at HolderGCTests.swift:40:5: Expectation failed: swept" >> "$d/run.log"
+  done
+  echo "✘ Test run with 300 tests in 40 suites failed after 61.002 seconds with 12 issues." >> "$d/run.log"
+
+  local sigs; sigs="$(failing_tests_from "$d/run.log")"
+  assert_eq "all twelve failing tests keep their lines" "12" "$(printf '%s\n' "$sigs" | grep -c '^✘ Test sweepsStaleHolder')"
+  assert_contains "and the run's summary still appears" "$sigs" "✘ Test run with 300 tests"
+  assert_eq "after them, as a summary" "✘ Test run with 300 tests in 40 suites failed after 61.002 seconds with 12 issues." \
+    "$(printf '%s\n' "$sigs" | tail -1)"
+
+  # MUTATION: count the run's summary as detail, and it takes the twelfth
+  # test's line.
+  local mutant as_detail
+  mutant_of mutant failing_tests_from 's#^SIGNATURE_SUMMARY_ERE=.*#SIGNATURE_SUMMARY_ERE="^✘ Suite "#' || { rm -rf "$d"; return; }
+  as_detail="$(bash -c "source '$mutant'; failing_tests_from '$d/run.log'")"
+  assert_eq "mutation: as detail, the run's summary cuts a failing test" "0" \
+    "$(printf '%s\n' "$as_detail" | grep -c 'sweepsStaleHolder12()')"
+  rm -rf "$d"
+}
+
+test_an_xctest_failure_is_named_with_its_assertion() {
+  # XCTest prints no glyph: a failing case is a `Test Case '…' failed (…)`
+  # line, and the assertion it recorded is a `<path>:<line>: error: -[…] : …`
+  # line, which carries no "Test " for a pattern on test words to find.
+  local d; d="$(mktmpd)"
+  mk_log "$d/xctest.log" \
+    "Test Suite 'ArchiveTombstoneTests' started at 2026-12-11 03:12:00.001." \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testVisibleWorktreesExcludesTombstonedWorktree]' started." \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testVisibleWorktreesExcludesTombstonedWorktree]' passed (0.002 seconds)." \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' started." \
+    "/src/Tests/TBDAppTests/ArchiveTombstoneTests.swift:170: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : XCTAssertEqual failed: (\"2\") is not equal to (\"3\")" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' failed (0.004 seconds)." \
+    "Test Suite 'ArchiveTombstoneTests' failed at 2026-12-11 03:12:00.040." \
+    $'\t Executed 2 tests, with 1 failure (0 unexpected) in 0.006 (0.007) seconds'
+
+  local sigs; sigs="$(failing_tests_from "$d/xctest.log")"
+  assert_contains "the block carries the case's assertion" "$sigs" \
+    "ArchiveTombstoneTests.swift:170: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : XCTAssertEqual failed"
+  assert_contains "and names the failing case" "$sigs" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' failed (0.004 seconds)."
+  assert_eq "and gives the suite's verdict last, as a summary" "Test Suite 'ArchiveTombstoneTests' failed at 2026-12-11 03:12:00.040." \
+    "$(printf '%s\n' "$sigs" | tail -1)"
+  assert_eq "and nothing of the case that passed" "0" "$(printf '%s\n' "$sigs" | grep -c 'testVisibleWorktreesExcludesTombstonedWorktree')"
+  assert_eq "or of the suite starting" "0" "$(printf '%s\n' "$sigs" | grep -c 'started')"
+  rm -rf "$d"
+}
+
+test_an_xctest_issue_with_no_source_location_is_kept() {
+  # An error a test method throws has no source location, and XCTest names the
+  # file `<unknown>`, line 0, in place of an absolute path.
+  local d; d="$(mktmpd)"
+  mk_log "$d/thrown.log" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' started." \
+    "<unknown>:0: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : failed: caught error: \"the store is closed\"" \
+    "Test Case '-[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed]' failed (0.004 seconds)."
+  assert_contains "the thrown error is kept" "$(failing_tests_from "$d/thrown.log")" \
+    "<unknown>:0: error: -[TBDAppTests.ArchiveTombstoneTests testReconcileTombstonesMixed] : failed: caught error"
+  rm -rf "$d"
+}
+
+test_a_time_limit_a_parameterised_test_and_a_known_issue() {
+  # Swift Testing's other issue and verdict shapes: a time limit recorded for a
+  # parameterised test names its arguments, a parameterised test's verdict
+  # counts its cases, and a known issue is printed with `━`, not `✘`, because
+  # it fails nothing.
+  local d sigs; d="$(mktmpd)"
+  mk_log "$d/shapes.log" \
+    '◇ Test "a sweep stays inside its budget" started.' \
+    '✘ Test "a sweep stays inside its budget" recorded an issue with 2 arguments mode → 1, count → 3 at SweepBudgetTests.swift:40:4: Time limit was exceeded: 300.000 seconds' \
+    '✘ Test "a sweep stays inside its budget" with 2 test cases failed after 300.012 seconds with 1 issue.' \
+    '━ Test knownGap() recorded a known issue at GapTests.swift:12:5: Expectation failed: gap.isClosed' \
+    '━ Test knownGap() passed after 0.010 seconds with 1 known issue.'
+  sigs="$(failing_tests_from "$d/shapes.log")"
+  assert_contains "a time limit is kept with its arguments" "$sigs" \
+    '✘ Test "a sweep stays inside its budget" recorded an issue with 2 arguments mode → 1, count → 3 at SweepBudgetTests.swift:40:4: Time limit was exceeded: 300.000 seconds'
+  assert_contains "a parameterised verdict is kept" "$sigs" '✘ Test "a sweep stays inside its budget" with 2 test cases failed after'
+  assert_eq "and a known issue is not" "0" "$(printf '%s\n' "$sigs" | grep -c 'knownGap')"
+  rm -rf "$d"
+}
+
+test_an_indented_failure_line_is_kept() {
+  local d mutant sigs; d="$(mktmpd)"
+  mk_log "$d/indented.log" \
+    "   ✘ Test reapsItsPTYChild() recorded an issue at TerminalTests.swift:88:5: Expectation failed: child.isRunning" \
+    $'\t✘ Test reapsItsPTYChild() failed after 0.200 seconds with 1 issue.'
+  sigs="$(failing_tests_from "$d/indented.log")"
+  assert_eq "a line indented with spaces is kept, unindented" "1" \
+    "$(printf '%s\n' "$sigs" | grep -c '^✘ Test reapsItsPTYChild() recorded an issue at TerminalTests.swift:88:5')"
+  assert_eq "and one indented with a tab" "1" \
+    "$(printf '%s\n' "$sigs" | grep -c '^✘ Test reapsItsPTYChild() failed after 0.200 seconds')"
+  # MUTATION: look at a line with its indentation still on, and neither is kept.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant failing_tests_from 's#; s/\^\[\[:space:\]\]\*//##' || { rm -rf "$d"; return; }
+  assert_eq "mutation: with the indentation on, nothing is kept" "" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/indented.log'")"
+  rm -rf "$d"
+}
+
+test_a_coloured_failure_line_is_kept() {
+  # Swift Testing colours its glyphs when it writes to a pipe and TERM names a
+  # colour terminal, as in a developer's shell: the line begins with an escape
+  # sequence, not `✘`. The block holds it with the colour removed.
+  local d mutant sigs; d="$(mktmpd)"
+  mk_log "$d/colour.log" \
+    $'\e[90m◇\e[0m Test b() started.' \
+    $'\e[91m✘\e[0m Test b() recorded an issue at B.swift:1:2: Expectation failed: x' \
+    $'\e[91m✘\e[0m Test b() failed after 0.1 seconds with 1 issue.' \
+    $'\e[1;91m✘\e[0m Test d() recorded an issue at D.swift:3:4: Expectation failed: y' \
+    $'\e[92m✔\e[0m Test c() passed after 0.1 seconds.'
+  sigs="$(failing_tests_from "$d/colour.log")"
+  assert_contains "the coloured failure is kept" "$sigs" "✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x"
+  assert_contains "with its verdict" "$sigs" "✘ Test b() failed after 0.1 seconds with 1 issue."
+  assert_contains "and one whose code has two parameters" "$sigs" "✘ Test d() recorded an issue at D.swift:3:4: Expectation failed: y"
+  assert_eq "with no escape left in the block" "0" "$(printf '%s\n' "$sigs" | grep -c $'\e')"
+  assert_eq "and nothing of the tests that started or passed" "0" "$(printf '%s\n' "$sigs" | grep -cE 'started|passed')"
+  # MUTATION: look at a line with its colour still on, and the failure is lost.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant failing_tests_from 's#s/\$\{SIGNATURE_SGR_ERE\}//g; ##' || { rm -rf "$d"; return; }
+  assert_eq "mutation: with the colour on, nothing is kept" "" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/colour.log'")"
+  rm -rf "$d"
+}
+
+test_a_line_that_is_not_utf8_loses_nothing_after_it() {
+  # A test can print any bytes. Under a UTF-8 locale macOS's `sed` stops at the
+  # first line that is not UTF-8 ("illegal byte sequence"), and GNU `grep`
+  # withholds a matching line that holds such bytes; the selection compares
+  # bytes, so neither happens. The assertion's own text carries a stray byte
+  # here too.
+  #
+  # On macOS this case guards the LC_ALL=C on the selection's `sed`: without
+  # it, both failure lines after the bad one are lost. CI runs this harness on
+  # Linux, where GNU `sed` does not stop at such a line, so there the case
+  # passes with or without that LC_ALL=C.
+  local d sigs; d="$(mktmpd)"
+  printf '%s\n' '◇ Test b() started.' $'\xff\xfe garbage line from a test' \
+    $'✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: (data \xff) == x' \
+    '✘ Test b() failed after 0.1 seconds with 1 issue.' > "$d/bytes.log"
+  sigs="$(export LC_ALL=C.UTF-8; failing_tests_from "$d/bytes.log")"
+  assert_contains "under a UTF-8 locale, the failure after the bad line is named" "$sigs" \
+    "✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: (data "
+  assert_contains "with its verdict" "$sigs" "✘ Test b() failed after 0.1 seconds with 1 issue."
+  rm -rf "$d"
+}
+
+test_a_nul_byte_in_the_log_hides_no_failure() {
+  # A test can print a NUL byte, and a `grep` that finds one treats its input as
+  # binary: macOS's prints `Binary file (standard input) matches` in place of
+  # the lines, and GNU's prints no line once it has found the NUL, which in a
+  # log this short is before the first. The selection's `grep -a` reads the log
+  # as text on both.
+  local d mutant sigs; d="$(mktmpd)"
+  printf '◇ Test b() started.\nnoise \000 from a test\n✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x\n✘ Test b() failed after 0.1 seconds with 1 issue.\n' > "$d/nul.log"
+  sigs="$(failing_tests_from "$d/nul.log")"
+  assert_eq "the failure after the NUL is the block, with its verdict" \
+    "$(printf '%s\n' '✘ Test b() failed after 0.1 seconds with 1 issue.' '✘ Test b() recorded an issue at B.swift:1:2: Expectation failed: x')" \
+    "$sigs"
+  # MUTATION: read the log as grep's default does, and the block names nothing.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant failing_tests_from 's#grep -aE "\$SIGNATURE_FAILURE_ERE"#grep -E "$SIGNATURE_FAILURE_ERE"#' || { rm -rf "$d"; return; }
+  assert_eq "mutation: read as binary, no failure line is kept" "0" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/nul.log'" 2>/dev/null | grep -c '^✘ ')"
+  rm -rf "$d"
+}
+
+test_a_crashed_iteration_is_named_by_its_crash_line() {
+  # A test that traps takes the test process down before the test reports, so
+  # the test that was running prints no `✘` line and the Swift runtime's crash
+  # line is the one that names the cause. This one is a bare `precondition`,
+  # with no message, as NIO's check that code runs on its event loop is. A
+  # passing test whose name holds a crash kind stays out.
+  local d mutant sigs; d="$(mktmpd)"
+  mk_log "$d/crash.log" \
+    '◇ Test "a Precondition failed: line reads as a crash" started.' \
+    '✔ Test "a Precondition failed: line reads as a crash" passed after 0.004 seconds.' \
+    '◇ Test "a write from another thread hops onto the loop" started.' \
+    'NIOPosix/SelectableEventLoop.swift:410: Precondition failed'
+  sigs="$(failing_tests_from "$d/crash.log")"
+  assert_eq "the block is the crash line" "NIOPosix/SelectableEventLoop.swift:410: Precondition failed" "$sigs"
+
+  # Every shape the runtime writes: the file and line, the kind, and
+  # `: <message>` only when there is one; `<kind>: <message>` with no file.
+  local shape
+  for shape in \
+    'TBDDaemonLib/Holder.swift:12: Precondition failed: the session is closed' \
+    'TBDDaemonLib/Holder.swift:9: Assertion failed: count == 1' \
+    'TBDDaemonLib/Holder.swift:120: Fatal error' \
+    'Swift/ContiguousArrayBuffer.swift:690: Fatal error: Index out of range' \
+    'Fatal error: Unexpectedly found nil while unwrapping an Optional value'; do
+    mk_log "$d/shape.log" "◇ Test sweep() started." "$shape"
+    assert_eq "a crash line is kept: $shape" "$shape" "$(failing_tests_from "$d/shape.log")"
+  done
+
+  # MUTATION: keep only a `Fatal error` with a message, and the bare
+  # precondition is lost: the block is empty.
+  mutant_of mutant failing_tests_from 's#[(]Fatal error[|]Precondition failed[|]Assertion failed[)][(]:[|][$][)]#(Fatal error): #' || { rm -rf "$d"; return; }
+  assert_eq "mutation: with only the message form of one kind, the crash goes unnamed" "" \
+    "$(bash -c "source '$mutant'; failing_tests_from '$d/crash.log'")"
+  rm -rf "$d"
+}
+
 # ---------------------------------------------------------------------------
 # Kill discipline — proven with `sleep`, which costs zero CPU
 # ---------------------------------------------------------------------------
@@ -422,6 +685,7 @@ mk_stub_wrapper() {
   printf 'TBD_REMOTE_VERIFY=%s\n' "${TBD_REMOTE_VERIFY-<unset>}"
   printf 'TBD_SWIFT_QUEUE_YIELD_SECONDS=%s\n' "${TBD_SWIFT_QUEUE_YIELD_SECONDS-<unset>}"
   printf 'TBD_RETRY_METRICS_PATH=%s\n' "${TBD_RETRY_METRICS_PATH-<unset>}"
+  printf 'SWT_SF_SYMBOLS_ENABLED=%s\n' "${SWT_SF_SYMBOLS_ENABLED-<unset>}"
   printf 'argv=%s\n' "$*"
 } > "$STUB_RECORD"
 EOF
@@ -534,6 +798,37 @@ test_disabling_the_valve_is_load_bearing() {
     "1" "$(recorded "$record" TBD_REMOTE_VERIFY)"
   assert_eq "and so does the caller's yield bound" "5" \
     "$(recorded "$record" TBD_SWIFT_QUEUE_YIELD_SECONDS)"
+  rm -rf "$d"
+}
+
+# On a Mac with the SF Pro font, Swift Testing prints its failures with an SF
+# Symbols private-use glyph and two spaces, and `failing_tests_from` keeps only
+# lines that begin `✘ `: such a log names no failing test. So every iteration
+# runs with the glyph pinned to `✘`, whatever the caller's shell says.
+test_an_iteration_prints_the_plain_failure_glyph() {
+  local d record mutant; d="$(mktmpd)"; record="$d/record"
+  printf '\xf4\x80\xa2\x84  Test b() recorded an issue at B.swift:1:2: Expectation failed: x\n' > "$d/sf.log"
+  assert_eq "a log in the SF Symbols form names no failing test" "" "$(failing_tests_from "$d/sf.log")"
+
+  mk_stub_wrapper "$d/scripts" test.sh
+  STUB_RECORD="$record" SWT_SF_SYMBOLS_ENABLED=1 \
+    bash -c "source '$SCRIPT'; SCRIPT_DIR='$d/scripts'; \
+             run_governed_fenced 5 '$d/out.log' --no-fingerprint --filter Foo"
+  assert_eq "so the iteration runs with the SF Symbols off, over the caller's choice" "0" \
+    "$(recorded "$record" SWT_SF_SYMBOLS_ENABLED)"
+  rm -f "$record"
+  STUB_RECORD="$record" bash -c "unset SWT_SF_SYMBOLS_ENABLED; source '$SCRIPT'; SCRIPT_DIR='$d/scripts'; \
+             run_governed_fenced 5 '$d/out.log' --no-fingerprint --filter Foo"
+  assert_eq "and when the caller never set it" "0" "$(recorded "$record" SWT_SF_SYMBOLS_ENABLED)"
+
+  # MUTATION: leave the pin off the iteration, and the caller's setting reaches it.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  mutant_of mutant run_governed_fenced '/^    "\$\{TEST_OUTPUT_ENV\[@\]\}" \\$/d' || { rm -rf "$d"; return; }
+  rm -f "$record"
+  STUB_RECORD="$record" SWT_SF_SYMBOLS_ENABLED=1 \
+    bash -c "source '$mutant'; SCRIPT_DIR='$d/scripts'; \
+             run_governed_fenced 5 '$d/out.log' --no-fingerprint --filter Foo"
+  assert_eq "mutation: without the pin the SF Symbols stay on" "1" "$(recorded "$record" SWT_SF_SYMBOLS_ENABLED)"
   rm -rf "$d"
 }
 

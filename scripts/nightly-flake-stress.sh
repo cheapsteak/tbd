@@ -268,6 +268,23 @@ SWIFT_DEADLINE_GRACE_S=30
 # value must not decide what this harness measures.
 NO_VALVE_ENV=(TBD_REMOTE_VERIFY=0 TBD_SWIFT_QUEUE_YIELD_SECONDS=)
 
+# THE FAILURE GLYPH IS PINNED TO `✘` FOR EVERY ITERATION. `failing_tests_from`
+# recognises a Swift Testing failure line by the `✘ ` it begins with, and Swift
+# Testing prints a different glyph on a Mac that has the SF Pro font: it uses an
+# SF Symbols private-use character (U+100884 for a failure, followed by two
+# spaces) whenever /Library/Fonts/SF-Pro.ttf exists, whether or not anyone
+# reads the output in a terminal. SF Pro is a separate download that developer
+# Macs often carry, while CI's runner logs hold the plain `✘`, so without the
+# pin a local iteration's block would name no failing test. Swift Testing
+# reads `SWT_SF_SYMBOLS_ENABLED` as a flag, where `0` turns the SF Symbols off
+# (`Event.ConsoleOutputRecorder.Options.for(_:)` in swift-testing). Nothing but
+# Swift Testing reads the variable, so no test can observe the pin. It is
+# ASSIGNED, as the valve's variables are, so an inherited value cannot decide
+# what the logs look like. Colour is not pinned: `NO_COLOR` is a convention
+# that any tool a test spawns may honour, so the selection removes colour codes
+# instead and the tests run in the environment they always get.
+TEST_OUTPUT_ENV=(SWT_SF_SYMBOLS_ENABLED=0)
+
 SPINNER_PIDS=()
 REPORT_DIR=""
 FAILED_TARGETS=0
@@ -644,11 +661,15 @@ run_governed_swift() {
 #
 # `ITER_METRICS_PATH`, when run_target set it, reaches the test process as
 # `TBD_RETRY_METRICS_PATH` — the only way `.flaky` writes a record.
+#
+# `TEST_OUTPUT_ENV` is applied on this leg only, the one whose log
+# `failing_tests_from` reads; see its definition above.
 run_governed_fenced() {
   local command_deadline_s="$1" log="$2"; shift 2
   local outer_deadline_s; outer_deadline_s="$(governed_outer_deadline "$command_deadline_s")"
   run_with_deadline "$outer_deadline_s" "$log" env \
     "${NO_VALVE_ENV[@]}" \
+    "${TEST_OUTPUT_ENV[@]}" \
     ${ITER_METRICS_PATH:+"TBD_RETRY_METRICS_PATH=$ITER_METRICS_PATH"} \
     TBD_SWIFT_LOCK_TIMEOUT_SECONDS="$SWIFT_LOCK_TIMEOUT_S" \
     "$SCRIPT_DIR/test.sh" "$@"
@@ -714,19 +735,101 @@ judge_iteration() {
 SIGNATURE_DETAIL_LINES=12
 SIGNATURE_SUITE_LINES=4
 
+# A FAILURE LINE IS RECOGNISED BY HOW IT STARTS, NEVER BY A WORD INSIDE IT. A
+# test's name is free text, repeated on every line the test prints, and dozens
+# of this suite's display names contain "failed". A pattern that looks for
+# "failed" anywhere in a line therefore selects `✔ Test "a connect that merely
+# failed establishes nothing" passed after 34.216 seconds.` and that test's
+# `◇ … started.` line, and one that looks anywhere for "Expectation failed" or
+# the `✘` glyph does the same to a name containing those. Such lines sort
+# ahead of most real failures and fill the detail budget: one night's block
+# held twelve passing and starting lines and never named the one test that
+# failed, nor its assertion. So, with colour codes and leading whitespace
+# removed, a line qualifies only when it begins with one of these, and a
+# passing (`✔`), starting (`◇`) or known-issue (`━`) line begins with none of
+# them, whatever its test is called:
+#   - `✘ ` — Swift Testing's failure glyph, which `TEST_OUTPUT_ENV` pins. It
+#     begins every line Swift Testing prints for a recorded issue (`✘ Test f()
+#     recorded an issue at File.swift:L:C: Expectation failed: …`, or for a
+#     parameterised test `✘ Test "…" recorded an issue with 2 arguments a → 1,
+#     b → 2 at …: Time limit was exceeded: 300.000 seconds`), a failed test
+#     (`✘ Test "…" failed after N seconds with K issues.`, or `✘ Test "…"
+#     with 2 test cases failed after …`), a failed suite, and a failed run.
+#   - `Test Case '-[M.C testX]' failed (N seconds).` — an XCTest case failing.
+#     Some suites are XCTestCase classes, and XCTest prints no glyph.
+#   - `Test Suite 'C' failed at <time>.` — an XCTest suite failing.
+#   - `/path/File.swift:L: error: -[M.C testX] : <assertion>` — the issue an
+#     XCTest case records. The path is absolute because XCTest's assertions
+#     default `file:` to `#filePath`. An issue with no source location, such
+#     as an error the test method throws, names the file `<unknown>`:
+#     `<unknown>:0: error: -[M.C testX] : failed: caught error: "…"`.
+#   - `Module/File.swift:L: Precondition failed` — the Swift runtime's crash
+#     line. A test that traps takes the whole test process down before the
+#     test reports, so the test that was running prints no `✘` line, and this
+#     line is the one that names the cause. The runtime writes the file and
+#     line, then one of three kinds: `Fatal error` (`fatalError`,
+#     `preconditionFailure`, `assertionFailure`, a nil unwrapped, an index out
+#     of range), `Precondition failed` (`precondition`) or `Assertion failed`
+#     (`assert`), then `: <message>` only when there is a message. A bare
+#     `precondition`, such as NIO's check that code runs on its event loop,
+#     ends the line at the kind. With no file the runtime writes `<kind>:
+#     <message>`. The file part is one word, so a test whose name holds a kind
+#     does not qualify: its line begins with a glyph and a space.
+# `failing_lines` in scripts/flake-verify.py selects these five forms with the
+# same expression, character for character, as its STRESS_FAILURE_FORMS, and
+# adds build and tool errors to them.
+SIGNATURE_FAILURE_ERE="^✘ |^Test Case '.*' failed \(|^Test Suite '.*' failed at |^(/.+|<unknown>):[0-9]+: error: -\[[^]]+] : |^([^ ]+: )?(Fatal error|Precondition failed|Assertion failed)(:|$)"
+# THE COLOUR CODES COME OUT BEFORE A LINE IS LOOKED AT. Swift Testing colours
+# its glyphs when three things hold: its output goes to a pipe, which is how
+# `swift test` runs it; TERM is set to anything but `dumb`, as it is in a
+# developer's shell; and NO_COLOR is unset. The line then reads
+# `ESC[91m✘ESC[0m Test …` and begins with no `✘`. Each colour code is an SGR
+# escape sequence, ESC `[` parameters `m`. `failing_lines` in
+# scripts/flake-verify.py removes the same sequences with the same expression,
+# its SGR_ESCAPE.
+SIGNATURE_SGR_ERE=$'\033''\[[0-9;]*m'
+# The summary lines: a suite's verdict, from either framework, and the whole
+# run's. They name no test and carry no assertion, so they draw on the smaller
+# budget and can never take a detail line's place.
+SIGNATURE_SUMMARY_ERE="^✘ Suite |^✘ Test run with |^Test Suite '"
+
 failing_tests_from() {
-  # Swift Testing's failure lines, deduplicated, partitioned by kind, and each
-  # partition capped so one bad run cannot produce a comment nobody will read.
-  # The priority is stated here rather than inherited from the glyph's sort order.
+  # The failure lines of Swift Testing and XCTest, deduplicated, partitioned by
+  # kind, and each partition capped so one bad run cannot produce a comment
+  # nobody will read. The priority is stated here rather than inherited from
+  # the glyph's sort order.
+  #
+  # Every step runs with LC_ALL=C and compares bytes. A test can print bytes
+  # that are not UTF-8. Under a UTF-8 locale, macOS's `sed` stops at the first
+  # such line ("illegal byte sequence"), losing every failure line after it,
+  # and GNU `grep` withholds a matching line that contains such bytes. In bytes,
+  # the `✘` in these expressions is the three bytes it is in this file, and
+  # matches them.
+  #
+  # Every `grep` takes `-a` and reads its input as text. A test can print a NUL
+  # byte too, and a `grep` that finds one treats its input as binary: macOS's
+  # prints `Binary file (standard input) matches` in place of the lines, which
+  # would become the whole block, and GNU's prints no line once it has found
+  # the NUL.
+  #
+  # `sort -u` orders the lines by their bytes, and that order decides which
+  # lines fill SIGNATURE_DETAIL_LINES when more qualify. Every line that begins
+  # in ASCII comes first: XCTest's (`/…`, `<unknown>…`, `Test Case '…`) and the
+  # runtime's crash line. A run prints few of them, and a crash line is the
+  # one line that names a crashed run's cause, so they are the lines to keep
+  # first. The `✘` lines follow, ordered by test, so each test's issues sit
+  # beside its verdict: a quoted display name, then a function name in upper
+  # case, then one in lower case. In the C locale this is the order on a Mac
+  # and on CI's runner alike, whatever locale either has.
   local all detail suites
-  all="$(grep -E '✘|Expectation failed|Issue recorded|Test .* failed' "$1" 2>/dev/null \
-    | sed 's/^[[:space:]]*//' | sort -u)"
+  all="$(LC_ALL=C sed -E "s/${SIGNATURE_SGR_ERE}//g; s/^[[:space:]]*//" "$1" 2>/dev/null \
+    | LC_ALL=C grep -aE "$SIGNATURE_FAILURE_ERE" | LC_ALL=C sort -u)"
   [[ -n "$all" ]] || return 0
 
   # Detail first, so a truncated reader still sees the assertions.
-  detail="$(printf '%s\n' "$all" | grep -vE '^✘ Suite ' | head -"$SIGNATURE_DETAIL_LINES")"
-  suites="$(printf '%s\n' "$all" | grep -E '^✘ Suite ' | head -"$SIGNATURE_SUITE_LINES")"
-  printf '%s\n' "$detail" "$suites" | grep -v '^[[:space:]]*$'
+  detail="$(printf '%s\n' "$all" | LC_ALL=C grep -avE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_DETAIL_LINES")"
+  suites="$(printf '%s\n' "$all" | LC_ALL=C grep -aE "$SIGNATURE_SUMMARY_ERE" | head -"$SIGNATURE_SUITE_LINES")"
+  printf '%s\n' "$detail" "$suites" | LC_ALL=C grep -av '^[[:space:]]*$'
 }
 
 # --- one target ---------------------------------------------------------------
