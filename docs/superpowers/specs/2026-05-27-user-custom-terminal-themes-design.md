@@ -186,7 +186,7 @@ Per CLAUDE.md "branching conditional needs a test for each branch":
 
 - **`ThemeStoreTests`**
   - Round-trip a JSON file (write → enumerate → read → equality).
-  - FSEvents-driven reload: write a file under `TBD_HOME`-isolated tmp, expect `userThemes` to update.
+  - Watcher-driven reload: with a fake watcher injected through `ThemeStore`'s watcher factory, a file written to an isolated themes directory loads once the watcher reports a change, and not before. No test waits on the real FSEvents stream, whose delivery depends on `fseventsd`, a daemon outside the test process that a test cannot bound.
   - Collision avoidance on Save as…: invoke Save as twice against `gruvbox-dark` → second file is `gruvbox-dark-copy-2.json`.
   - Draft → Reset reverts in-memory state without touching disk (no file written, source scheme intact).
   - Delete-active fallback to Tango: write a user file, set `schemeID` to it, move the file → expect `schemeID == "tango"`.

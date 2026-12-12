@@ -175,22 +175,41 @@ struct ThemeStoreTests {
         #expect(trashed[0].hasPrefix("\(id)-"))
     }
 
-    /// The watcher is FSEvents-backed, so its reload waits on `fseventsd`, a
-    /// daemon outside this process. On CI under the fast pass's filesystem
-    /// load, deliveries took 21–88 s on green runs, and on red runs none
-    /// arrived within the budget even while the process was otherwise idle; a
-    /// red run that re-added the file every 5 s saw none of 19 adds in 120 s.
-    /// No wait in the test can shorten that, so the test is quarantined: the
-    /// trait retries it, and #1201 holds the diagnosis and the follow-up.
-    @Test("external file additions trigger a reload via the watcher", .flaky(issue: 1201))
-    func watcherReloadsOnExternalAdd() async throws {
-        let themesDir = try makeIsolatedThemesDir()
+    // MARK: - Watching
+    //
+    // These tests never wait on a watcher: they hand `ThemeStore` a
+    // `FakeWatcherFactory`, or make the app's watcher without starting it, and
+    // report a change by calling the watcher's callback themselves. The
+    // watcher the app runs is an FSEvents stream, whose events come from
+    // `fseventsd`, a daemon outside the test process: on a loaded CI runner
+    // it took up to 88 s to deliver and sometimes delivered nothing in 120 s.
+    // Tier 1, apart from the temp themes directory most of them create and
+    // the theme file one of them writes into it.
 
-        let store = ThemeStore(themesDirectory: themesDir)
+    @Test("startWatching starts one watcher, on the themes directory, however often it is called")
+    func startWatchingStartsOneWatcherOnTheThemesDirectory() throws {
+        let themesDir = try makeIsolatedThemesDir()
+        let factory = FakeWatcherFactory()
+        let store = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
+        #expect(factory.made.isEmpty, "a store made a watcher before startWatching")
+
+        store.startWatching()
         store.startWatching()
         defer { store.stopWatching() }
-        store.reloadFromDisk()
-        #expect(store.userThemes.isEmpty)
+
+        #expect(factory.made.count == 1)
+        let started = factory.made.first?.startedDirectories
+        #expect(started == [themesDir])
+    }
+
+    @Test("a theme file added to the directory loads when the watcher reports a change, not before")
+    func watcherReloadsOnExternalAdd() throws {
+        let themesDir = try makeIsolatedThemesDir()
+        let factory = FakeWatcherFactory()
+        let store = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
+        store.startWatching()
+        defer { store.stopWatching() }
+        let watcher = try #require(factory.made.first)
 
         let theme = UserTerminalTheme(
             schemaVersion: 1, id: "ext", displayName: "Ext",
@@ -200,39 +219,60 @@ struct ThemeStoreTests {
         )
         try JSONEncoder().encode(theme)
             .write(to: themesDir.appendingPathComponent("ext.json"))
+        #expect(store.userThemes.isEmpty, "the file loaded before the watcher reported a change")
 
-        // A hang guard, not a tolerance window: the wait ends on the first
-        // satisfying probe, so only a run whose event never arrives pays the
-        // budget, the shared `TestDeadlines.saturatedPass`.
-        let start = ContinuousClock.now
-        let outcome = await pollUntilTrue(
-            timeout: TestDeadlines.saturatedPass, pollInterval: .milliseconds(100)
-        ) { @Sendable in
-            await MainActor.run { !store.userThemes.isEmpty }
-        }
-        switch outcome {
-        case .satisfied:
-            break
-        case .cancelled:
-            throw CancellationError()
-        case .timedOut:
-            // Thrown, not `#expect(..., "message")`: only `Issue.record(_: some
-            // Error)` puts the diagnostic on the primary failure line CI
-            // summaries quote (Tests/CLAUDE.md rule 4). `loadErrors` separates
-            // "reload ran but decode failed" from "reload never ran", and the
-            // directory listing separates "the file never landed" (a test bug)
-            // from "the watcher never fired".
-            throw Failure("""
-                the themes-directory watcher never reloaded after an external add — \
-                after \(ContinuousClock.now - start) (budget \(TestDeadlines.saturatedPass)), \
-                userThemes=\(store.userThemes.map(\.id)), \
-                loadErrors=\(store.loadErrors), \
-                directory contents=\(String(describing: try? FileManager.default
-                    .contentsOfDirectory(atPath: themesDir.path)))
-                """)
-        }
-        #expect(store.userThemes.count == 1)
-        #expect(store.userThemes.first?.id == "ext")
+        watcher.onChange()
+
+        let loaded = store.userThemes.map(\.id)
+        #expect(loaded == ["ext"])
+    }
+
+    @Test("stopWatching stops the watcher, and a later startWatching starts a new one")
+    func stopWatchingStopsTheWatcher() throws {
+        let themesDir = try makeIsolatedThemesDir()
+        let factory = FakeWatcherFactory()
+        let store = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
+        store.startWatching()
+        let first = try #require(factory.made.first)
+
+        store.stopWatching()
+        #expect(first.stopCount == 1)
+
+        store.startWatching()
+        defer { store.stopWatching() }
+        #expect(factory.made.count == 2)
+        let restarted = factory.made.last?.startedDirectories
+        #expect(restarted == [themesDir])
+    }
+
+    @Test("the watcher's callback does not keep the store alive, and does nothing once it is gone")
+    func watcherCallbackHoldsTheStoreWeakly() throws {
+        let themesDir = try makeIsolatedThemesDir()
+        let factory = FakeWatcherFactory()
+        var store: ThemeStore? = ThemeStore(themesDirectory: themesDir, makeWatcher: { factory.make($0) })
+        store?.startWatching()
+        let watcher = try #require(factory.made.first)
+        weak var released = store
+
+        store = nil
+
+        let wasReleased = released == nil
+        #expect(wasReleased, "the watcher's callback kept the store alive")
+        // Holding the store `unowned` instead of `weak` traps here.
+        watcher.onChange()
+    }
+
+    @Test("a store built without a factory makes the FSEvents watcher and hands it the change callback")
+    func defaultFactoryMakesTheFSEventsWatcher() throws {
+        let store = ThemeStore()
+        let calls = CallCount()
+
+        // Makes the watcher without starting it, so no FSEvents stream exists.
+        let made = store.makeWatcher { calls.value += 1 }
+        let watcher = try #require(made as? ThemeDirectoryWatcher)
+        watcher.onChange()
+
+        #expect(calls.value == 1)
     }
 
     @Test("saveAs rejects display names that slugify to empty")
@@ -327,9 +367,44 @@ struct ThemeStoreTests {
 
 // MARK: - Local helpers
 
-/// Timeout diagnostics travel as a thrown `Error` so they land on the primary
-/// failure line and survive into the CI summary (Tests/CLAUDE.md, rule 4).
-private struct Failure: Error, CustomStringConvertible {
-    let description: String
-    init(_ description: String) { self.description = description }
+/// Stands in for `ThemeDirectoryWatcher`: records what `ThemeStore` asks of it
+/// and keeps the change callback, so a test reports a change by calling it.
+@MainActor
+private final class FakeThemeDirectoryWatcher: ThemeDirectoryWatching {
+    let onChange: @MainActor () -> Void
+    private(set) var startedDirectories: [URL] = []
+    private(set) var stopCount = 0
+
+    init(onChange: @escaping @MainActor () -> Void) {
+        self.onChange = onChange
+    }
+
+    func start(directory: URL) {
+        startedDirectories.append(directory)
+    }
+
+    func stop() {
+        stopCount += 1
+    }
+}
+
+/// The factory the watching tests hand `ThemeStore`: makes a fake for each
+/// call and keeps them in the order it made them.
+@MainActor
+private final class FakeWatcherFactory {
+    private(set) var made: [FakeThemeDirectoryWatcher] = []
+
+    func make(_ onChange: @escaping @MainActor () -> Void) -> any ThemeDirectoryWatching {
+        let watcher = FakeThemeDirectoryWatcher(onChange: onChange)
+        made.append(watcher)
+        return watcher
+    }
+}
+
+/// Counts calls to a change callback. A class, so the callback and the test
+/// share one counter by reference instead of the callback capturing a local
+/// `var`.
+@MainActor
+private final class CallCount {
+    var value = 0
 }
