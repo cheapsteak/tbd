@@ -329,13 +329,14 @@ jobs:
     # `test-claude-stub.py` at 14 s and `test-swift-safe.py` at 12 s;
     # `remote-verify.test.sh` and the two sweep harnesses take 5 to 6 s each,
     # `lint-daemon-layers.test.sh` about 15 s on a heavily loaded Mac, and every other
-    # step under 2 s. `nightly-quarantine-audit.test.sh`, which that run did
-    # not include, takes 4 to 5 s on a Mac (three runs). With the arm's cases,
+    # step under 2 s. Two harnesses that run did not include take, on a Mac
+    # (three runs each), 4 to 5 s for `nightly-quarantine-audit.test.sh` and
+    # under 1 s for `nightly-report.test.sh`. With the arm's cases,
     # `nightly-flake-stress.test.sh` takes 80 to 81 s on a Mac (three runs).
-    # Neither has a CI figure yet. Were the stress harness to take that long
-    # here, about 55 s more than in that run, the bound would still leave room
-    # for a runner several times slower than that one; an unbounded wedge
-    # would occupy a Linux runner for six hours and leave this check
+    # None of the three has a CI figure yet. Were the stress harness to take
+    # that long here, about 55 s more than in that run, the bound would still
+    # leave room for a runner several times slower than that one; an unbounded
+    # wedge would occupy a Linux runner for six hours and leave this check
     # unreported for the whole of it.
     timeout-minutes: 10
     steps:
@@ -416,6 +417,16 @@ jobs:
       - name: Test scripts/nightly-quarantine-audit.sh
         if: ${{ !cancelled() }}
         run: bash scripts/nightly-quarantine-audit.test.sh
+
+      # Every failure comment `nightly.yml` posts goes through this reporter,
+      # on `ubuntu-latest` for the quarantine audit and on macOS for the
+      # stress loop. The harness needs only bash, grep and sed, and takes a
+      # stub `gh` through `REPORT_GH_CMD`. It also reads `nightly.yml`: each
+      # log a report step posts as a comment body must be tee'd with stderr,
+      # or a harness failure is reported with no reason in it.
+      - name: Test scripts/nightly-report.sh
+        if: ${{ !cancelled() }}
+        run: bash scripts/nightly-report.test.sh
 
       - name: Test scripts/restart-guard-lib.sh
         if: ${{ !cancelled() }}

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/nightly-report.sh — run: bash scripts/nightly-report.test.sh
+# test.yml's `script-harnesses` job runs it on ubuntu-latest, so every pattern
+# here has to read the same under GNU grep and sed as under the BSD tools.
 #
 # The thing worth proving about a reporting wire is that it does NOT fire when it
 # should not: a dry run must reach `gh` zero times. The `--post` path is proven
@@ -85,23 +87,33 @@ test_missing_body_file_is_an_error_not_an_empty_comment() {
   rm -rf "$d"
 }
 
-test_every_workflow_step_that_tees_a_report_body_captures_stderr() {
+test_every_log_a_report_step_posts_is_teed_with_stderr() {
   # A comment is only worth posting if it carries the reason. Every nightly step
   # that tees its output into a file which later becomes an issue-comment body
   # must redirect stderr into that file first — the scripts report harness
   # failures via stderr + a non-zero exit, which is exactly the case that gets
-  # commented about, and a clean run posts nothing at all.
+  # commented about, and a clean run posts nothing at all. The audit's die()
+  # path writes zero bytes to stdout, so without the redirect #519 gets a
+  # comment with no reason in it. Correct sibling steps in the same file do not
+  # stop the next one from being wrong, so the check is mechanical rather than
+  # a habit.
   #
-  # This exists because one of the three steps was missing `2>&1` on the first
-  # version of this PR: the audit's die() path produced ZERO bytes of stdout, so
-  # #519 would have received a comment with no reason in it. Two correct siblings
-  # in the same file did not stop the third from being wrong, so the check is
-  # mechanical rather than a habit.
+  # The expectation comes from the posting side rather than a count of steps:
+  # each log a report step posts (`--body-file "$NAME"`, NAME a job-level env
+  # path) must be written by a step that pipes stdout and stderr into it. A step
+  # that stops capturing its log fails here; removing a step together with the
+  # report that posts its log needs no edit. A lowercase name is a shell
+  # variable over files a script writes itself (the stress loop's per-target
+  # reports), which no pipe captures.
   local wf="$HERE/../.github/workflows/nightly.yml"
-  local total bad
-  total="$(grep -c 'tee "\$' "$wf")"
+  local logs name bad
+  logs="$(grep -oE -e '--body-file "\$[[:upper:]_]+"' "$wf" | sed -e 's/^--body-file "\$//' -e 's/"$//' | LC_ALL=C sort -u)"
+  assert_eq "nightly.yml posts at least one log as a report body" "yes" "$([[ -n "$logs" ]] && echo yes || echo no)"
+  for name in $logs; do
+    assert_eq "the step writing \$$name, which a report step posts, tees stdout and stderr into it" \
+      "yes" "$(grep -qF -e "2>&1 | tee \"\$$name\"" "$wf" && echo yes || echo no)"
+  done
   bad="$(grep 'tee "\$' "$wf" | grep -cv '2>&1 | tee')"
-  assert_eq "nightly.yml still has the three tee'd report steps" "3" "$total"
   assert_eq "every tee'd step redirects stderr into the body it will post" "0" "$bad"
 }
 
