@@ -187,7 +187,7 @@ struct ProcessDaemonLaunchRunner: DaemonLaunchRunning {
         switch await BoundedChildRun.run(process, captureOutput: true, captureErrors: false,
                                          limit: limit, clock: clock) {
         case .finished(0, let output, _):
-            return String(decoding: output, as: UTF8.self)
+            return String(bytes: output, encoding: .utf8) ?? ""
         case .finished(let status, _, _):
             daemonLauncherLogger.info("launch-mode probe exited \(status, privacy: .public)")
             return nil
@@ -217,8 +217,9 @@ struct ProcessDaemonLaunchRunner: DaemonLaunchRunning {
         switch await BoundedChildRun.run(process, captureOutput: true, captureErrors: true,
                                          limit: limit, clock: clock) {
         case .finished(let status, let output, let errorOutput):
-            return HelperLaunchRun(status: status, output: String(decoding: output, as: UTF8.self),
-                                   errorOutput: String(decoding: errorOutput, as: UTF8.self))
+            return HelperLaunchRun(status: status, output: String(bytes: output, encoding: .utf8) ?? "",
+                                   errorOutput: String(bytes: errorOutput, encoding: .utf8)
+                                       ?? String(bytes: errorOutput, encoding: .isoLatin1) ?? "")
         case .cutOff:
             return HelperLaunchRun(status: nil, output: "", errorOutput: "")
         case .spawnFailed(let message):

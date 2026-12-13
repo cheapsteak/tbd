@@ -128,7 +128,7 @@ enum LaunchDirectory {
             count += read
         }
         guard count <= pidFileReadLimit else { return .malformed }
-        return .parse(String(decoding: bytes[..<count], as: UTF8.self))
+        return .parse(String(bytes: bytes[..<count], encoding: .utf8) ?? "")
     }
 
     /// Writes `<pid>\n` to `pid.tmp`, mode `0600`, then renames it to `pid`.

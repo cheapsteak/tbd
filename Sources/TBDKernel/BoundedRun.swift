@@ -84,8 +84,9 @@ public enum BoundedRun {
         let status = process.terminationReason == .exit
             ? process.terminationStatus : 128 + process.terminationStatus
         let (output, errorOutput) = streams.snapshot()
-        return .exited(status: status, output: String(decoding: output, as: UTF8.self),
-                       errorOutput: String(decoding: errorOutput, as: UTF8.self))
+        return .exited(status: status, output: String(bytes: output, encoding: .utf8) ?? "",
+                       errorOutput: String(bytes: errorOutput, encoding: .utf8)
+                           ?? String(bytes: errorOutput, encoding: .isoLatin1) ?? "")
     }
 
     private static func stopDraining(_ pipes: Pipe...) {
