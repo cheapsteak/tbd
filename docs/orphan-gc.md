@@ -439,7 +439,12 @@ whole run. The arm takes it exclusively without blocking, creating it at mode `0
 skips the rest of the arm when a launch holds it (`KEEP launch-in-progress`). Under the lock it reads
 each candidate's stamp and the process table again and keeps any that now look in use. It renames
 the rest to `~/tbd/helper/.reclaim-<uuid>` (`REAP helper-version`), releases the lock, and only then
-removes the renamed directories. A `.reclaim-*` directory present when the arm starts is a killed
+removes the renamed directories. Before it removes each one, it unregisters the bundle an install
+registered at the version's old path, `~/tbd/helper/<version>/TBD Server.app`, with
+`lsregister -u`, so no LaunchServices record outlives the version. The daemon passes the GC an
+`lsregister` runner bounded at 10 seconds; no test does. A failed unregister is logged and the
+directory goes anyway, since a stale record is harmless. An `.install-*` temporary was never
+registered and is not unregistered. A `.reclaim-*` directory present when the arm starts is a killed
 pass's leftover and is removed (`REAP reclaim-leftover`). `versions.lock` itself is never removed, so
 no lock is ever taken on an unlinked file.
 

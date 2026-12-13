@@ -1221,11 +1221,13 @@ public final class Daemon: Sendable {
         // inside the main `if mockMode == nil` block.
         if mockMode == nil {
             // The one caller that hands the GC a `launchctl` runner, which
-            // turns on its TBD Server launch-residue arm.
+            // turns on its TBD Server launch-residue arm, and `lsregister`,
+            // which unregisters each helper version it removes.
             let gc = OrphanGC(
                 db: database, git: git,
                 broadcast: { [subs] delta in subs.broadcast(delta: delta) },
-                launchctl: SystemLaunchctl(timeout: LaunchHelperCollector.launchctlTimeout))
+                launchctl: SystemLaunchctl(timeout: LaunchHelperCollector.launchctlTimeout),
+                launchServices: SystemLaunchServicesUnregistering())
             self.orphanGC = gc
             lifecycle.onWorktreeRemoved = { [gc] worktreeID, path, repoPath in
                 await gc.removedWorktreeCleanup(

@@ -390,7 +390,12 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     the stamp, and its `--serve` runs from the directory, so the re-check keeps it. A launch
     whose binary started before the rename finds its directory gone once it holds the lock, and
     falls back.
-    A `.reclaim-*` directory left by a killed pass is removed on the next one. `versions.lock` is
+  - **No LaunchServices record outlives a version.** An install registers the bundle with
+    `lsregister -f`. Before it removes a renamed directory, `OrphanGC` runs `lsregister -u` on
+    the version's old path, bounded at 10 seconds and after the lock is released, so it never
+    holds up a launch. A failure is logged and the removal goes ahead: a stale record is
+    harmless, and a version that could not be removed would be a leak of its own.
+  - A `.reclaim-*` directory left by a killed pass is removed on the next one. `versions.lock` is
     one file that is never removed, so no lock can be taken on a file that has been unlinked.
 - **`--serve` processes.** No reconciler covers them, because an orphan cannot arise: a `--serve`
   lives only while some other process in its coalition lives, and that process depends on it.
@@ -535,6 +540,9 @@ Every branch the flag gates is tested in both states, as `CLAUDE.md` requires.
     removed;
   - version directories: one in use kept, one with a recent stamp kept, one with unreadable
     process information kept, an old unused one removed;
+  - LaunchServices, with an injected unregister seam: a removed version is unregistered while
+    its renamed directory still exists, a failed unregister still removes it, and a kept
+    version, an `.install-*` temporary and a dry run unregister nothing;
   - the lock: a pass skips while a launch holds `versions.lock`; a stamp touched between the
     first check and the lock keeps the directory; a leftover `.reclaim-*` directory is removed;
     and a `--launch` whose version directory is gone once it holds the lock fails with that

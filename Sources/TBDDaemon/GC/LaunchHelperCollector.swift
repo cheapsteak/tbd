@@ -40,6 +40,43 @@ enum HelperProcessUse: Equatable, Sendable {
     }
 }
 
+/// Removes a helper bundle's LaunchServices record. An install registers each
+/// version with `lsregister -f`, and removing the directory leaves the record
+/// behind. Returns nil on success, or why it failed.
+public protocol LaunchServicesUnregistering: Sendable {
+    func unregister(bundleAt path: String) async -> String?
+}
+
+/// Runs `lsregister -u <path>` through the kernel's bounded run, killing a
+/// wedged `lsregister` at `timeout`. The record goes even when the bundle has
+/// already been renamed away from `path`.
+public struct SystemLaunchServicesUnregistering: LaunchServicesUnregistering {
+    static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/"
+        + "LaunchServices.framework/Versions/A/Support/lsregister"
+    static let timeout: Duration = .seconds(10)
+
+    let clock: any Clock<Duration>
+
+    public init(clock: any Clock<Duration> = ContinuousClock()) {
+        self.clock = clock
+    }
+
+    public func unregister(bundleAt path: String) async -> String? {
+        switch await BoundedRun.run(executable: Self.lsregister, arguments: ["-u", path],
+                                    limit: Self.timeout, clock: clock) {
+        case .exited(0, _, _):
+            return nil
+        case .exited(let status, _, let errorOutput):
+            let firstLine = errorOutput.split(whereSeparator: \.isNewline).first.map(String.init)
+            return "lsregister exited \(status)" + (firstLine.map { ": \($0)" } ?? "")
+        case .cutOff:
+            return "lsregister did not finish within \(Self.timeout)"
+        case .spawnFailed(let reason):
+            return reason
+        }
+    }
+}
+
 /// The named reconciler for what TBD Server leaves behind
 /// (`docs/specs/2026-11-22-daemon-launch-helper-design.md`, "Durable resources
 /// and their reconcilers"):
@@ -51,7 +88,8 @@ enum HelperProcessUse: Equatable, Sendable {
 /// - **The version arm** – `<helperBase>/<version>/` directories, and the
 ///   `.install-*` temporaries an interrupted install leaves, once no TBD Server
 ///   process executes from them and their `last-used` stamp is
-///   `versionRetention` old.
+///   `versionRetention` old. Before it removes a version, it unregisters the
+///   bundle from LaunchServices when it was given a way to.
 ///
 /// Every doubt keeps. No `ReapRecord` is written: nothing here can be
 /// restored that a launch or an install would not recreate.
@@ -63,16 +101,20 @@ struct LaunchHelperCollector: Sendable {
     let helperBase: URL
     /// Nil turns the job arm off.
     let launchctl: (any TBDKernel.LaunchctlRunning)?
+    /// Nil removes versions without touching LaunchServices.
+    let launchServices: (any LaunchServicesUnregistering)?
     let userID: uid_t
     let processUse: @Sendable () -> HelperProcessUse
     let now: @Sendable () -> Date
 
     init(
-        helperBase: URL, launchctl: (any TBDKernel.LaunchctlRunning)?, userID: uid_t,
+        helperBase: URL, launchctl: (any TBDKernel.LaunchctlRunning)?,
+        launchServices: (any LaunchServicesUnregistering)? = nil, userID: uid_t,
         processUse: @escaping @Sendable () -> HelperProcessUse, now: @escaping @Sendable () -> Date
     ) {
         self.helperBase = helperBase
         self.launchctl = launchctl
+        self.launchServices = launchServices
         self.userID = userID
         self.processUse = processUse
         self.now = now
@@ -106,7 +148,7 @@ struct LaunchHelperCollector: Sendable {
             reaped += await reclaimLaunchResidue(
                 launchctl: launchctl, graceSeconds: graceSeconds, dryRun: dryRun, planned: &planned)
         }
-        reaped += reclaimVersions(dryRun: dryRun, planned: &planned)
+        reaped += await reclaimVersions(dryRun: dryRun, planned: &planned)
         return reaped
     }
 
@@ -216,7 +258,7 @@ struct LaunchHelperCollector: Sendable {
         case old
     }
 
-    private func reclaimVersions(dryRun: Bool, planned: inout [String]) -> Int {
+    private func reclaimVersions(dryRun: Bool, planned: inout [String]) async -> Int {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: helperBase.path) else { return 0 }
         var reaped = 0
@@ -280,7 +322,7 @@ struct LaunchHelperCollector: Sendable {
 
         // Under the lock no launch can start using a version, so the stamp and
         // the process table read now cannot go stale before the rename.
-        var renamed: [URL] = []
+        var renamed: [(original: URL, aside: URL)] = []
         let useUnderLock = processUse()
         for directory in candidates {
             switch verdict(for: directory) {
@@ -301,7 +343,7 @@ struct LaunchHelperCollector: Sendable {
                 KernelPaths.helperReclaimPrefix + UUID().uuidString, isDirectory: true)
             if rename(directory.path, aside.path) == 0 {
                 planned.append("REAP helper-version \(directory.path)")
-                renamed.append(aside)
+                renamed.append((original: directory, aside: aside))
             } else {
                 let code = errno
                 planned.append("KEEP rename-failed \(directory.path)")
@@ -313,10 +355,29 @@ struct LaunchHelperCollector: Sendable {
         }
         close(fd)
 
-        for aside in renamed where remove(aside) {
-            reaped += 1
+        // After the lock, so a slow `lsregister` never holds up a launch. The
+        // record is keyed by the path the install registered, which the rename
+        // has already vacated.
+        for (original, aside) in renamed {
+            await unregister(original)
+            if remove(aside) { reaped += 1 }
         }
         return reaped
+    }
+
+    /// Unregisters the bundle an install registered in `versionDirectory`. An
+    /// `.install-*` temporary was never registered. A failure is logged and
+    /// never keeps the directory: the record is harmless, and a version that
+    /// could never be removed would be a leak of its own.
+    private func unregister(_ versionDirectory: URL) async {
+        guard let launchServices, !versionDirectory.lastPathComponent.hasPrefix(".") else { return }
+        let bundle = versionDirectory.appendingPathComponent(KernelPaths.helperBundleName, isDirectory: true).path
+        if let failure = await launchServices.unregister(bundleAt: bundle) {
+            logger.info("""
+            gc: could not unregister \(bundle, privacy: .public) from LaunchServices, removing it anyway: \
+            \(failure, privacy: .public)
+            """)
+        }
     }
 
     /// Dates a version by its `last-used` stamp, or by the directory itself

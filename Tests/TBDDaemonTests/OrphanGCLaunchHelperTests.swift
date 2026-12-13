@@ -71,6 +71,28 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
         }
     }
 
+    /// Plays `lsregister -u`: records each bundle path it is asked to
+    /// unregister, and whether the version's renamed-aside directory still
+    /// existed at that moment, then answers with `failure`.
+    actor FakeLaunchServices: LaunchServicesUnregistering {
+        private let helper: URL
+        private let failure: String?
+        private(set) var unregistered: [String] = []
+        private(set) var asideExistedAtUnregister: [Bool] = []
+
+        init(helper: URL, failure: String? = nil) {
+            self.helper = helper
+            self.failure = failure
+        }
+
+        func unregister(bundleAt path: String) async -> String? {
+            unregistered.append(path)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: helper.path)) ?? []
+            asideExistedAtUnregister.append(names.contains { $0.hasPrefix(KernelPaths.helperReclaimPrefix) })
+            return failure
+        }
+    }
+
     /// A scripted `processUse`: answers `answer`, counts its calls, and runs
     /// `onFirstCall` before answering the first one.
     final class ProcessUseScript: @unchecked Sendable {
@@ -101,6 +123,7 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
     private func makeGC(
         db: TBDDatabase,
         launchctl: FakeLaunchctl?,
+        launchServices: FakeLaunchServices? = nil,
         processUse: ProcessUseScript = ProcessUseScript(.known(executablePaths: []))
     ) -> OrphanGC {
         let fixed = clock
@@ -125,6 +148,7 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
             gcKeepListPath: home.appendingPathComponent("gc-keep").path,
             helperBase: helper,
             launchctl: launchctl,
+            launchServices: launchServices,
             helperProcessUse: { processUse.read() },
             launchUserID: 501)
     }
@@ -326,6 +350,56 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
         #expect(try reclaimLeftovers().isEmpty)
         // The lock file is created for the pass and never removed.
         #expect(fm.fileExists(atPath: helper.appendingPathComponent(KernelPaths.helperVersionsLockName).path))
+    }
+
+    /// An install registers each version with `lsregister -f`. The record is
+    /// keyed by the version's path, which the rename has vacated by then, and
+    /// it goes before the renamed directory does.
+    @Test func aRemovedVersionIsUnregisteredBeforeItGoes() async throws {
+        let db = try TBDDatabase(inMemory: true)
+        let removed = try makeVersionDirectory("1", stampAge: 31 * day)
+        let kept = try makeVersionDirectory("2", stampAge: 2 * day)
+        let launchServices = FakeLaunchServices(helper: helper)
+        let result = await makeGC(db: db, launchctl: FakeLaunchctl(), launchServices: launchServices).sweep()
+        #expect(await launchServices.unregistered == [removed + "/TBD Server.app"])
+        #expect(await launchServices.asideExistedAtUnregister == [true])
+        #expect(!fm.fileExists(atPath: removed))
+        #expect(fm.fileExists(atPath: kept))
+        #expect(result.planned.contains("REAP helper-version \(removed)"))
+        #expect(try reclaimLeftovers().isEmpty)
+    }
+
+    @Test func aFailedUnregisterStillRemovesTheVersion() async throws {
+        let db = try TBDDatabase(inMemory: true)
+        let directory = try makeVersionDirectory("1", stampAge: 31 * day)
+        let launchServices = FakeLaunchServices(helper: helper, failure: "lsregister exited 1")
+        let result = await makeGC(db: db, launchctl: FakeLaunchctl(), launchServices: launchServices).sweep()
+        #expect(await launchServices.unregistered == [directory + "/TBD Server.app"])
+        #expect(!fm.fileExists(atPath: directory))
+        #expect(result.planned.contains("REAP helper-version \(directory)"))
+        #expect(try reclaimLeftovers().isEmpty)
+    }
+
+    /// An install registers only the version it moved into place, never its
+    /// temporary; a dry run and a kept version unregister nothing.
+    @Test func onlyARemovedVersionIsUnregistered() async throws {
+        let db = try TBDDatabase(inMemory: true)
+        let temporary = try makeVersionDirectory(".install-1.999", directoryAge: 31 * day)
+        let inUse = try makeVersionDirectory("1", stampAge: 31 * day)
+        let old = try makeVersionDirectory("2", stampAge: 31 * day)
+        let launchServices = FakeLaunchServices(helper: helper)
+        let use = ProcessUseScript(.known(executablePaths: [inUse + "/TBD Server.app/Contents/MacOS/TBDServer"]))
+
+        _ = await makeGC(db: db, launchctl: FakeLaunchctl(), launchServices: launchServices, processUse: use)
+            .sweep(dryRun: true)
+        #expect(await launchServices.unregistered.isEmpty)
+        #expect(fm.fileExists(atPath: old))
+
+        _ = await makeGC(db: db, launchctl: FakeLaunchctl(), launchServices: launchServices, processUse: use).sweep()
+        #expect(await launchServices.unregistered == [old + "/TBD Server.app"])
+        #expect(!fm.fileExists(atPath: temporary))
+        #expect(fm.fileExists(atPath: inUse))
+        #expect(!fm.fileExists(atPath: old))
     }
 
     @Test func anUnstampedVersionIsDatedByItsDirectory() async throws {

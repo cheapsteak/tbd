@@ -175,7 +175,8 @@ public actor OrphanGC {
         credentialsKeychain: any ClaudeCredentialsKeychainDeleting = SecItemClaudeCredentialsKeychain(),
         signaller: any ProcessSignaller = ProductionProcessSignaller(),
         holdersBase: URL? = nil,
-        launchctl: (any TBDKernel.LaunchctlRunning)? = nil
+        launchctl: (any TBDKernel.LaunchctlRunning)? = nil,
+        launchServices: (any LaunchServicesUnregistering)? = nil
     ) {
         var wrapped: (@Sendable () async -> [String]?)?
         if let lsofProvider {
@@ -187,7 +188,7 @@ public actor OrphanGC {
             profileDirBase: profileDirBase, hangStackBase: hangStackBase,
             credentialsKeychain: credentialsKeychain,
             signaller: signaller, holdersBase: holdersBase,
-            launchctl: launchctl
+            launchctl: launchctl, launchServices: launchServices
         )
     }
 
@@ -234,6 +235,7 @@ public actor OrphanGC {
         gcKeepListPath: String? = nil,
         helperBase: URL? = nil,
         launchctl: (any TBDKernel.LaunchctlRunning)? = nil,
+        launchServices: (any LaunchServicesUnregistering)? = nil,
         helperProcessUse: (@Sendable () -> HelperProcessUse)? = nil,
         launchUserID: uid_t? = nil
     ) {
@@ -318,6 +320,7 @@ public actor OrphanGC {
             helperBase: helperBase
                 ?? KernelPaths.helperDir(environment: ProcessInfo.processInfo.environment),
             launchctl: launchctl,
+            launchServices: launchServices,
             userID: launchUserID ?? getuid(),
             processUse: helperProcessUse ?? { HelperProcessUse.read() },
             now: resolvedNow)
