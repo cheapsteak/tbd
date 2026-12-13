@@ -2307,31 +2307,80 @@ test_describe_daemon_handover_decides_each_outcome() {
     done
 }
 
-# A fixture for restart_daemon_by_handover in <dir>: a TBD home, a stand-in
-# successor and a stand-in `daemon status` probe.
+# A fixture for restart_daemon_by_handover in <dir>: a TBD home named with a
+# space, <dir>/acme home, a stand-in successor, a stand-in TBD Server installed
+# in that home as version 1, and a stand-in `daemon status` probe.
 #
-# The successor, <dir>/new-daemon, records its pid in new-daemon.pid and the
-# TBD_HANDOVER_FROM_PID it was given in new-daemon.from, then does what
-# $STUB_SUCCESSOR says. `retires` kills the daemon it was told to hand over
-# from, the way a real successor retires its predecessor; `exits` exits at
-# once; anything else leaves the old daemon alone. Unless it exits, it then
-# becomes a copy of sleep named TBDDaemon, a daemon that stays up.
+# The successor, <dir>/new-daemon, answers `--launch-mode` before anything
+# else: it records its arguments in probe.args and does what $STUB_LAUNCH_MODE
+# says. Empty prints `direct`; `ignores` records its environment in probe.env
+# and its pid in probe.pid and hangs, a daemon from before --launch-mode that
+# starts serving; `twolines` prints `helper $STUB_HELPER_PATH` and a second
+# line; `fails` exits 1; anything else is printed as the answer.
+#
+# Launched, it records its pid in new-daemon.pid, the TBD_HANDOVER_FROM_PID it
+# was given in new-daemon.from and its whole environment in new-daemon.env,
+# writes a line to its log, then does what $STUB_SUCCESSOR says. `retires`
+# kills the daemon it was told to hand over from, the way a real successor
+# retires its predecessor; `exits` exits at once; anything else leaves the old
+# daemon alone. Unless it exits, it then becomes a copy of sleep named
+# TBDDaemon, a daemon that stays up.
+#
+# The stand-in TBD Server, at FIXTURE_HELPER under the home, records its
+# arguments in helper.args and the TBD_HANDOVER_FROM_PID it was given in
+# helper.from, then does what $STUB_HELPER says. `ok` starts the daemon it was
+# given with its output to the log it was given, as `--launch <daemon> <log>`
+# names them, waits for its pid and prints it; `fails` fails the way a refused
+# launchctl bootstrap does; `garbage` prints no pid; `hangs` hangs.
 #
 # The probe, <dir>/probe, answers when $STUB_PROBE is empty, fails for `fails`
 # and hangs for `hangs`.
+FIXTURE_HELPER="helper/1/TBD Server.app/Contents/MacOS/TBDServer"
 mkrestartfixture() {
     local dir="$1"
-    mkdir -p "$dir/home"
+    mkdir -p "$dir/acme home/${FIXTURE_HELPER%/*}"
     mkfakedaemon "$dir/bin" > /dev/null
     cat > "$dir/new-daemon" << EOF
 #!/bin/sh
+if [ "\${1-}" = --launch-mode ]; then
+    printf '%s\n' "\$@" > "$dir/probe.args"
+    case "\${STUB_LAUNCH_MODE-}" in
+        ignores) env > "$dir/probe.env"; echo \$\$ > "$dir/probe.pid"; exec sleep 30 ;;
+        twolines) printf 'helper %s\nlog line\n' "\$STUB_HELPER_PATH" ;;
+        fails) exit 1 ;;
+        "") echo direct ;;
+        *) printf '%s\n' "\$STUB_LAUNCH_MODE" ;;
+    esac
+    exit 0
+fi
 printf '%s\n' "\$\$" > "$dir/new-daemon.pid"
 printf '%s\n' "\$TBD_HANDOVER_FROM_PID" > "$dir/new-daemon.from"
+env > "$dir/new-daemon.env"
+printf 'new-daemon started\n'
 case "\${STUB_SUCCESSOR-}" in
     exits) exit 1 ;;
     retires) [ "\$TBD_HANDOVER_FROM_PID" = 0 ] || kill "\$TBD_HANDOVER_FROM_PID" ;;
 esac
 exec "$dir/bin/TBDDaemon" 60
+EOF
+    cat > "$dir/acme home/$FIXTURE_HELPER" << EOF
+#!/bin/sh
+printf '%s\n' "\$@" > "$dir/helper.args"
+printf '%s\n' "\${TBD_HANDOVER_FROM_PID-unset}" > "$dir/helper.from"
+case "\${STUB_HELPER-}" in
+    ok)
+        "\$2" > "\$3" 2>&1 &
+        ticks=0
+        while [ ! -s "$dir/new-daemon.pid" ] && [ "\$ticks" -lt 50 ]; do
+            sleep 0.1
+            ticks=\$((ticks + 1))
+        done
+        head -1 "$dir/new-daemon.pid"
+        ;;
+    fails) echo 'TBDServer: launchctl bootstrap failed (exit 5): stub' >&2; exit 1 ;;
+    garbage) echo nope ;;
+    hangs) exec sleep 30 ;;
+esac
 EOF
     cat > "$dir/probe" << 'EOF'
 #!/bin/sh
@@ -2341,23 +2390,24 @@ case "${STUB_PROBE-}" in
 esac
 exit 0
 EOF
-    chmod +x "$dir/new-daemon" "$dir/probe"
+    chmod +x "$dir/new-daemon" "$dir/acme home/$FIXTURE_HELPER" "$dir/probe"
 }
 
 # Run restart_daemon_by_handover against the fixture in <dir> with a budget
 # of <timeout> seconds and a one-second probe limit, and print its stdout and
 # stderr, then "rc=<status>". Any VAR=value arguments after <timeout> are set
-# for the run.
+# for the run. The launch-mode probe's fence is made in the harness's scratch.
 #
 #   run_restart <dir> <timeout> [VAR=value ...]
 run_restart() {
     local dir="$1" timeout="$2"
     shift 2
     (
+        export DAEMON_LAUNCH_PROBE_TMP="$TEST_TMP"
         for assignment in "$@"; do
             export "${assignment?}"
         done
-        restart_daemon_by_handover "$dir/home" "$dir/new-daemon" "$dir/tbdd.log" \
+        restart_daemon_by_handover "$dir/acme home" "$dir/new-daemon" "$dir/tbdd.log" \
             "$timeout" 1 "$dir/probe" 2>&1
         printf 'rc=%s\n' "$?"
     )
@@ -2390,7 +2440,7 @@ test_restart_daemon_by_handover_takes_every_branch() {
     # A pid file with no pid in it is a cold start too.
     dir="$TEST_TMP/restart-garbage"
     mkrestartfixture "$dir"
-    printf 'garbage\n' > "$dir/home/tbdd.pid"
+    printf 'garbage\n' > "$dir/acme home/tbdd.pid"
     out="$(run_restart "$dir" 10)"
     assert_contains "a pid file with no pid goes on as a cold start" "rc=0" "$out"
     assert_eq "and hands over from nothing" "0" "$(cat "$dir/new-daemon.from" 2>/dev/null)"
@@ -2401,7 +2451,7 @@ test_restart_daemon_by_handover_takes_every_branch() {
     mkrestartfixture "$dir"
     start_fake_daemon "$dir/bin/TBDDaemon"
     old_pid="$STARTED_PID"
-    printf '%s\n' "$old_pid" > "$dir/home/tbdd.pid"
+    printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
     out="$(run_restart "$dir" 10 STUB_SUCCESSOR=retires)"
     new_pid="$(head -1 "$dir/new-daemon.pid" 2>/dev/null | tr -dc '0-9')"
     assert_contains "a completed handover goes on" "rc=0" "$out"
@@ -2423,7 +2473,7 @@ test_restart_daemon_by_handover_takes_every_branch() {
     mkrestartfixture "$dir"
     start_fake_daemon "$dir/bin/TBDDaemon"
     old_pid="$STARTED_PID"
-    printf '%s\n' "$old_pid" > "$dir/home/tbdd.pid"
+    printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
     out="$(run_restart "$dir" 2)"
     new_pid="$(head -1 "$dir/new-daemon.pid" 2>/dev/null | tr -dc '0-9')"
     assert_contains "an old daemon that outlives the budget stops the restart" "rc=1" "$out"
@@ -2440,7 +2490,7 @@ test_restart_daemon_by_handover_takes_every_branch() {
     mkrestartfixture "$dir"
     start_fake_daemon "$dir/bin/TBDDaemon"
     old_pid="$STARTED_PID"
-    printf '%s\n' "$old_pid" > "$dir/home/tbdd.pid"
+    printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
     out="$(run_restart "$dir" 30 STUB_SUCCESSOR=exits)"
     assert_contains "a new daemon that dies stops the restart" "rc=1" "$out"
     assert_contains "and says so" "exited while the old one (PID $old_pid) was still running" "$out"
@@ -2461,8 +2511,356 @@ test_restart_daemon_by_handover_takes_every_branch() {
         stop_recorded_daemon "$dir/new-daemon.pid"
     done
 
-    out="$(restart_daemon_by_handover "$dir/home" "$dir/new-daemon" 2>&1; printf 'rc=%s' "$?")"
+    out="$(restart_daemon_by_handover "$dir/acme home" "$dir/new-daemon" 2>&1; printf 'rc=%s' "$?")"
     assert_contains "a call missing its arguments is refused" "rc=1" "$out"
+}
+
+# MARK: - Launching through TBD Server
+#
+# restart_daemon_by_handover asks the new daemon how to launch it
+# (read_daemon_launch_mode), then launches it directly or through TBD Server
+# (launch_daemon_for_handover). Both launch limits are one second here, so a
+# probe or a helper that hangs costs a second, not five or fifteen.
+
+# run_restart with both launch limits at one second and a ten-second budget.
+#
+#   run_launch <dir> [VAR=value ...]
+run_launch() {
+    local dir="$1"
+    shift
+    run_restart "$dir" 10 DAEMON_LAUNCH_MODE_LIMIT=1 DAEMON_HELPER_LAUNCH_LIMIT=1 "$@"
+}
+
+# Milliseconds since the epoch. SECONDS ticks on whole seconds, too coarse to
+# tell a one-second cut-off from an answer at once.
+now_ms() {
+    perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'
+}
+
+# The value of <name> in the `env` listing <file>, or nothing.
+env_value() {
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
+}
+
+# What a direct launch in the fixture <dir> leaves behind: the launch mode was
+# asked, the daemon was launched with no fallback reason, TBD Server never ran,
+# and <out> says nothing about it.
+assert_launched_directly() {
+    local why="$1" dir="$2" out="$3"
+    assert_file "$why: the launch mode is asked" "$dir/probe.args"
+    assert_file "$why: the daemon is launched" "$dir/new-daemon.env"
+    assert_eq "$why: with no fallback reason" "" \
+        "$(grep '^TBD_LAUNCH_FALLBACK_REASON=' "$dir/new-daemon.env" 2>/dev/null)"
+    assert_no_file "$why: TBD Server never runs" "$dir/helper.args"
+    assert_not_contains "$why: nothing is reported about TBD Server" "TBD Server" "$out"
+}
+
+# Wait, up to five seconds, until the fixture daemon in <dir> has written its
+# line to the log <log>: by then it has recorded its pid and environment.
+wait_for_fixture_launch() {
+    local log="$1" ticks=0
+    while ! grep -qx 'new-daemon started' "$log" 2>/dev/null && [ "$ticks" -lt 50 ]; do
+        sleep 0.1
+        ticks=$((ticks + 1))
+    done
+}
+
+# Called directly, so that what it returns and the two globals it sets can be
+# read. The shell's own notice of a job killed by a signal goes to /dev/null:
+# where a copied sleep is killed at exec, it would land in the output.
+test_a_direct_launch_keeps_the_unchanged_line() {
+    local dir out new_pid
+    dir="$TEST_TMP/launch-direct"
+    mkrestartfixture "$dir"
+    out="$(
+        exec 2>/dev/null
+        export STUB_HELPER=ok DAEMON_LAUNCH_MODE_LIMIT=1 DAEMON_HELPER_LAUNCH_LIMIT=1
+        export DAEMON_LAUNCH_PROBE_TMP="$TEST_TMP"
+        launch_daemon_for_handover "$dir/new-daemon" "$dir/tbdd.log" 0 "$dir/acme home"
+        printf 'rc=%s pid=%s report=[%s]\n' "$?" "${LAUNCHED_DAEMON_PID-}" "${DAEMON_LAUNCH_REPORT-unset}"
+    )"
+    wait_for_fixture_launch "$dir/tbdd.log"
+    new_pid="$(head -1 "$dir/new-daemon.pid" 2>/dev/null | tr -dc '0-9')"
+    assert_ok "the daemon is launched" _is_pid "$new_pid"
+    assert_eq "a direct launch returns 0 with the daemon's pid, and reports nothing" \
+        "rc=0 pid=$new_pid report=[]" "$out"
+    assert_eq "the launch mode is asked of the new daemon, for the TBD home" \
+        "$(printf '%s\n' --launch-mode --home "$dir/acme home")" \
+        "$(cat "$dir/probe.args" 2>/dev/null)"
+    assert_no_file "a direct launch never runs TBD Server" "$dir/helper.args"
+    assert_eq "the daemon is told there is no daemon to hand over from" "0" \
+        "$(env_value "$dir/new-daemon.env" TBD_HANDOVER_FROM_PID)"
+    assert_eq "with no fallback reason" "" \
+        "$(grep '^TBD_LAUNCH_FALLBACK_REASON=' "$dir/new-daemon.env" 2>/dev/null)"
+    assert_eq "and its output goes to the log it was given" "new-daemon started" \
+        "$(head -1 "$dir/tbdd.log" 2>/dev/null)"
+    stop_recorded_daemon "$dir/new-daemon.pid"
+}
+
+# A daemon from before --launch-mode ignores the arguments and starts serving.
+# Fenced, it reaches no real home, retires no predecessor, and is killed at the
+# limit; and the fence goes with it.
+test_the_probe_runs_fenced() {
+    local dir out started elapsed before name value pid
+    dir="$TEST_TMP/launch-fenced"
+    mkrestartfixture "$dir"
+    mkdir -p "$dir/probe-tmp"
+    before="$(find "$dir/acme home" | sort)"
+    started="$(now_ms)"
+    out="$(
+        export STUB_LAUNCH_MODE=ignores TBD_HANDOVER_FROM_PID=99
+        export DAEMON_LAUNCH_PROBE_TMP="$dir/probe-tmp" DAEMON_LAUNCH_MODE_LIMIT=1
+        read_daemon_launch_mode "$dir/new-daemon" "$dir/acme home" 2>&1
+    )"
+    elapsed=$(($(now_ms) - started))
+    assert_eq "a probe that never answers reads as direct" "direct" "$out"
+    if [ "$elapsed" -ge 1000 ]; then
+        pass "and is given its whole second (${elapsed}ms)"
+    else
+        fail "and is given its whole second: it took ${elapsed}ms"
+    fi
+    for name in TBD_HOME TBD_SOCKET_PATH HOME CFFIXED_USER_HOME; do
+        value="$(env_value "$dir/probe.env" "$name")"
+        case "$value" in
+            "$dir/probe-tmp/tbd-probe."*) pass "the probe's $name is inside the fence" ;;
+            *) fail "the probe's $name is inside the fence: [$value]" ;;
+        esac
+        assert_not_contains "the probe's $name does not name the TBD home" "$dir/acme home" "$value"
+    done
+    assert_file "the probe recorded its environment" "$dir/probe.env"
+    assert_eq "the probe is told to hand over from nothing" "" \
+        "$(grep '^TBD_HANDOVER_FROM_PID=' "$dir/probe.env" 2>/dev/null)"
+    pid="$(head -1 "$dir/probe.pid" 2>/dev/null | tr -dc '0-9')"
+    assert_ok "the probe recorded its pid" _is_pid "$pid"
+    if _is_pid "$pid"; then
+        assert_fail "the probe was killed at the limit" kill -0 "$pid"
+    fi
+    assert_empty_dir "the fence is removed" "$dir/probe-tmp"
+    assert_eq "and nothing in the TBD home changed" "$before" "$(find "$dir/acme home" | sort)"
+}
+
+test_a_probe_that_prints_two_lines_reads_as_direct() {
+    local dir out
+    dir="$TEST_TMP/launch-twolines"
+    mkrestartfixture "$dir"
+    out="$(run_launch "$dir" STUB_LAUNCH_MODE=twolines STUB_HELPER=ok \
+        "STUB_HELPER_PATH=$dir/acme home/$FIXTURE_HELPER")"
+    assert_contains "a probe that prints two lines goes on" "rc=0" "$out"
+    assert_launched_directly "a probe that prints two lines" "$dir" "$out"
+    stop_recorded_daemon "$dir/new-daemon.pid"
+}
+
+# A daemon a helper launched carries TBD_LAUNCH_MODE and TBD_HELPER_VERSION in
+# its environment, and passes them on to an update it starts. A direct launch
+# from there must not inherit the label.
+test_a_direct_launch_drops_inherited_launch_labels() {
+    local dir out name
+    dir="$TEST_TMP/launch-labels"
+    mkrestartfixture "$dir"
+    out="$(run_launch "$dir" TBD_LAUNCH_MODE=helper TBD_HELPER_VERSION=1 \
+        TBD_LAUNCH_FALLBACK_REASON=stale)"
+    assert_contains "a direct launch with inherited labels goes on" "rc=0" "$out"
+    assert_file "the daemon is launched" "$dir/new-daemon.env"
+    for name in TBD_LAUNCH_MODE TBD_HELPER_VERSION TBD_LAUNCH_FALLBACK_REASON; do
+        assert_eq "a direct launch drops an inherited $name" "" \
+            "$(grep "^$name=" "$dir/new-daemon.env" 2>/dev/null)"
+    done
+    stop_recorded_daemon "$dir/new-daemon.pid"
+}
+
+test_a_helper_launch_waits_on_the_pid_the_helper_prints() {
+    local dir out old_pid new_pid
+    dir="$TEST_TMP/launch-helper"
+    mkrestartfixture "$dir"
+    # A pid file naming no daemon: a stale one, so the restart hands over from
+    # a pid that is not 0 and goes on at once.
+    old_pid="$(unused_pid)"
+    printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
+    out="$(run_launch "$dir" "STUB_LAUNCH_MODE=helper $dir/acme home/$FIXTURE_HELPER" STUB_HELPER=ok)"
+    new_pid="$(head -1 "$dir/new-daemon.pid" 2>/dev/null | tr -dc '0-9')"
+    assert_ok "TBD Server launched the daemon" _is_pid "$new_pid"
+    assert_contains "a helper launch goes on" "rc=0" "$out"
+    assert_contains "and says the daemon was launched through TBD Server" \
+        "  launched through TBD Server (PID $new_pid)" "$out"
+    assert_contains "and waits on the pid TBD Server printed" "Daemon ready (PID $new_pid)" "$out"
+    assert_not_contains "with no warning" "WARNING" "$out"
+    assert_eq "TBD Server is asked to launch the daemon into the log" \
+        "$(printf '%s\n' --launch "$dir/new-daemon" "$dir/tbdd.log")" \
+        "$(cat "$dir/helper.args" 2>/dev/null)"
+    assert_eq "and is told which daemon to hand over from" "$old_pid" \
+        "$(cat "$dir/helper.from" 2>/dev/null)"
+    assert_eq "the daemon it launched carries no fallback reason" "" \
+        "$(grep '^TBD_LAUNCH_FALLBACK_REASON=' "$dir/new-daemon.env" 2>/dev/null)"
+    stop_recorded_daemon "$dir/new-daemon.pid"
+}
+
+# Every way a helper launch fails ends in a direct launch that names why, in
+# the warning and in the daemon's environment, in place of any inherited label.
+test_a_failed_helper_launch_falls_back_with_its_reason() {
+    local dir out stub helper reason
+    for stub in fails garbage hangs missing; do
+        dir="$TEST_TMP/launch-fallback-$stub"
+        mkrestartfixture "$dir"
+        helper="$dir/acme home/$FIXTURE_HELPER"
+        case "$stub" in
+            fails) reason='launchctl bootstrap failed (exit 5): stub' ;;
+            garbage) reason='TBD Server printed no pid' ;;
+            hangs) reason='TBD Server did not finish within 1s' ;;
+            missing)
+                helper="$dir/acme home/helper/2/TBD Server.app/Contents/MacOS/TBDServer"
+                reason="no helper at $helper"
+                ;;
+        esac
+        out="$(run_launch "$dir" "STUB_LAUNCH_MODE=helper $helper" "STUB_HELPER=$stub" \
+            TBD_LAUNCH_MODE=helper TBD_HELPER_VERSION=1 TBD_LAUNCH_FALLBACK_REASON=stale)"
+        assert_contains "a helper launch that fails ($stub) goes on" "rc=0" "$out"
+        assert_contains "with a warning that names the reason ($stub)" \
+            "  WARNING: TBD Server could not launch the daemon ($reason); launching it directly" "$out"
+        assert_eq "and the daemon launched directly carries the reason ($stub)" "$reason" \
+            "$(env_value "$dir/new-daemon.env" TBD_LAUNCH_FALLBACK_REASON)"
+        assert_eq "and none of the inherited labels ($stub)" "" \
+            "$(grep -E '^TBD_(LAUNCH_MODE|HELPER_VERSION)=' "$dir/new-daemon.env" 2>/dev/null)"
+        stop_recorded_daemon "$dir/new-daemon.pid"
+    done
+}
+
+# A launch mode that fails, hangs, or answers something else reads as direct.
+# The hang is `ignores`, a daemon from before --launch-mode, cut off at the
+# one-second limit.
+test_a_failing_launch_mode_launches_directly() {
+    local dir out mode pid
+    for mode in fails ignores banana; do
+        dir="$TEST_TMP/launch-mode-$mode"
+        mkrestartfixture "$dir"
+        out="$(run_launch "$dir" "STUB_LAUNCH_MODE=$mode" STUB_HELPER=ok \
+            "STUB_HELPER_PATH=$dir/acme home/$FIXTURE_HELPER")"
+        assert_contains "a launch mode that answers [$mode] goes on" "rc=0" "$out"
+        assert_launched_directly "a launch mode that answers [$mode]" "$dir" "$out"
+        stop_recorded_daemon "$dir/new-daemon.pid"
+    done
+    pid="$(head -1 "$TEST_TMP/launch-mode-ignores/probe.pid" 2>/dev/null | tr -dc '0-9')"
+    assert_ok "the probe that hangs recorded its pid" _is_pid "$pid"
+    if _is_pid "$pid"; then
+        assert_fail "and was cut off at the limit" kill -0 "$pid"
+    fi
+}
+
+# MARK: - Installing TBD Server
+
+# A fixture for install_launch_helper in <dir>: a TBD home named with a space,
+# a stand-in TBDServer that prints $STUB_HELPER_VERSION (default 1) for
+# --helper-version, an Info.plist, and a stub codesign in <dir>/bin that logs
+# to <dir>/log. With $STUB_CODESIGN_WINNER set, signing also creates a file
+# named `winner` in that directory: the copy a concurrent install renamed into
+# place first. $STUB_CODESIGN_VERIFY_FAILS fails the verification.
+mkinstallfixture() {
+    local dir="$1"
+    mkdir -p "$dir/bin" "$dir/acme home"
+    cat > "$dir/bin/codesign" << EOF
+#!/bin/sh
+printf 'codesign %s\n' "\$*" >> "$dir/log"
+if [ "\$1" = --force ] && [ -n "\${STUB_CODESIGN_WINNER-}" ]; then
+    mkdir -p "\$STUB_CODESIGN_WINNER" && : > "\$STUB_CODESIGN_WINNER/winner"
+fi
+if [ "\$1" = --verify ] && [ -n "\${STUB_CODESIGN_VERIFY_FAILS-}" ]; then
+    exit 1
+fi
+exit 0
+EOF
+    cat > "$dir/TBDServer" << 'EOF'
+#!/bin/sh
+[ "${1-}" = --helper-version ] || exit 2
+printf '%s\n' "${STUB_HELPER_VERSION-1}"
+EOF
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict/></plist>\n' \
+        > "$dir/Info.plist"
+    chmod +x "$dir/bin/codesign" "$dir/TBDServer"
+}
+
+# Run install_launch_helper against the fixture in <dir>, with the stub
+# codesign first on PATH and lsregister logging to <dir>/log, and print its
+# output, then "rc=<status>". Any VAR=value arguments are set for the run.
+#
+#   run_install <dir> [VAR=value ...]
+run_install() {
+    local dir="$1"
+    shift
+    (
+        for assignment in "$@"; do
+            export "${assignment?}"
+        done
+        export PATH="$dir/bin:$PATH" FAKE_LSREGISTER_LOG="$dir/log"
+        install_launch_helper "$dir/acme home" "$dir/TBDServer" "$dir/Info.plist" 2>&1
+        printf 'rc=%s\n' "$?"
+    )
+}
+
+test_an_install_runs_only_when_the_version_is_missing() {
+    local dir out app log
+    dir="$TEST_TMP/install-once"
+    mkinstallfixture "$dir"
+    app="$dir/acme home/helper/1/TBD Server.app"
+    out="$(run_install "$dir")"
+    log="$(cat "$dir/log" 2>/dev/null)"
+    assert_contains "an install succeeds" "rc=0" "$out"
+    assert_eq "and prints one line" "1" "$(grep -vc '^rc=' <<< "$out")"
+    assert_ok "the helper's executable is installed" \
+        cmp "$dir/TBDServer" "$app/Contents/MacOS/TBDServer"
+    assert_ok "and stays executable" test -x "$app/Contents/MacOS/TBDServer"
+    assert_ok "beside its Info.plist" cmp "$dir/Info.plist" "$app/Contents/Info.plist"
+    assert_contains "the helper is signed ad hoc" "codesign --force --sign - " "$log"
+    assert_contains "and its signature verified" "codesign --verify --strict " "$log"
+    assert_contains "and it is registered where it was installed" "lsregister -f $app" "$log"
+    assert_eq "no .install-* directory is left" "" \
+        "$(find "$dir/acme home/helper" -name '.install-*' 2>/dev/null)"
+
+    out="$(run_install "$dir")"
+    assert_contains "a second install succeeds" "rc=0" "$out"
+    assert_contains "and says the version is already installed" "TBD Server 1 already installed" "$out"
+    assert_eq "and signs nothing" "$log" "$(cat "$dir/log" 2>/dev/null)"
+}
+
+# Two installs of one version at once: the one whose rename comes second finds
+# the version directory full, and must neither nest its copy inside nor replace
+# the winner's.
+test_an_install_that_loses_the_race_leaves_the_winners_copy() {
+    local dir out app
+    dir="$TEST_TMP/install-race"
+    mkinstallfixture "$dir"
+    app="$dir/acme home/helper/1/TBD Server.app"
+    out="$(run_install "$dir" "STUB_CODESIGN_WINNER=$app")"
+    assert_contains "an install that loses the race succeeds" "rc=0" "$out"
+    assert_contains "and says the version is already installed" "TBD Server 1 already installed" "$out"
+    assert_file "the winner's copy stays" "$app/winner"
+    assert_eq "nothing is nested in the winner's version directory" "" \
+        "$(find "$dir/acme home/helper/1" -name '.install-*' 2>/dev/null)"
+    assert_eq "the temporary directory is gone" "" \
+        "$(find "$dir/acme home/helper" -maxdepth 1 -name '.install-*' 2>/dev/null)"
+}
+
+test_an_install_with_a_bad_version_fails_and_leaves_nothing() {
+    local dir out version
+    for version in x ''; do
+        dir="$TEST_TMP/install-bad-version-${version:-empty}"
+        mkinstallfixture "$dir"
+        out="$(run_install "$dir" "STUB_HELPER_VERSION=$version")"
+        assert_contains "an install whose version is [$version] fails" "rc=1" "$out"
+        assert_contains "with a warning ([$version])" "warning:" "$out"
+        assert_eq "and leaves nothing under helper/ ([$version])" "" \
+            "$(ls -A "$dir/acme home/helper" 2>/dev/null)"
+        assert_eq "and signs nothing ([$version])" "" "$(cat "$dir/log" 2>/dev/null)"
+    done
+}
+
+test_an_install_whose_signature_fails_leaves_nothing() {
+    local dir out
+    dir="$TEST_TMP/install-bad-signature"
+    mkinstallfixture "$dir"
+    out="$(run_install "$dir" STUB_CODESIGN_VERIFY_FAILS=1)"
+    assert_contains "an install whose signature does not verify fails" "rc=1" "$out"
+    assert_contains "with a warning" "warning:" "$out"
+    assert_eq "and leaves nothing under helper/" "" "$(ls -A "$dir/acme home/helper" 2>/dev/null)"
+    assert_not_contains "and registers nothing" "lsregister" "$(cat "$dir/log" 2>/dev/null)"
 }
 
 test_runtime_products_are_executable_targets() {
@@ -2917,6 +3315,17 @@ test_wait_until_daemon_ready_says_how_it_ended
 test_wait_for_daemon_handover_runs_the_phases_in_order
 test_describe_daemon_handover_decides_each_outcome
 test_restart_daemon_by_handover_takes_every_branch
+test_a_direct_launch_keeps_the_unchanged_line
+test_the_probe_runs_fenced
+test_a_probe_that_prints_two_lines_reads_as_direct
+test_a_direct_launch_drops_inherited_launch_labels
+test_a_helper_launch_waits_on_the_pid_the_helper_prints
+test_a_failed_helper_launch_falls_back_with_its_reason
+test_a_failing_launch_mode_launches_directly
+test_an_install_runs_only_when_the_version_is_missing
+test_an_install_that_loses_the_race_leaves_the_winners_copy
+test_an_install_with_a_bad_version_fails_and_leaves_nothing
+test_an_install_whose_signature_fails_leaves_nothing
 test_runtime_products_are_executable_targets
 test_helper_refuses_direct_execution
 test_seed_writes_when_missing

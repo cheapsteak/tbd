@@ -1477,6 +1477,231 @@ describe_daemon_handover() {
     esac
 }
 
+# MARK: - Launching through TBD Server
+#
+# With daemon_launch_helper_enabled on, the daemon is launched by TBD Server,
+# a helper app that submits it to launchd as a one-shot job, so the daemon and
+# every session it starts run outside the launching app's or terminal's
+# coalition, and quitting that app cannot reach them. The daemon binary is
+# asked which way to launch, since the flag lives in its database and no
+# daemon may be running to ask. A helper launch that fails in any way falls
+# back to the direct launch, with the reason in the daemon's environment
+# (TBD_LAUNCH_FALLBACK_REASON), so it never leaves the user without a daemon.
+# See docs/specs/2026-11-22-daemon-launch-helper-design.md.
+
+# Seconds the fenced --launch-mode probe may run before run_with_time_limit
+# stops it. A daemon binary from before --launch-mode ignores the flag and
+# starts serving; the limit ends it. Tests lower it.
+DAEMON_LAUNCH_MODE_LIMIT=5
+
+# Where the probe's fence is made. Short, so that "<fence>/s" fits a socket
+# path (sun_path holds about 104 characters on darwin). Tests point it into
+# their own scratch.
+DAEMON_LAUNCH_PROBE_TMP=/tmp
+
+# Seconds `TBD Server --launch` may take: its 5-second wait for the pid, a
+# further 5 seconds when the job has claimed the launch, and a margin. Tests
+# lower it.
+DAEMON_HELPER_LAUNCH_LIMIT=15
+
+# Print how <daemon_bin> says to launch it for the TBD home <tbd_home>:
+# `direct`, or `helper <absolute path>` naming the TBD Server executable.
+#
+#   read_daemon_launch_mode <daemon_bin> <tbd_home>
+#
+# Runs `<daemon_bin> --launch-mode --home <tbd_home>` fenced: TBD_HOME,
+# TBD_SOCKET_PATH, HOME and CFFIXED_USER_HOME point into an empty directory
+# made for the probe and removed after it, TBD_HANDOVER_FROM_PID is removed,
+# and it is stopped after DAEMON_LAUNCH_MODE_LIMIT seconds. A binary from
+# before --launch-mode then serves harmlessly until it is stopped: it claims
+# no real pid file or socket, writes nothing in a real place, and retires no
+# predecessor. `env` execs the daemon, so the process stopped is the daemon.
+#
+# The answer counts only when the probe exits 0 and prints exactly `direct`,
+# or `helper /…` on one line. Anything else, a failure, a timeout or no fence,
+# prints `direct`. Always returns 0.
+read_daemon_launch_mode() {
+    local daemon_bin="${1-}" tbd_home="${2-}" fence out rc=0
+    if ! fence="$(mktemp -d "$DAEMON_LAUNCH_PROBE_TMP/tbd-probe.XXXXXX" 2>/dev/null)"; then
+        printf 'direct\n'
+        return 0
+    fi
+    out="$(run_with_time_limit "$DAEMON_LAUNCH_MODE_LIMIT" env -u TBD_HANDOVER_FROM_PID \
+        TBD_HOME="$fence/tbd" TBD_SOCKET_PATH="$fence/s" HOME="$fence" CFFIXED_USER_HOME="$fence" \
+        "$daemon_bin" --launch-mode --home "$tbd_home" 2>/dev/null)" || rc=$?
+    rm -rf "$fence"
+    if [ "$rc" -eq 0 ]; then
+        case "$out" in
+            *$'\n'*) ;;
+            direct | 'helper /'*)
+                printf '%s\n' "$out"
+                return 0
+                ;;
+        esac
+    fi
+    printf 'direct\n'
+}
+
+# Start <daemon_bin> for a handover from <old_pid>, as <tbd_home>'s daemon
+# says to (read_daemon_launch_mode), with its output in <log_path>.
+#
+#   launch_daemon_for_handover <daemon_bin> <log_path> <old_pid> <tbd_home>
+#
+# Sets LAUNCHED_DAEMON_PID to the new daemon's pid, and DAEMON_LAUNCH_REPORT
+# to one line for the caller to print: empty for a plain direct launch,
+# `launched through TBD Server (PID <pid>)`, or a `WARNING:` naming why TBD
+# Server could not launch it. Always returns 0: every path ends in a daemon
+# launched one way or the other.
+#
+# A direct launch is a background job of the calling shell, so its pid is
+# `$!`, and it removes TBD_LAUNCH_MODE, TBD_HELPER_VERSION and
+# TBD_LAUNCH_FALLBACK_REASON from the daemon's environment: a daemon passes
+# its environment on to an update it starts, and the update's launch must not
+# inherit the label of the one before. A helper launch runs
+# `TBD Server --launch <daemon_bin> <log_path>` with TBD_HANDOVER_FROM_PID in
+# its environment, which it passes on to the daemon, for at most
+# DAEMON_HELPER_LAUNCH_LIMIT seconds, and takes the pid it prints. The daemon
+# is then no child of this shell, but every wait after the launch watches it
+# by pid, not by `wait`.
+#
+# The fallback is a direct launch with TBD_LAUNCH_FALLBACK_REASON set to one of:
+#   no helper at <path>                       the executable is not installed
+#   <its last stderr line>                    it failed, `TBDServer: ` removed
+#   TBD Server printed no pid                 it exited 0 with no pid, or failed silently
+#   TBD Server did not finish within <n>s     it was stopped at the limit
+launch_daemon_for_handover() {
+    local daemon_bin="${1-}" log_path="${2-}" old_pid="${3-}" tbd_home="${4-}"
+    local mode helper reason out err_file last rc=0
+    LAUNCHED_DAEMON_PID=""
+    DAEMON_LAUNCH_REPORT=""
+    mode="$(read_daemon_launch_mode "$daemon_bin" "$tbd_home")"
+    case "$mode" in
+        'helper '*)
+            helper="${mode#helper }"
+            ;;
+        *)
+            env -u TBD_LAUNCH_MODE -u TBD_HELPER_VERSION -u TBD_LAUNCH_FALLBACK_REASON \
+                TBD_HANDOVER_FROM_PID="$old_pid" "$daemon_bin" > "$log_path" 2>&1 &
+            LAUNCHED_DAEMON_PID=$!
+            return 0
+            ;;
+    esac
+
+    if [ ! -f "$helper" ] || [ ! -x "$helper" ]; then
+        reason="no helper at $helper"
+    else
+        err_file="$(mktemp "${TMPDIR:-/tmp}/tbd-launch.XXXXXX" 2>/dev/null)" || err_file=""
+        out="$(TBD_HANDOVER_FROM_PID="$old_pid" run_with_time_limit "$DAEMON_HELPER_LAUNCH_LIMIT" \
+            "$helper" --launch "$daemon_bin" "$log_path" 2> "${err_file:-/dev/null}")" || rc=$?
+        last=""
+        if [ -n "$err_file" ]; then
+            last="$(awk 'NF { line = $0 } END { print line }' "$err_file" 2>/dev/null)" || last=""
+            rm -f "$err_file"
+        fi
+        if [ "$rc" -eq 0 ] && _is_pid "$out"; then
+            LAUNCHED_DAEMON_PID="$out"
+            DAEMON_LAUNCH_REPORT="launched through TBD Server (PID $out)"
+            return 0
+        fi
+        if [ "$rc" -eq 124 ]; then
+            reason="TBD Server did not finish within ${DAEMON_HELPER_LAUNCH_LIMIT}s"
+        elif [ "$rc" -ne 0 ] && [ -n "$last" ]; then
+            reason="${last#TBDServer: }"
+        else
+            reason="TBD Server printed no pid"
+        fi
+    fi
+
+    DAEMON_LAUNCH_REPORT="WARNING: TBD Server could not launch the daemon ($reason); launching it directly"
+    env -u TBD_LAUNCH_MODE -u TBD_HELPER_VERSION -u TBD_LAUNCH_FALLBACK_REASON \
+        TBD_LAUNCH_FALLBACK_REASON="$reason" \
+        TBD_HANDOVER_FROM_PID="$old_pid" "$daemon_bin" > "$log_path" 2>&1 &
+    LAUNCHED_DAEMON_PID=$!
+    return 0
+}
+
+# Install TBD Server for <tbd_home> from the built <helper_bin> and
+# <info_plist>, unless its version is installed already, and print one line
+# saying how it went.
+#
+#   install_launch_helper <tbd_home> <helper_bin> <info_plist>
+#
+# The version is what `<helper_bin> --helper-version` prints, digits only, and
+# the install is <tbd_home>/helper/<version>/TBD Server.app. Nothing is done
+# when that version directory exists: a version is installed once, signed
+# once, and never rebuilt in place, so the privacy grants the user gave it
+# stay with it. Otherwise the app is assembled in a temporary directory beside
+# it, .install-<version>.<pid>, signed ad hoc, verified, renamed into place
+# whole, then registered with Launch Services so the Local Network prompt and
+# System Settings show it by name.
+#
+# The rename is rename(2), through perl: it refuses a version directory that
+# another install filled first, where `mv` would move this copy inside it. A
+# refused rename leaves the other install's copy, which is the same version.
+# Every failure removes the temporary directory; OrphanGC reclaims one a kill
+# leaves behind.
+#
+# Prints `TBD Server <version> installed at <path>`, `TBD Server <version>
+# already installed`, or a line starting `warning:`. Returns 0 when the version
+# is installed and 1 when it is not, or is but could not be registered.
+# Callers never stop on it: without the helper, launches are direct.
+install_launch_helper() {
+    local tbd_home="${1-}" helper_bin="${2-}" info_plist="${3-}"
+    local version installed tmp app
+    if [ -z "$tbd_home" ] || [ -z "$helper_bin" ] || [ -z "$info_plist" ]; then
+        printf 'warning: install_launch_helper needs a TBD home, a helper and an Info.plist\n'
+        return 1
+    fi
+    version="$("$helper_bin" --helper-version 2>/dev/null)" || version=""
+    case "$version" in
+        '' | *[!0-9]*)
+            printf 'warning: %s printed no helper version; TBD Server is not installed\n' "$helper_bin"
+            return 1
+            ;;
+    esac
+    installed="$tbd_home/helper/$version"
+    if [ -d "$installed" ]; then
+        printf 'TBD Server %s already installed\n' "$version"
+        return 0
+    fi
+
+    tmp="$tbd_home/helper/.install-$version.$$"
+    app="$tmp/TBD Server.app"
+    if ! mkdir -p "$tbd_home/helper" || ! rm -rf "$tmp" ||
+        ! mkdir -p "$app/Contents/MacOS" ||
+        ! cp "$helper_bin" "$app/Contents/MacOS/TBDServer" ||
+        ! cp "$info_plist" "$app/Contents/Info.plist"; then
+        rm -rf "$tmp"
+        printf 'warning: could not assemble TBD Server %s in %s\n' "$version" "$tmp"
+        return 1
+    fi
+    if ! codesign --force --sign - "$app" > /dev/null 2>&1; then
+        rm -rf "$tmp"
+        printf 'warning: could not sign TBD Server %s\n' "$version"
+        return 1
+    fi
+    if ! codesign --verify --strict "$app" > /dev/null 2>&1; then
+        rm -rf "$tmp"
+        printf 'warning: the signature of TBD Server %s does not verify\n' "$version"
+        return 1
+    fi
+    if ! perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$installed"; then
+        rm -rf "$tmp"
+        if [ -d "$installed" ]; then
+            printf 'TBD Server %s already installed\n' "$version"
+            return 0
+        fi
+        printf 'warning: could not move TBD Server %s into %s\n' "$version" "$installed"
+        return 1
+    fi
+    if ! "$TBD_LSREGISTER" -f "$installed/TBD Server.app" > /dev/null 2>&1; then
+        printf 'warning: TBD Server %s is installed at %s, but Launch Services did not register it\n' \
+            "$version" "$installed/TBD Server.app"
+        return 1
+    fi
+    printf 'TBD Server %s installed at %s\n' "$version" "$installed/TBD Server.app"
+}
+
 # Replace the running daemon with <daemon_bin> by a handover, the whole of
 # scripts/restart.sh's daemon step, and say how it went.
 #
@@ -1488,6 +1713,13 @@ describe_daemon_handover() {
 # seconds and cut off after <probe_seconds> each time. The previous log at
 # <log_path> is kept as <log_path>.1: the daemon does not persist os.Logger
 # output, so that file is the only record of a crash before the restart.
+#
+# The new daemon is launched as it says to (launch_daemon_for_handover):
+# directly, as a background job of this shell, or through TBD Server when
+# daemon_launch_helper_enabled is on in <tbd_home>, falling back to the direct
+# launch when the helper cannot launch it. A helper launch, or a fallback, is
+# reported on the line under "Starting daemon", the fallback's warning on
+# stderr. Either way the waits below watch the pid the launch produced.
 #
 # Progress goes to stdout and a failure to stderr. Returns 0 when the caller
 # may go on to the app (describe_daemon_handover) and 1 when it must stop. A
@@ -1511,8 +1743,13 @@ restart_daemon_by_handover() {
     else
         printf 'Starting daemon, handing over from PID %s...\n' "$old_pid"
     fi
-    TBD_HANDOVER_FROM_PID="$old_pid" "$daemon_bin" > "$log_path" 2>&1 &
-    new_pid=$!
+    launch_daemon_for_handover "$daemon_bin" "$log_path" "$old_pid" "$tbd_home"
+    new_pid="$LAUNCHED_DAEMON_PID"
+    case "$DAEMON_LAUNCH_REPORT" in
+        '') ;;
+        WARNING:*) printf '  %s\n' "$DAEMON_LAUNCH_REPORT" >&2 ;;
+        *) printf '  %s\n' "$DAEMON_LAUNCH_REPORT" ;;
+    esac
 
     outcome="$(wait_for_daemon_handover "$old_pid" "$new_pid" "$timeout" 0.2 "$probe" "$@")"
     if report="$(describe_daemon_handover "$outcome" "$old_pid" "$new_pid" "$timeout" "$log_path")"; then
