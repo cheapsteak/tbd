@@ -2817,7 +2817,31 @@ test_an_install_runs_only_when_the_version_is_missing() {
     out="$(run_install "$dir")"
     assert_contains "a second install succeeds" "rc=0" "$out"
     assert_contains "and says the version is already installed" "TBD Server 1 already installed" "$out"
-    assert_eq "and signs nothing" "$log" "$(cat "$dir/log" 2>/dev/null)"
+    assert_eq "and signs nothing again" "$(grep -c '^codesign' <<< "$log")" \
+        "$(grep -c '^codesign' "$dir/log")"
+    assert_contains "but registers it again" "lsregister -f $app" "$(tail -n 1 "$dir/log")"
+}
+
+# A registration that failed after the rename leaves the version directory
+# behind, and the next run must try again without failing over it.
+test_an_installed_version_is_registered_again_and_a_failure_is_not_fatal() {
+    local dir out app
+    dir="$TEST_TMP/install-reregister"
+    mkinstallfixture "$dir"
+    app="$dir/acme home/helper/1/TBD Server.app"
+    run_install "$dir" > /dev/null
+    : > "$dir/log"
+    out="$(run_install "$dir")"
+    assert_contains "an already-installed version succeeds" "rc=0" "$out"
+    assert_contains "and says so" "TBD Server 1 already installed" "$out"
+    assert_eq "and registers the bundle once" "lsregister -f $app" "$(cat "$dir/log")"
+
+    printf '#!/bin/sh\nexit 1\n' > "$dir/failing-lsregister"
+    chmod +x "$dir/failing-lsregister"
+    out="$(run_install "$dir" "TBD_LSREGISTER=$dir/failing-lsregister")"
+    assert_contains "a failing registration still succeeds" "rc=0" "$out"
+    assert_contains "and still says the version is installed" "TBD Server 1 already installed" "$out"
+    assert_eq "and prints no warning" "" "$(grep 'warning:' <<< "$out")"
 }
 
 # Two installs of one version at once: the one whose rename comes second finds
@@ -3325,6 +3349,7 @@ test_a_failing_launch_mode_launches_directly
 test_an_install_runs_only_when_the_version_is_missing
 test_an_install_that_loses_the_race_leaves_the_winners_copy
 test_an_install_with_a_bad_version_fails_and_leaves_nothing
+test_an_installed_version_is_registered_again_and_a_failure_is_not_fatal
 test_an_install_whose_signature_fails_leaves_nothing
 test_runtime_products_are_executable_targets
 test_helper_refuses_direct_execution

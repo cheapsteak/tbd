@@ -1661,6 +1661,10 @@ install_launch_helper() {
     esac
     installed="$tbd_home/helper/$version"
     if [ -d "$installed" ]; then
+        # An earlier run may have renamed the bundle into place and then failed
+        # to register it, and nothing else would retry. Best effort, and silent:
+        # a registration that fails again never fails the restart or the update.
+        "$TBD_LSREGISTER" -f "$installed/TBD Server.app" > /dev/null 2>&1 || true
         printf 'TBD Server %s already installed\n' "$version"
         return 0
     fi
