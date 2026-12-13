@@ -55,11 +55,122 @@ struct ProcessCoalitionTests {
         #expect(ProcessCoalition.resourceCoalitionID(of: -1) == nil)
     }
 
+    // MARK: - Scanning a coalition
+
+    /// A listed process that exited after the listing began may have started
+    /// a child the listing missed, so the scan gives no answer, whether the
+    /// process is still a zombie or has been reaped. An exit in the same tick
+    /// as the listing's start counts as after it.
+    @Test func aProcessThatExitsAfterTheListingBeganLeavesTheScanWithoutAnAnswer() {
+        for exitTime in [ScriptedScan.listingBegan + 5, ScriptedScan.listingBegan, nil] {
+            let scan = ScriptedScan(pids: [1, ScriptedScan.serve, 601, 602],
+                                    reads: [601: .exited(exitTime: exitTime), 602: .coalition(ScriptedScan.coalition)])
+            #expect(scan.run() == .lostProcess(601), "exit time \(String(describing: exitTime))")
+        }
+    }
+
+    /// A process whose read is refused is not proof of anything, and a scan
+    /// that waited on it would never answer: the scan skips it and returns the
+    /// members it could read.
+    @Test func aRefusedReadIsSkipped() {
+        let scan = ScriptedScan(pids: [1, ScriptedScan.serve, 601, 602],
+                                reads: [601: .refused, 602: .coalition(ScriptedScan.coalition)])
+        #expect(scan.run() == .members([602]))
+    }
+
+    /// A zombie whose exit came before the listing began started nothing the
+    /// listing could miss, however long it lingers.
+    @Test func aZombieThatExitedBeforeTheListingIsSkipped() {
+        let scan = ScriptedScan(pids: [1, ScriptedScan.serve, 601, 602],
+                                reads: [601: .exited(exitTime: ScriptedScan.listingBegan - 1),
+                                        602: .coalition(ScriptedScan.coalition)])
+        #expect(scan.run() == .members([602]))
+    }
+
+    @Test func aScanCountsOnlyTheOtherProcessesInItsOwnCoalition() {
+        let scan = ScriptedScan(pids: [1, ScriptedScan.serve, 601, 602, 603],
+                                reads: [601: .coalition(ScriptedScan.coalition), 602: .coalition(9),
+                                        603: .coalition(ScriptedScan.coalition)])
+        #expect(scan.run() == .members([601, 603]))
+        #expect(ScriptedScan(pids: [1, ScriptedScan.serve], reads: [:]).run() == .members([]))
+    }
+
+    @Test func aScanWithoutItsOwnCoalitionOrAListingIsNoAnswer() {
+        let unreadable = ProcessCoalition.otherMembers(
+            ofCoalitionOf: ScriptedScan.serve, now: { ScriptedScan.listingBegan }, listing: { [1, ScriptedScan.serve] },
+            read: { _ in .refused })
+        #expect(unreadable == .failed)
+        let unlisted = ProcessCoalition.otherMembers(
+            ofCoalitionOf: ScriptedScan.serve, now: { ScriptedScan.listingBegan }, listing: { nil },
+            read: { _ in .coalition(ScriptedScan.coalition) })
+        #expect(unlisted == .failed)
+    }
+
+    /// The kernel facts the scan rests on: the coalition read fails alike for
+    /// a zombie and for a reaped process, and only the zombie still answers
+    /// when it exited.
+    @Test func aZombieReadsAsExitedAtItsExitTimeAndAReapedProcessWithoutOne() throws {
+        let own = try #require(ProcessCoalition.resourceCoalitionID(of: getpid()))
+        #expect(ProcessCoalition.memberRead(of: getpid()) == .coalition(own))
+
+        let spawned = mach_absolute_time()
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        let status = posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, environ)
+        try #require(status == 0, "posix_spawn /usr/bin/true failed: \(String(cString: strerror(status)))")
+        var reaped = false
+        defer {
+            if !reaped {
+                var waitStatus: Int32 = 0
+                while waitpid(pid, &waitStatus, 0) == -1 && errno == EINTR {}
+            }
+        }
+
+        // Wait for the exit and leave the child a zombie.
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1 && errno == EINTR {}
+        guard case .exited(let exitTime?) = ProcessCoalition.memberRead(of: pid) else {
+            Issue.record("a zombie read as \(ProcessCoalition.memberRead(of: pid)), not as exited with a time")
+            return
+        }
+        #expect(exitTime >= spawned)
+        #expect(exitTime <= mach_absolute_time())
+
+        var waitStatus: Int32 = 0
+        while waitpid(pid, &waitStatus, 0) == -1 && errno == EINTR {}
+        reaped = true
+        #expect(ProcessCoalition.memberRead(of: pid) == .exited(exitTime: nil))
+    }
+
+    @Test func aRealScanOfThisProcessAnswersOrLosesAProcess() {
+        #expect(ProcessCoalition.otherMembers(ofCoalitionOf: getpid()) != .failed)
+    }
+
     @Test func responsibleProcessIsReadableForSelfWhenTheSymbolExists() {
         if ResponsibleProcess.isReadable {
             #expect((ResponsibleProcess.pid(responsibleFor: getpid()) ?? 0) > 0)
         }
         #expect(ResponsibleProcess.pid(responsibleFor: -1) == nil)
+    }
+}
+
+/// One scan of a scripted process table: `serve` is in coalition
+/// `coalition`, the listing holds `pids` and began at `listingBegan`, and each
+/// listed pid reads as `reads` says, or as launchd's coalition, 1, when it
+/// says nothing.
+private struct ScriptedScan {
+    static let serve: pid_t = 500
+    static let coalition: UInt64 = 7
+    static let listingBegan: UInt64 = 1_000
+
+    let pids: [pid_t]
+    let reads: [pid_t: ProcessCoalition.MemberRead]
+
+    func run() -> CoalitionScan {
+        ProcessCoalition.otherMembers(
+            ofCoalitionOf: Self.serve, now: { Self.listingBegan }, listing: { pids },
+            read: { pid in pid == Self.serve ? .coalition(Self.coalition) : reads[pid] ?? .coalition(1) })
     }
 }
 

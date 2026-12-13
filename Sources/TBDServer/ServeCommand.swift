@@ -31,25 +31,30 @@ struct ServeLifetime: Sendable {
 
     private static let logger = Logger(subsystem: "com.tbd.server", category: "serve")
 
-    private let otherMembers: @Sendable () -> Int?
+    private let otherMembers: @Sendable () -> CoalitionScan
     private let clock: any Clock<Duration>
 
-    /// - Parameter otherMembers: how many processes other than `--serve` are
-    ///   in its coalition, or nil when the listing failed.
-    init(otherMembers: @escaping @Sendable () -> Int?, clock: any Clock<Duration> = ContinuousClock()) {
+    /// - Parameter otherMembers: a scan of `--serve`'s coalition, which names
+    ///   the other processes in it or gives no answer.
+    init(otherMembers: @escaping @Sendable () -> CoalitionScan, clock: any Clock<Duration> = ContinuousClock()) {
         self.otherMembers = otherMembers
         self.clock = clock
     }
 
     /// Sleeps `pollInterval`, then lists the coalition, and returns once two
     /// listings in a row find no other member. It never decides before the
-    /// first interval has passed, and a failed listing keeps it waiting.
+    /// first interval has passed, and a listing that gives no answer keeps it
+    /// waiting.
     ///
-    /// One empty listing is not proof. The pid list and each pid's coalition
-    /// are separate reads, so a member that starts a child and exits between
-    /// them is dropped as gone while its child, which the pid list never
-    /// held, stays in the coalition. A second listing, begun once the first
-    /// has ended, holds that child.
+    /// The pid list and each pid's coalition are separate reads, so a member
+    /// can start a child after the pid list is taken and exit before its own
+    /// read. The child is in the coalition and not in the pid list, so such a
+    /// listing gives no answer (`CoalitionScan.lostProcess`) rather than an
+    /// empty one. The second listing, begun once the first has ended, covers
+    /// the one case a listing cannot detect: a member that starts a child and
+    /// exits, and whose pid a new process takes, all before its read. The
+    /// read then finds the new process, and the child is in the second pid
+    /// list.
     func waitUntilAlone() async {
         while true {
             do {
@@ -60,24 +65,37 @@ struct ServeLifetime: Sendable {
                 // from spinning.
                 return
             }
-            guard let count = otherMembers() else {
+            switch otherMembers() {
+            case .members(let members) where members.isEmpty:
+                break
+            case .members(let members):
+                Self.logger.debug("\(members.count, privacy: .public) other coalition members remain")
+                continue
+            case .lostProcess(let pid):
+                Self.logger.debug("""
+                    pid \(pid, privacy: .public) exited during the listing, which may have missed a process \
+                    it started; staying
+                    """)
+                continue
+            case .failed:
                 Self.logger.error("could not list the coalition; staying")
                 continue
             }
-            if count == 0 {
-                switch otherMembers() {
-                case 0:
-                    return
-                case nil:
-                    Self.logger.error("could not list the coalition again to confirm it is empty; staying")
-                case let .some(confirmed):
-                    Self.logger.debug("""
-                        a second listing found \(confirmed, privacy: .public) other coalition members; staying
-                        """)
-                }
-                continue
+            switch otherMembers() {
+            case .members(let members) where members.isEmpty:
+                return
+            case .members(let members):
+                Self.logger.debug("""
+                    a second listing found \(members.count, privacy: .public) other coalition members; staying
+                    """)
+            case .lostProcess(let pid):
+                Self.logger.debug("""
+                    pid \(pid, privacy: .public) exited during the second listing, which may have missed a \
+                    process it started; staying
+                    """)
+            case .failed:
+                Self.logger.error("could not list the coalition again to confirm it is empty; staying")
             }
-            Self.logger.debug("\(count, privacy: .public) other coalition members remain")
         }
     }
 }
@@ -165,7 +183,7 @@ enum ServeCommand {
             logger.info("spawned the daemon, pid \(pid, privacy: .public)")
             reap(pid)
             await ServeLifetime(otherMembers: {
-                ProcessCoalition.otherMembers(ofCoalitionOf: getpid())?.count
+                ProcessCoalition.otherMembers(ofCoalitionOf: getpid())
             }).waitUntilAlone()
             logger.info("nothing else is left in the coalition; exiting")
             return 0

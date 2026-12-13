@@ -223,7 +223,9 @@ gives TBD Server.
   `com.tbd.server`, so a daemon crash leaves a record without a log file to reclaim.
 - **It stays while anything else is in its coalition.** Every 30 seconds, on an injected clock, it
   lists processes and reads each one's coalition with `PROC_PIDCOALITIONINFO`, which needs no
-  root. When it is the only member left, it exits. If the listing fails, it stays.
+  root. When it is the only member left, it exits. It stays if the listing fails, or if a listed
+  process exited after the listing began, since a child that process started may be missing from
+  the listing.
   - Parentage cannot answer this question. Holders outlive their daemon across handovers and
     re-parent to launchd, but they stay in the coalition.
   - A process an agent left running, a dev server say, keeps `--serve` alive. That is correct:
