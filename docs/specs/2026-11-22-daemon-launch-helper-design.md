@@ -394,6 +394,8 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     one file that is never removed, so no lock can be taken on a file that has been unlinked.
 - **`--serve` processes.** No reconciler covers them, because an orphan cannot arise: a `--serve`
   lives only while some other process in its coalition lives, and that process depends on it.
+  `OrphanGC`'s process sweep keeps `TBDServer` by name beside `TBDDaemon` and `TBDApp`, so a
+  `--serve` at `ppid=1` whose cwd is an archived worktree is never signalled.
 
 ### Diagnostics
 

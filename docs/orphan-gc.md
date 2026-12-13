@@ -444,7 +444,9 @@ pass's leftover and is removed (`REAP reclaim-leftover`). `versions.lock` itself
 no lock is ever taken on an unlinked file.
 
 **`--serve` processes need no reconciler**, because an orphan cannot arise: a `--serve` lives only
-while some other process in its coalition lives, and that process depends on it.
+while some other process in its coalition lives, and that process depends on it. The orphan-process
+leg keeps `TBDServer` by name, beside `TBDDaemon` and `TBDApp`: a `--serve` runs at `ppid=1` in the
+cwd its launch started in, which can be a worktree archived since.
 
 ## Cadence and the `gcEnabled` gate
 

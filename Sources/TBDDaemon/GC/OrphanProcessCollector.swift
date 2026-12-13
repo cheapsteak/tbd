@@ -630,8 +630,12 @@ public struct OrphanProcessCollector: Sendable {
         return protected
     }
 
-    /// True when the executable this process is running is `TBDDaemon` or
-    /// `TBDApp` — the TBD binaries whose lifecycles are owned elsewhere.
+    /// True when the executable this process is running is `TBDDaemon`,
+    /// `TBDApp` or `TBDServer` — the TBD binaries whose lifecycles are owned
+    /// elsewhere. A TBD Server `--serve` is the parent of a helper-launched
+    /// daemon and the privacy identity of its sessions; it re-parents to
+    /// launchd when its `--job` exits, runs in the cwd of whatever started the
+    /// launch, and exits by itself once nothing else is left in its coalition.
     ///
     /// `TBDHolder` is deliberately NOT here. A holder whose session row is gone
     /// is a genuine orphan this sweep must still be able to reach; a holder
@@ -654,7 +658,7 @@ public struct OrphanProcessCollector: Sendable {
     /// the one this whole sweep takes. Matching stays on the **basename**, so a
     /// path that merely contains the name (every TBD worktree does) is still
     /// not mistaken for the binary.
-    static let protectedBinaryBasenames: Set<String> = ["TBDDaemon", "TBDApp"]
+    static let protectedBinaryBasenames: Set<String> = ["TBDDaemon", "TBDApp", "TBDServer"]
 
     static func isTBDBinary(_ command: String) -> Bool {
         for token in command.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
