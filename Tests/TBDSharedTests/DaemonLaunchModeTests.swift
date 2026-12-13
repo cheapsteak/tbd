@@ -34,9 +34,10 @@ struct DaemonLaunchModeTests {
     @Test func theProbeEnvironmentIsFenced() {
         let env = DaemonLaunchMode.fencedProbeEnvironment(
             base: ["PATH": "/usr/bin", "TBD_HOME": "/Users/acme/tbd",
-                   "TBD_HANDOVER_FROM_PID": "77", "HOME": "/Users/acme"],
+                   "TBD_HANDOVER_FROM_PID": "77", "HOME": "/Users/acme",
+                   "TBD_SOCKET_PATH": "/tmp/acme.sock", "TBD_MOD_SOCKET_PATH": "/tmp/acme-mod.sock"],
             fence: "/tmp/f")
         #expect(env == ["PATH": "/usr/bin", "TBD_HOME": "/tmp/f/tbd", "TBD_SOCKET_PATH": "/tmp/f/s",
-                        "HOME": "/tmp/f", "CFFIXED_USER_HOME": "/tmp/f"])
+                        "TBD_MOD_SOCKET_PATH": "/tmp/f/m", "HOME": "/tmp/f", "CFFIXED_USER_HOME": "/tmp/f"])
     }
 }

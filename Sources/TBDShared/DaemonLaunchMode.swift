@@ -48,14 +48,18 @@ public enum DaemonLaunchMode: Equatable, Sendable {
     }
 
     /// `base` minus `TBD_HANDOVER_FROM_PID`, with `TBD_HOME=<fence>/tbd`,
-    /// `TBD_SOCKET_PATH=<fence>/s`, `HOME=<fence>` and `CFFIXED_USER_HOME=<fence>`,
-    /// so a daemon binary that predates the probe serves harmlessly in an empty
-    /// directory until the launcher kills it.
+    /// `TBD_SOCKET_PATH=<fence>/s`, `TBD_MOD_SOCKET_PATH=<fence>/m`,
+    /// `HOME=<fence>` and `CFFIXED_USER_HOME=<fence>`, so a daemon binary that
+    /// predates the probe serves harmlessly in an empty directory until the
+    /// launcher kills it. Each socket has its own override that wins over
+    /// `TBD_HOME`, so each is fenced by name: an inherited mod socket path
+    /// would let that daemon replace the live daemon's mod listener.
     public static func fencedProbeEnvironment(base: [String: String], fence: String) -> [String: String] {
         var env = base
         env.removeValue(forKey: "TBD_HANDOVER_FROM_PID")
         env["TBD_HOME"] = fence + "/tbd"
         env["TBD_SOCKET_PATH"] = fence + "/s"
+        env["TBD_MOD_SOCKET_PATH"] = fence + "/m"
         env["HOME"] = fence
         env["CFFIXED_USER_HOME"] = fence
         return env

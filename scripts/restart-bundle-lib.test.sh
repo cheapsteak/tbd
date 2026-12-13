@@ -2609,6 +2609,8 @@ test_the_probe_runs_fenced() {
     started="$(now_ms)"
     out="$(
         export STUB_LAUNCH_MODE=ignores TBD_HANDOVER_FROM_PID=99
+        # Overrides a launcher can inherit, each naming the real installation.
+        export TBD_SOCKET_PATH="$dir/acme home/sock" TBD_MOD_SOCKET_PATH="$dir/acme home/mod.sock"
         export DAEMON_LAUNCH_PROBE_TMP="$dir/probe-tmp" DAEMON_LAUNCH_MODE_LIMIT=1
         read_daemon_launch_mode "$dir/new-daemon" "$dir/acme home" 2>&1
     )"
@@ -2619,7 +2621,7 @@ test_the_probe_runs_fenced() {
     else
         fail "and is given its whole second: it took ${elapsed}ms"
     fi
-    for name in TBD_HOME TBD_SOCKET_PATH HOME CFFIXED_USER_HOME; do
+    for name in TBD_HOME TBD_SOCKET_PATH TBD_MOD_SOCKET_PATH HOME CFFIXED_USER_HOME; do
         value="$(env_value "$dir/probe.env" "$name")"
         case "$value" in
             "$dir/probe-tmp/tbd-probe."*) pass "the probe's $name is inside the fence" ;;

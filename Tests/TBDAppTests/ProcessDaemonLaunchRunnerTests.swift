@@ -58,7 +58,10 @@ struct ProcessDaemonLaunchRunnerTests {
         let clock = EventDrivenTestClock()
         let runner = ProcessDaemonLaunchRunner(
             fenceParent: root,
-            baseEnvironment: { ["PATH": "/usr/bin:/bin", "TBD_HANDOVER_FROM_PID": "77"] },
+            baseEnvironment: {
+                ["PATH": "/usr/bin:/bin", "TBD_HANDOVER_FROM_PID": "77",
+                 "TBD_MOD_SOCKET_PATH": "/tmp/acme-mod.sock"]
+            },
             clock: clock)
         async let probed = runner.launchModeOutput(
             daemonPath: script, home: "/tmp/acme home", limit: DaemonLaunchMode.probeTimeLimit)
@@ -86,6 +89,9 @@ struct ProcessDaemonLaunchRunnerTests {
         let socketPath = try #require(recorded["TBD_SOCKET_PATH"])
         #expect(socketPath == fence + "/s")
         #expect(socketPath.utf8.count < 104)
+        let modSocketPath = try #require(recorded["TBD_MOD_SOCKET_PATH"])
+        #expect(modSocketPath == fence + "/m")
+        #expect(modSocketPath.utf8.count < 104)
         #expect(recorded["TBD_HANDOVER_FROM_PID"] == nil)
 
         let pidText = try String(contentsOfFile: pidPath, encoding: .utf8)

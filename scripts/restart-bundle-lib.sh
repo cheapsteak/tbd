@@ -1510,8 +1510,10 @@ DAEMON_HELPER_LAUNCH_LIMIT=15
 #   read_daemon_launch_mode <daemon_bin> <tbd_home>
 #
 # Runs `<daemon_bin> --launch-mode --home <tbd_home>` fenced: TBD_HOME,
-# TBD_SOCKET_PATH, HOME and CFFIXED_USER_HOME point into an empty directory
-# made for the probe and removed after it, TBD_HANDOVER_FROM_PID is removed,
+# TBD_SOCKET_PATH, TBD_MOD_SOCKET_PATH, HOME and CFFIXED_USER_HOME point into
+# an empty directory made for the probe and removed after it (each socket's
+# override wins over TBD_HOME, so each is fenced by name),
+# TBD_HANDOVER_FROM_PID is removed,
 # and it is stopped after DAEMON_LAUNCH_MODE_LIMIT seconds. A binary from
 # before --launch-mode then serves harmlessly until it is stopped: it claims
 # no real pid file or socket, writes nothing in a real place, and retires no
@@ -1527,7 +1529,8 @@ read_daemon_launch_mode() {
         return 0
     fi
     out="$(run_with_time_limit "$DAEMON_LAUNCH_MODE_LIMIT" env -u TBD_HANDOVER_FROM_PID \
-        TBD_HOME="$fence/tbd" TBD_SOCKET_PATH="$fence/s" HOME="$fence" CFFIXED_USER_HOME="$fence" \
+        TBD_HOME="$fence/tbd" TBD_SOCKET_PATH="$fence/s" TBD_MOD_SOCKET_PATH="$fence/m" \
+        HOME="$fence" CFFIXED_USER_HOME="$fence" \
         "$daemon_bin" --launch-mode --home "$tbd_home" 2>/dev/null)" || rc=$?
     rm -rf "$fence"
     if [ "$rc" -eq 0 ]; then

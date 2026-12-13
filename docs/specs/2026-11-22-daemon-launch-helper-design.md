@@ -245,8 +245,9 @@ launches) or when one is about to be replaced (handover), so a launcher cannot a
 from which it derives the database and the helper path.
 
 Launchers run this probe fenced, the way `scripts/test.sh` fences a test run. `TBD_HOME`,
-`TBD_SOCKET_PATH`, `HOME` and `CFFIXED_USER_HOME` point into an empty temporary directory, and
-`TBD_HANDOVER_FROM_PID` is removed. A probe still running after 5 seconds is killed. The fence is
+`TBD_SOCKET_PATH`, `TBD_MOD_SOCKET_PATH`, `HOME` and `CFFIXED_USER_HOME` point into an empty
+temporary directory, and `TBD_HANDOVER_FROM_PID` is removed. Each socket's override wins over
+`TBD_HOME`, so each is fenced by name. A probe still running after 5 seconds is killed. The fence is
 for a daemon binary from before `--launch-mode`, which ignores the arguments and starts serving.
 Fenced, it claims no real pid file or socket, writes nothing in a real place, and retires no
 predecessor, and the time limit ends it. Launchers and binaries normally come from one build, so
