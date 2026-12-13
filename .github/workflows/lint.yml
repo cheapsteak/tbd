@@ -1,0 +1,481 @@
+name: Lint
+
+# The required `Lint` check: three parts and a judge.
+#
+#   - `changes`, the Lint gate, decides on Linux whether the macOS self-tests
+#     can say anything about this run's changes.
+#   - `lint-linux`, Lint on Linux, runs SwiftLint and every check and harness
+#     that behaves the same on Linux, on every run.
+#   - `lint-macos`, Lint macOS self-tests, runs the self-tests that need
+#     macOS, and is skipped only on the gate's explicit `false`.
+#   - `lint`, named `Lint`, runs whatever happened before it and judges the
+#     other three. It is the one job in `.github/workflows/` that carries the
+#     name branch protection requires.
+#
+# The macOS self-tests test the build, install and test tooling, and a change
+# that touches none of their inputs cannot change their result. GitHub allows
+# five concurrent macOS jobs account-wide, and the Swift suite in `test.yml`
+# takes one per run, so most pull requests and most merges need no macOS
+# runner for Lint.
+# Design: docs/specs/2026-12-12-lint-off-macos-design.md.
+#
+# The gate is `scripts/ci/lint-macos-needed.sh`. Its harness,
+# `scripts/ci/lint-macos-needed.test.sh`, holds the drift check that keeps the
+# gate's input list complete, and pins the wiring below line by line: no
+# fixture can evaluate a GitHub expression, so the lines that make the gate
+# fail closed are checked as written.
+
+on:
+  # No branch filter: a stacked pull request, whose base is another pull
+  # request's branch, gets its own Lint run, as in `phone.yml`.
+  #
+  # No `paths:` or `paths-ignore:` filter, here or on any other trigger. A
+  # workflow that a path filter keeps from starting never reports, and a
+  # required `Lint` that never reports stays pending, so the pull request
+  # could not merge. The `changes` job is the path filter, and it fails
+  # closed.
+  pull_request:
+  # A push is judged by what it brought: the gate diffs the branch's tree
+  # before the push against its tree after.
+  push:
+    branches: [main]
+  # Runs the macOS self-tests whatever changed. It covers what no diff shows:
+  # an input the drift check cannot see, a change to the `macos-26` image,
+  # and a push whose own run did not run the self-tests, because its macOS job
+  # got no runner or the push started no run. At 09:30 UTC: after the day's
+  # merges, which land between 14:00 and 06:00 UTC; ahead of `nightly.yml`'s
+  # macOS job at 11:00 UTC, so the two do not hold two of the five macOS slots
+  # at once; and off the hour, since GitHub documents that scheduled runs are
+  # delayed at high load, that the start of every hour is such a time, and
+  # that some queued runs may be dropped.
+  schedule:
+    - cron: '30 9 * * *'
+  # Always runs the macOS self-tests.
+  workflow_dispatch:
+
+# A pull request's newer push cancels its older run. A cancelled run still
+# runs `Lint`, which fails it, and the newer run reports `Lint` for the new
+# head.
+#
+# Every other run gets a group of its own, keyed by its run ID, so no push,
+# scheduled or dispatched run is cancelled, or replaced while it waits.
+# GitHub replaces a waiting run when a newer one joins its group, even
+# without `cancel-in-progress`, and a push run judges only what its own push
+# brought, so a replaced one would leave that push judged by nobody.
+#
+# Keyed on the pull request number rather than the head branch's name, so a
+# fork's pull request from a branch named `main`, or two forks' pull requests
+# from same-named branches, never share a group.
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# The SwiftLint image, by tag and digest, read by the SwiftLint step and by
+# the canary, `scripts/check-swiftlint-rules-fire.sh`. It is SwiftLint's
+# official image, built on Ubuntu with SourceKit, and its entrypoint is
+# `swiftlint`, so the arguments after the image are SwiftLint's. 0.65.1 is the
+# version `brew install swiftlint` resolves to on the `macos-26-arm64` image
+# 20261130.0538.1; the pre-push hook runs the developer's own Homebrew
+# SwiftLint. The digest keeps the image from changing under the canary, and
+# bumping it is a pull request, on which the canary runs.
+env:
+  SWIFTLINT_IMAGE: ghcr.io/realm/swiftlint:0.65.1@sha256:f47e083201e47a136cda5ae847595bfe00226c444ca226fa74fa5dc648a9b057
+
+# Every job carries a job-level `timeout-minutes`, as in test.yml: GitHub's
+# default is 360 minutes, and an untimed job that wedges leaves its check
+# unreported for six hours, on `lint-macos` while holding one of the five
+# macOS slots. Each bound is several times the job's normal run, a bound on a
+# wedge rather than a performance budget.
+jobs:
+  # Whether `lint-macos` can say anything about this run's changes. Its
+  # `macos` output is the decide step's; a gate that fails, or ends before
+  # writing it, leaves it empty, and `lint-macos` reads an empty answer as
+  # "run". The step summary lists every changed file and whether it is an
+  # input.
+  changes:
+    name: Lint gate
+    runs-on: ubuntu-latest
+    # 5: a full-history checkout and one `git diff`, well under a minute.
+    # `lint-macos` waits for this job.
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      # `fetch-depth: 0` puts `origin/<base>`, the history to find a merge base
+      # with, and a push's previous commit in the clone. Without it none of
+      # them resolves, and the gate answers `true` on every run: never red,
+      # and nothing ever skips.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Everything the gate reads from the event reaches it through `env:`,
+      # never through the `run:` text: an expression written into `run:`
+      # becomes shell source, and through `env:` it stays data.
+      - name: Decide whether this run needs the macOS self-tests
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          PUSH_FORCED: ${{ github.event.forced }}
+        run: bash scripts/ci/lint-macos-needed.sh
+
+  # Every Lint step that behaves the same on Linux. It has no `if:`, so it
+  # runs on every run and nothing skips it.
+  #
+  # Every step after the checkout carries `!cancelled()` rather than the
+  # implicit `success()`: one red check must not cost the others their
+  # verdicts, and the author fixing it wants every verdict at once.
+  lint-linux:
+    name: Lint on Linux
+    runs-on: ubuntu-latest
+    # 10: the steps take about two minutes together, most of it the image
+    # pull, SwiftLint's 13 to 19 s and the Lint gate's harness, about 30 s on
+    # a Mac.
+    timeout-minutes: 10
+    steps:
+      # `fetch-depth: 0` is load-bearing for the migration lint below: its
+      # history-is-frozen check needs `git merge-base origin/main HEAD`, and
+      # the default shallow checkout has neither the remote-tracking ref nor
+      # the history to find a merge base with.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Python 3.9 for the daemon layer check and the leftover-tmux probe
+      # check below, which hold their code to 3.9: the `python3` a Mac without
+      # Homebrew provides is Apple's 3.9.6, and the pre-push hook runs the
+      # checks under it. The runner's own `python3` is newer and accepts
+      # syntax 3.9 refuses. `uv`, at the version pinned here, installs CPython
+      # 3.9 in about 2 s. `actions/setup-python` has no 3.9 for this Ubuntu;
+      # it has one for `ubuntu-24.04`, the fallback should `uv` stop offering
+      # 3.9.
+      - name: Install Python 3.9
+        if: ${{ !cancelled() }}
+        env:
+          UV_VERSION: 0.9.5
+        run: |
+          set -euo pipefail
+          curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" -o "$RUNNER_TEMP/uv-install.sh"
+          UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh "$RUNNER_TEMP/uv-install.sh"
+          "$RUNNER_TEMP/uv/uv" python install 3.9
+          py="$("$RUNNER_TEMP/uv/uv" python find 3.9)"
+          "$py" -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version; print(sys.version)'
+          echo "PY39=$py" >> "$GITHUB_ENV"
+
+      # The image named by SWIFTLINT_IMAGE above, with the checkout mounted at
+      # its own path, so the paths in the root and nested configs and in
+      # SwiftLint's findings are the runner's.
+      - name: SwiftLint (strict)
+        if: ${{ !cancelled() }}
+        run: docker run --rm -v "$PWD:$PWD" -w "$PWD" "$SWIFTLINT_IMAGE" --strict
+
+      # SwiftLint runs the custom regex rules through SourceKit, and a
+      # SwiftLint that cannot load SourceKit skips them with only a warning:
+      # on a clean tree, a silent pass. The canary lints a fixture tree with
+      # the same image and fails unless every custom rule fires and every
+      # planted negative case stays quiet.
+      - name: Check that every SwiftLint custom rule fires
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-swiftlint-rules-fire.sh
+
+      # Two independent halves. The sources hash catches "sources changed, .a
+      # not rebuilt"; the archive hash catches stamp/archive desync (stamp
+      # staged without the .a, or a binary merge conflict resolved to the wrong
+      # side) which the sources hash alone cannot see. The file list must stay
+      # in lockstep with scripts/build-rust.sh — see the comment there.
+      - name: Verify committed Rust archive is not stale
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          STAMP=rust/comrak-ffi/lib/.build-stamp
+          EXPECTED_SRC=$(shasum -a 256 rust/comrak-ffi/src/lib.rs rust/comrak-ffi/Cargo.toml rust/comrak-ffi/Cargo.lock \
+            | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+          EXPECTED_LIB=$(shasum -a 256 rust/comrak-ffi/lib/libcomrak_ffi.a | awk '{print $1}')
+          ACTUAL_SRC=$(sed -n 1p "$STAMP")
+          ACTUAL_LIB=$(sed -n 2p "$STAMP")
+          if [ -z "$ACTUAL_LIB" ]; then
+            echo "::error::$STAMP is missing its archive-hash line (line 2)."
+            echo "Regenerate it with scripts/build-rust.sh and commit the result."
+            exit 1
+          fi
+          if [ "$EXPECTED_SRC" != "$ACTUAL_SRC" ]; then
+            echo "::error::rust/comrak-ffi/lib/libcomrak_ffi.a is stale."
+            echo "Rust sources changed without regenerating the archive."
+            echo "Run scripts/build-rust.sh and commit the result."
+            echo "expected $EXPECTED_SRC"
+            echo "committed $ACTUAL_SRC"
+            exit 1
+          fi
+          if [ "$EXPECTED_LIB" != "$ACTUAL_LIB" ]; then
+            echo "::error::rust/comrak-ffi/lib/libcomrak_ffi.a does not match its stamp."
+            echo "The archive and .build-stamp are out of sync (partial commit or bad merge resolution)."
+            echo "Run scripts/build-rust.sh and commit both files together."
+            echo "expected $EXPECTED_LIB"
+            echo "committed $ACTUAL_LIB"
+            exit 1
+          fi
+          echo "archive stamp matches sources and archive"
+
+      # The migration lint and its own harness. Both are pure Python/git/sqlite
+      # — no SwiftPM, no compiler — which is the whole point: a PR that adds a
+      # migration touches no Swift, and its author must not need a build to
+      # learn whether the SQL parses. See
+      # docs/specs/2026-08-19-migration-identifier-scheme-design.md. The lint
+      # runs under the runner's `python3`.
+      - name: Lint SQL migrations
+        if: ${{ !cancelled() }}
+        run: python3 scripts/lint-migrations.py
+
+      # `Migrations/` ships empty, so on this tree every guard but
+      # history-frozen has nothing real to act on. This harness is the only
+      # exercise they get: one fixture per guard that must fail, plus a
+      # mutation that disables the guard and proves its fixture then passes.
+      # It runs here, in a required job, so a red one blocks the merge.
+      - name: Test the migration lint
+        if: ${{ !cancelled() }}
+        run: bash scripts/lint-migrations.test.sh
+
+      # The scratchpad sweep's harness. It runs nothing destructive: it builds
+      # scratchpad directories in temp directories and drives the sweep through
+      # its seams, so no real scratchpad or `~/tbd` is read or written. The
+      # sweep is not Swift, so no suite anywhere else covers it, and the rails
+      # it tests are what stand between a sweep and a live session's scratch
+      # directory. It runs here, in a required job, so a red one blocks the
+      # merge. Its sibling, the build reclaim's harness, reads BSD `stat -f`
+      # and runs in `lint-macos`.
+      - name: Test the scratchpad sweep
+        if: ${{ !cancelled() }}
+        run: bash scripts/sweep-scratchpads.test.sh
+
+      # The daemon layer check (docs/specs/2026-10-30-daemon-layer-order-design.md).
+      # It fails when a folder under Sources/TBDDaemon uses one in its own
+      # layer or a higher one of scripts/daemon-layers.txt, and when a folder
+      # has no layer. Like the migration lint it is build-free Python, about
+      # 1 s, so a PR learns about a reference against the order without
+      # waiting on a build. Under the Python 3.9 installed above, so syntax
+      # newer than 3.9 fails here. Its harness needs only bash and Python and
+      # runs in `script-harnesses` in test.yml.
+      - name: Check the daemon's layer order
+        if: ${{ !cancelled() }}
+        run: |
+          "${PY39:?Python 3.9 was not installed}" scripts/lint-daemon-layers.py
+
+      # Every test construction of a WorktreeLifecycle or a
+      # HibernationCoordinator names its leftover-tmux probe, so no suite reads
+      # a runner's process table through the production one. Build-free
+      # Python under the Python 3.9 installed above, about 2 s; its self-test
+      # runs in `script-harnesses` in test.yml.
+      - name: Check that tests name their leftover-tmux probe
+        if: ${{ !cancelled() }}
+        run: |
+          "${PY39:?Python 3.9 was not installed}" scripts/lint-test-leftover-tmux-probe.py
+
+      # The done test for retiring SwiftTerm
+      # (docs/specs/2026-11-13-swiftterm-retirement-design.md, "D – SwiftTerm
+      # goes"): no line under Sources, Tests or Package.swift names SwiftTerm
+      # but the frozen device identity, the frozen migration, attribution lines
+      # for adapted code and citations of the spec. A `git grep`, under a
+      # second. Here because this job is never skipped; its harness runs in
+      # `script-harnesses` in test.yml.
+      - name: Check that SwiftTerm is gone
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-swiftterm-gone.sh
+
+      # The harness for the Swift suite gate (the `changes` job in test.yml),
+      # and the one check that keeps its skip honest: a drift check that
+      # gathers every script the `test` job can reach — the two wrappers, what
+      # the job names, a `"scripts/…"` literal in a Swift file, and whatever
+      # any of those names or loads in turn — and fails if the gate's list of
+      # suite scripts is missing one, or if the job uses a local action. A PR
+      # that makes the suite depend on a new script edits one of those files,
+      # so it runs the suite and this step reddens until the script is
+      # listed. It also pins the `needs:`/`if:` wiring in test.yml that makes
+      # that gate fail closed. Here because a drift check must judge every
+      # pull request, and this job is never skipped. Under the runner's bash;
+      # `lint-macos` runs it again under bash 3.2. Fixture repos in temp dirs,
+      # no build, a few seconds.
+      # docs/specs/2026-10-25-skip-swift-suite-for-non-code-prs-design.md
+      - name: Test the Swift suite gate
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/swift-suite-needed.test.sh
+
+      # The Lint gate's harness: its rule, its verdict, the drift check that
+      # keeps its input list complete, and this file's wiring. Here for the
+      # same reason as the Swift suite gate's: its drift check must judge every
+      # pull request. Under the runner's bash; `lint-macos` runs it again
+      # under bash 3.2.
+      - name: Test the Lint gate
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/lint-macos-needed.test.sh
+
+  # The self-tests that need macOS: each harness drives a macOS-only tool, or
+  # proves that a script runs under Apple's bash 3.2.
+  #
+  # Skipped only when the gate answered an explicit `false`. When the gate
+  # fails, or ends without writing an answer, its output is empty, `!=
+  # 'false'` holds, and this job runs: a broken gate costs a macOS run, never
+  # a missed one. `!cancelled()` is what lets it run after a FAILED gate: with
+  # no status function in a job's `if:`, GitHub adds an implicit `success()`,
+  # so a failed dependency would skip it. It still skips when the run itself
+  # is cancelled, and `Lint` then fails.
+  #
+  # One step per harness, so a red check names the harness that failed. Every
+  # step after the checkout carries `!cancelled()` rather than the implicit
+  # `success()`: one harness going red must not cost the others their
+  # verdicts, and the author fixing it wants every verdict at once. Each
+  # harness keeps its shell, and the bash 3.2 runs name `/bin/bash`, which on
+  # macOS is Apple's bash 3.2: a plain `bash` can resolve to a Homebrew bash 5
+  # on the runner.
+  lint-macos:
+    name: Lint macOS self-tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
+    runs-on: macos-26
+    # 20: no SwiftPM build at all. The installer harnesses take about 7
+    # minutes together, the stall watchdog's about 1.5 and the fence's a
+    # little over 1, so a run takes about ten minutes.
+    timeout-minutes: 20
+    steps:
+      # The full clone these harnesses are written against.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The fence in `scripts/test.sh` is what stands between the suite and the
+      # developer's real ~/tbd, ~/.claude and ~/.codex. This harness drives
+      # every one of its guards against fixture directories with a stub
+      # `swift`: no build, no real home touched. It runs here rather than in
+      # the `test` job so a weakened fence fails without waiting on a build;
+      # and on macOS because the guards read BSD `stat -f` and `ps -o lstart=`.
+      - name: Test the test fence
+        if: ${{ !cancelled() }}
+        run: bash scripts/test.test.sh
+
+      # The build reclaim's harness. It runs nothing destructive: it builds
+      # fixture worktrees in temp directories and drives the script through its
+      # `ps`, `lsof`, worktree-list and clock seams, so no real worktree or
+      # `~/tbd` is read or written. On macOS because `reclaim-build.sh` reads
+      # BSD `stat -f`. The script is not Swift, so no suite anywhere else
+      # covers it, and the rails it tests are what stand between a sweep and a
+      # developer's running binaries.
+      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+        run: bash scripts/reclaim-build.test.sh
+
+      # The four installer harnesses, one step each. The plist writer drives
+      # `plutil`, and the bundle assembly hard-links into a `.app` and installs
+      # it with `cp -cR`, the APFS clone flag; Linux has neither. The update
+      # harness could run on Linux for its argument, lock, re-exec and wake
+      # cases, but then its install-and-handover cases — the ones that prove a
+      # failed handover puts the previous app bundle back — would have to be
+      # dropped, and those cover the path where a wrong answer costs an
+      # operator their installation.
+      #
+      # All four build fixture repos in temp directories and put stub
+      # codesign/security/open/pkill/pgrep first on PATH, with the library's
+      # `TBD_LSREGISTER` seam pointed at a stub as well, so nothing here signs,
+      # launches, kills, registers, or writes outside its own scratch
+      # directory. The WIP guard harness needs only bash and git and runs in
+      # `script-harnesses` in test.yml.
+      #
+      # The update and build-library harnesses run under `/bin/bash`, named
+      # explicitly, because `tbd update` has to work on a machine whose only
+      # bash is 3.2. Each harness pins every nested `bash` to its own
+      # interpreter, so the whole run stays on 3.2. The build-library
+      # harness's SDK cases model an Apple toolchain, and some of its cases
+      # walk the process tree with BSD `ps`.
+      - name: Test the restart environment library
+        if: ${{ !cancelled() }}
+        run: bash scripts/restart-environment-lib.test.sh
+
+      - name: Test the bundle library
+        if: ${{ !cancelled() }}
+        run: bash scripts/restart-bundle-lib.test.sh
+
+      - name: Test the updater under bash 3.2
+        if: ${{ !cancelled() }}
+        run: /bin/bash scripts/update.test.sh
+
+      - name: Test the build library under bash 3.2
+        if: ${{ !cancelled() }}
+        run: /bin/bash scripts/restart-build-lib.test.sh
+
+      # The flake fixer's `fix` job runs on macOS, under the runner's bash 3.2,
+      # and the other flake harnesses run on Linux under bash 5, which passes
+      # steps 3.2 cannot run. This one reads every macOS `run:` script in
+      # flake-fixer.yml and the scripts they run, checks them against 3.2's
+      # gaps – including a `case` inside `$( … )`, which `bash -n` cannot see
+      # because 3.2 parses a substitution only when it runs it – and runs the
+      # steps every later one depends on under 3.2. Here because it needs
+      # Apple's bash 3.2, the one the `fix` job runs under; it fails rather
+      # than skips under $CI without one. About 5 s.
+      - name: Test the flake fixer's macOS steps under bash 3.2
+        if: ${{ !cancelled() }}
+        run: /bin/bash scripts/flake-bash32.test.sh
+
+      # The two gates' harnesses again, under Apple's bash 3.2. `Lint on Linux`
+      # runs both on every pull request under bash 5; these runs prove that
+      # each gate stays runnable by hand on a Mac, where it is replayed over
+      # merged pull requests' file lists. The gate counts each gate's two files
+      # among its inputs, so a change to either runs them here.
+      - name: Test the Swift suite gate under bash 3.2
+        if: ${{ !cancelled() }}
+        run: /bin/bash scripts/ci/swift-suite-needed.test.sh
+
+      - name: Test the Lint gate under bash 3.2
+        if: ${{ !cancelled() }}
+        run: /bin/bash scripts/ci/lint-macos-needed.test.sh
+
+      # The stall watchdog's own harness: fixture directories, a stub
+      # `scripts/test.sh` and a stub `sample`, no build, no SwiftPM, no real
+      # store touched. It cannot run on Linux because everything it drives is
+      # BSD — `script(1)` takes different arguments on Linux, `ps` there is
+      # GNU, and `sample` does not exist at all.
+      #
+      # About 90 s, and almost all of that is waiting rather than working: the
+      # script polls in 5-second steps, and the escalation case must sit out
+      # the whole 30-second grace window because that window is the thing it
+      # measures. Ninety seconds of waiting on a job that builds nothing is far
+      # cheaper than ninety seconds on the `test` job's critical path, which is
+      # why it runs here.
+      #
+      # It runs LAST so a bug in it costs the least: every cheaper verdict in
+      # this job has already reported by the time it starts.
+      - name: Test the stall watchdog
+        if: ${{ !cancelled() }}
+        run: /bin/bash scripts/ci/watched-test-pass.test.sh
+
+  # The one job in `.github/workflows/` named `Lint`, the check branch
+  # protection requires. Branch protection matches a required check by job
+  # name, so a second job with that name would report into the same check.
+  #
+  # `always()` on the job: a job skipped for any reason reports success to
+  # branch protection, so in a cancelled run, or after a failed dependency,
+  # this job must still run, and fail, rather than be skipped into a pass.
+  # `always()` on every step as well: a step's default `success()` would skip
+  # the verdict after a failed checkout, and a job whose steps were all
+  # skipped reports success too.
+  #
+  # The verdict fails unless it needs exactly these three jobs. It passes when
+  # `lint-linux` succeeded and `lint-macos` succeeded, or was skipped while
+  # the gate succeeded and answered exactly `false`.
+  lint:
+    name: Lint
+    needs: [changes, lint-linux, lint-macos]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    # 5: a checkout and one `jq` pass over the `needs` context.
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ always() }}
+      - name: Pass only when both parts passed or the gate skipped the macOS part
+        if: ${{ always() }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: bash scripts/ci/lint-macos-needed.sh --verdict
