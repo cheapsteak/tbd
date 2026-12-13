@@ -292,19 +292,20 @@ ledger_cat() {
 # adopts no issue through the row, and flake-verify, finding no row for a
 # target quarantined only through it, reads the target's retry records as
 # unexpected and fails every iteration rather than pass a fix. F6 names the
-# row. A row whose backticked name holds a `(` gets a line on stderr too: the
-# flake tools end a test's name at its first `(`, so they match no test to it.
+# row. A row whose backticked name holds a `(` or a `/` gets a line on stderr
+# too: the flake tools start a test's name after its test ID's last `/` and
+# end it at its first `(`, so they match no test to it.
 #
 # The scan does not see a trait made through a stored reference to
 # `.flaky(issue:)`, or a Swift file reached through a symbolic link, and a
-# bare `/…/` regex literal holding a quote or a comment opener can make it
-# misread what follows. A comment, string or regex it reads as open at the end
-# of a file, which in a file that compiles is such a misread, gets a line on
-# stderr naming where it opens, and fails the command when a `.flaky(` follows
-# it, since that may be a quarantine the rows leave out. A misread that a later
-# delimiter closes again is silent. A file or directory under Tests/ it cannot
-# look up or read, or a missing Tests/, fails the command, which every caller
-# treats as fatal.
+# bare `/…/` regex literal holding a quote, a backtick or a comment opener can
+# make it misread what follows. A comment, string or regex it reads as open at
+# the end of a file, which in a file that compiles is such a misread, gets a
+# line on stderr naming where it opens, and fails the command when a `.flaky(`
+# follows it, since that may be a quarantine the rows leave out. A misread that
+# a later delimiter closes again is silent. A file or directory under Tests/ it
+# cannot look up or read, or a missing Tests/, fails the command, which every
+# caller treats as fatal.
 inventory() {
   local out="" root="."
   while [[ $# -gt 0 ]]; do
@@ -516,9 +517,10 @@ def rows_of(path, text):
         if unread:
             sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: cannot read the "
                              f"{' and '.join(unread)} of this .flaky(, so its row says ?\n")
-        if "(" in func:
-            sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: the flake tools end a "
-                             f"test's name at its first (, so no test ID they read matches {func}\n")
+        if "(" in func or "/" in func:
+            sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: the flake tools start a "
+                             f"test's name after its test ID's last / and end it at its first (, so no test ID "
+                             f"they read matches {func}\n")
         rows.append(f"{path}\t{func}\t{number}\n")
     return rows, hidden
 

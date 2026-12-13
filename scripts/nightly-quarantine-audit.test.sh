@@ -1861,21 +1861,30 @@ SWIFT
 2908|s/DELIMITER\.finditer\(code,/re.compile("[()]").finditer(code,/
 MUTATIONS
 
-  # The flake tools end a test's name at its first `(`, so a row whose name
-  # holds one matches no test of theirs, and stderr says so.
+  # The flake tools start a test's name after its test ID's last `/` and end
+  # it at its first `(`, so a row whose name holds either matches no test of
+  # theirs, and stderr says so.
   tree="$(mktmpd)"
   swift_fixture "$tree" RawNames.swift <<'SWIFT'
 @Test(.flaky(issue: 2909)) func `runs (fast)`() {}
+@Test(.flaky(issue: 2910)) func `reads a/b`() {}
 SWIFT
+  local unmatched="the flake tools start a test's name after its test ID's last / and end it at its first (, so no test ID they read matches"
   inventory_of "$SCRIPT" "$tree"
-  assert_eq "a parenthesis in a test's name -> exit 0" "0" "$INV_RC"
+  assert_eq "a parenthesis or a slash in a test's name -> exit 0" "0" "$INV_RC"
   # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
-  assert_eq "a parenthesis in a test's name -> its row" "$(rows_in "$file" '`runs (fast)`|2909')" "$INV_OUT"
-  assert_eq "a parenthesis in a test's name -> a line on stderr" \
-    "nightly-quarantine-audit: inventory: $file:1: the flake tools end a test's name at its first (, so no test ID they read matches \`runs (fast)\`" \
+  assert_eq "a parenthesis or a slash in a test's name -> their rows" \
+    "$(rows_in "$file" '`runs (fast)`|2909' '`reads a/b`|2910')" "$INV_OUT"
+  assert_eq "a parenthesis or a slash in a test's name -> a line on stderr each" \
+    "nightly-quarantine-audit: inventory: $file:1: $unmatched \`runs (fast)\`
+nightly-quarantine-audit: inventory: $file:2: $unmatched \`reads a/b\`" \
     "$INV_ERR"
-  inventory_of "$(mk_mutant 's/^( *)if "\(" in func:$/\1if False:/')" "$tree"
+  # MUTATIONS: say nothing; say nothing for a slash.
+  inventory_of "$(mk_mutant 's/^( *)if "\(" in func or .*:$/\1if False:/')" "$tree"
   assert_eq "quiet mutation -> nothing on stderr, so this case can fail" "" "$INV_ERR"
+  inventory_of "$(mk_mutant 's/if "\(" in func or "\/" in func:/if "(" in func:/')" "$tree"
+  assert_eq "no-slash mutation -> the slash's line lost, so this case can fail" \
+    "nightly-quarantine-audit: inventory: $file:1: $unmatched \`runs (fast)\`" "$INV_ERR"
 }
 
 test_inventory_ends_a_line_at_a_carriage_return() {
@@ -2014,6 +2023,34 @@ SWIFT
   assert_eq "whole-file mutation -> exit 2, so this case can fail" "2" "$INV_RC"
   inventory_of "$(mk_mutant 's/^( *)if unclosed is not None:$/\1if False:/')" "$tree"
   assert_eq "quiet mutation -> nothing on stderr, so this case can fail" "" "$INV_ERR"
+}
+
+test_inventory_marks_what_a_backtick_in_a_bare_regex_hides() {
+  # A backtick in a bare regex pairs with the next backtick on its line, as
+  # the scan reads it, so the name it opens swallows the attribute's `)`.
+  # Every `.flaky(` from there to the end of the file gets a `?` row and a
+  # line on stderr, and the command succeeds. This pins that behaviour, so a
+  # change to it is a decision.
+  local file=Tests/AcmeTests/BareTick.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" BareTick.swift <<'SWIFT'
+@Test(.flaky(issue: 2704), arguments: [/`/]) func `bare tick then name`(_ r: Regex<Substring>) {}
+@Test(.flaky(issue: 2705)) func after() {}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "a backtick in a bare regex -> exit 0" "0" "$INV_RC"
+  assert_eq "a backtick in a bare regex -> ? for this test and every one after it" \
+    "$(rows_in "$file" '?|2704' '?|2705')" "$INV_OUT"
+  assert_eq "a backtick in a bare regex -> a line on stderr each" \
+    "nightly-quarantine-audit: inventory: $file:1: cannot read the test function of this .flaky(, so its row says ?
+nightly-quarantine-audit: inventory: $file:2: cannot read the test function of this .flaky(, so its row says ?" \
+    "$INV_ERR"
+  # MUTATION: count the parentheses in a backticked name; both rows read.
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  inventory_of "$(mk_mutant 's/^(DELIMITER = re\.compile\(r.)`\[\^`\\r\\n\]\*`\|/\1/')" "$tree"
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  assert_eq "name-as-delimiters mutation -> both rows read, so this case can fail" \
+    "$(rows_in "$file" '`bare tick then name`|2704' 'after|2705')" "$INV_OUT"
 }
 
 test_inventory_reports_nothing_for_a_file_whose_literals_all_close() {
