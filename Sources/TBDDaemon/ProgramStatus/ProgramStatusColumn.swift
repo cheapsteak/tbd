@@ -106,29 +106,38 @@ public protocol AgentEventRecording: Sendable {
 }
 
 /// Everything `ProgramStatusStore` does outside its own memory: the column
-/// write, the attention banner, and the PR-poll ledger stamp. Production
-/// builds it in `ProgramStatusEffects.live`; a store built with `.inert`
-/// keeps reports in memory and acts on nothing.
+/// write, raising and retracting the attention banner, and the PR-poll ledger
+/// stamp. Production builds it in `ProgramStatusEffects.live`; a store built
+/// with `.inert` keeps reports in memory and acts on nothing.
 public struct ProgramStatusEffects: Sendable {
     public let writeColumns: @Sendable (ProgramStatusColumnWrite) async -> ProgramStatusColumnOutcome
-    public let raiseAttention: @Sendable (_ worktreeID: UUID, _ message: String) async -> Void
+    /// Raise the banner for the terminal's wait, stamped with the terminal.
+    public let raiseAttention: @Sendable (
+        _ worktreeID: UUID, _ terminalID: UUID, _ message: String) async -> Void
+    /// Mark read the banners this store raised for the terminal and that are
+    /// still unread: its wait has ended.
+    public let retractAttention: @Sendable (_ worktreeID: UUID, _ terminalID: UUID) async -> Void
     public let recordAgentEvent: @Sendable (_ terminalID: UUID, _ worktreeID: UUID, _ at: Date) async -> Void
 
     public init(
         writeColumns: @escaping @Sendable (ProgramStatusColumnWrite) async -> ProgramStatusColumnOutcome,
-        raiseAttention: @escaping @Sendable (_ worktreeID: UUID, _ message: String) async -> Void,
+        raiseAttention: @escaping @Sendable (
+            _ worktreeID: UUID, _ terminalID: UUID, _ message: String) async -> Void,
+        retractAttention: @escaping @Sendable (_ worktreeID: UUID, _ terminalID: UUID) async -> Void,
         recordAgentEvent: @escaping @Sendable (_ terminalID: UUID, _ worktreeID: UUID, _ at: Date) async -> Void
     ) {
         self.writeColumns = writeColumns
         self.raiseAttention = raiseAttention
+        self.retractAttention = retractAttention
         self.recordAgentEvent = recordAgentEvent
     }
 
-    /// Writes nothing (every column write is refused), raises nothing, stamps
-    /// nothing.
+    /// Writes nothing (every column write is refused), raises and retracts
+    /// nothing, stamps nothing.
     public static let inert = ProgramStatusEffects(
         writeColumns: { _ in .refused },
-        raiseAttention: { _, _ in },
+        raiseAttention: { _, _, _ in },
+        retractAttention: { _, _ in },
         recordAgentEvent: { _, _, _ in })
 }
 
@@ -139,17 +148,42 @@ public struct ProgramStatusEffects: Sendable {
 /// Design: docs/specs/2026-10-30-osc-only-agent-status-design.md ("Attention
 /// banner").
 public enum ProgramStatusAttention {
+    /// What the banner asks the user for.
+    private enum Ask: CaseIterable {
+        case permission, question, input
+    }
+
+    private static let claude = "Claude"
+    private static let codex = "Codex"
+
     public static func message(app: String?, block: ProgramStatusBlock) -> String {
-        let agent = app == ProgramStatusProtocol.codexApp ? "Codex" : "Claude"
+        let agent = app == ProgramStatusProtocol.codexApp ? codex : claude
         // A blocked task entry is labelled by its task, not by its kind.
-        guard block.taskID == nil else { return "\(agent) needs your input" }
+        guard block.taskID == nil else { return text(agent: agent, ask: .input) }
         switch block.kind {
         case .permission:
-            return "\(agent) needs your permission"
+            return text(agent: agent, ask: .permission)
         case .question:
-            return "\(agent) has a question"
+            return text(agent: agent, ask: .question)
         case nil, .auth, .unrecognized:
-            return "\(agent) needs your input"
+            return text(agent: agent, ask: .input)
+        }
+    }
+
+    /// Every text `message(app:block:)` returns. The retraction marks read
+    /// only rows carrying one of these, because other producers post
+    /// `.attentionNeeded` notifications stamped with the same terminal — a
+    /// failed auto-resume, an auto-continue that gave up, an undeliverable
+    /// queued prompt — and those stay unread when the agent's wait ends.
+    public static let messages: [String] = [claude, codex].flatMap { agent in
+        Ask.allCases.map { text(agent: agent, ask: $0) }
+    }
+
+    private static func text(agent: String, ask: Ask) -> String {
+        switch ask {
+        case .permission: return "\(agent) needs your permission"
+        case .question: return "\(agent) has a question"
+        case .input: return "\(agent) needs your input"
         }
     }
 }

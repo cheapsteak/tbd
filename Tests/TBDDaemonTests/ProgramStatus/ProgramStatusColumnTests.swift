@@ -104,4 +104,24 @@ import TBDShared
         #expect(ProgramStatusAttention.message(app: nil, block: question)
             == "Claude has a question")
     }
+
+    /// The retraction matches on `messages`, so every text the banner can
+    /// carry is in it, and nothing else.
+    @Test func everyBannerTextIsAmongTheMessages() {
+        let apps: [String?] = [nil, ProgramStatusProtocol.claudeCodeApp, ProgramStatusProtocol.codexApp]
+        let kinds: [ProgramStatusBlockKind?] = [
+            .permission, .question, .auth, .unrecognized("acme"), nil,
+        ]
+        var produced: Set<String> = []
+        for app in apps {
+            for kind in kinds {
+                for taskID in [nil, "t1"] {
+                    produced.insert(ProgramStatusAttention.message(
+                        app: app, block: ProgramStatusBlock(kind: kind, taskID: taskID)))
+                }
+            }
+        }
+        #expect(produced == Set(ProgramStatusAttention.messages))
+        #expect(ProgramStatusAttention.messages.count == 6)
+    }
 }

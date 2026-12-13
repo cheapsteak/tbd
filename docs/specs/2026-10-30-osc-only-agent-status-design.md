@@ -161,6 +161,27 @@ row and `msg` must not reach `state.db`:
 `blocked kind=auth` raises no attention banner; Claude Code's `StopFailure`
 hook already reports the sign-in failure as an error notification.
 
+The notification is stamped with the waiting terminal, and the store marks it
+read when that terminal's wait ends: whenever one of its column writes commits
+a value other than `.waitingForUser` — the agent went back to work, finished,
+went idle, sent a bare `clear`, or its child exited. An unread
+`.attentionNeeded` notification is what puts the attention glyph on a sidebar
+row the user is not looking at, so a banner left unread would keep that glyph
+up on a session that no longer waits for anything. The retraction keys on the
+value written, not the value it replaced, so a wait another writer ended first
+is retracted at the store's next write. A write from one wait to another
+(permission to question) neither raises nor retracts. Because the store's two
+ingest paths interleave, a write that ends the wait can commit while the
+banner is still being inserted, and its retraction then finds nothing; so
+once the insert returns, the store retracts again if the latest value it
+wrote is no longer a wait. The retraction matches the fixed texts above as
+well as the terminal, because other producers post `.attentionNeeded`
+notifications stamped with the same terminal — a failed auto-resume, an
+auto-continue that gave up, an undeliverable queued prompt — and those stay
+unread until their worktree is selected. No delta announces the retraction:
+the app replaces its unread summary from `notifications.list` on its
+two-second poll.
+
 The `PreToolUse:AskUserQuestion` hook raises its own banner, with the
 question's text, only on a session whose current incarnation is not reporting
 — the store holds no report from it, and the row's activity column holds no
@@ -401,7 +422,12 @@ Each branch of each new conditional gets a test.
   a backlogged report still lands.
 - **Banner** – raised on entering `blocked` and not again while blocked; the
   fixed text per agent and kind; no banner for `kind=auth`; no `msg` text in
-  the notification row.
+  the notification row; stamped with the terminal; marked read when the
+  terminal's column leaves the wait (working, done, idle, `clear`, child exit,
+  or after another writer ended the wait), including by a report that commits
+  while the banner is still being inserted, and not on a move from one wait to
+  another; another terminal's banner, an unstamped one, and another
+  producer's attention row on the same terminal stay unread.
 - **Ledger** – an accepted report stamps it; a refused one does not.
 - **Probe** – answered on holder sessions in both readers with no gate; never
   on tmux; silent during snapshot replay.

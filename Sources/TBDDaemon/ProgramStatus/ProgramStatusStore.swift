@@ -12,7 +12,8 @@ private let programStatusLog = Logger(subsystem: "com.tbd.daemon", category: "pr
 /// the rolled-up state mapped onto the activity columns every consumer reads
 /// (`ProgramStatusColumnValue`), written through `effects` when the mapped
 /// value changes. It also raises the attention banner when a session becomes
-/// blocked, and stamps the PR-poll activity ledger for every accepted report.
+/// blocked, marks it read when the wait ends, and stamps the PR-poll activity
+/// ledger for every accepted report.
 ///
 /// Design: docs/specs/2026-10-10-program-status-protocol-design.md ("Trust",
 /// "Liveness", "Rolling up task entries");
@@ -394,15 +395,29 @@ public actor ProgramStatusStore {
                 let outcome = await writeColumn(ProgramStatusColumnWrite(
                     terminalID: terminalID, value: columnValue,
                     scope: .incarnation(incarnationID), observedAt: inbound.observedAt))
-                // The banner keys on the committed transition into a wait,
-                // not on this store's memory, so a store that restarted empty
-                // never raises one for a session already waiting.
-                if case .written(let previous) = outcome,
-                   previous != .waitingForUser,
-                   let block = columnValue.block {
-                    await effects.raiseAttention(
-                        terminal.worktreeID,
-                        ProgramStatusAttention.message(app: expectedApp, block: block))
+                if case .written(let previous) = outcome {
+                    if let block = columnValue.block {
+                        // The banner keys on the committed transition into a
+                        // wait, not on this store's memory, so a store that
+                        // restarted empty never raises one for a session
+                        // already waiting. A move from one wait to another
+                        // raises nothing and retracts nothing.
+                        if previous != .waitingForUser {
+                            await raiseAttention(
+                                worktreeID: terminal.worktreeID, terminalID: terminalID,
+                                message: ProgramStatusAttention.message(
+                                    app: expectedApp, block: block))
+                        }
+                    } else {
+                        // Any other value ends the wait, so the terminal's
+                        // banner is marked read: an unread one keeps the
+                        // sidebar's attention glyph up on a session that waits
+                        // for nothing. Keyed on the value written, not the one
+                        // replaced, so a wait another writer ended first is
+                        // retracted here too. With no banner unread the update
+                        // matches no row.
+                        await effects.retractAttention(terminal.worktreeID, terminalID)
+                    }
                 }
             }
         }
@@ -489,7 +504,8 @@ public actor ProgramStatusStore {
     /// incarnation is live, whatever this store holds: the column may carry a
     /// value written before a daemon restart that the store never saw. It is
     /// stamped `.processLiveness`, the fact it comes from, so the app does not
-    /// read a session whose agent died as one that never reported. A park
+    /// read a session whose agent died as one that never reported, and when it
+    /// changes the row it marks the terminal's attention banner read. A park
     /// writes nothing here — the park itself wrote `.idle`, and the writer
     /// refuses a parked row — and neither does a wake: its lifecycle reset
     /// already wrote `.unknown` for the new incarnation, which the woken agent
@@ -516,10 +532,15 @@ public actor ProgramStatusStore {
             recordEnded(row.sessionIncarnationID, terminalID: terminalID)
         }
         guard reason == .childExited else { return }
-        _ = await writeColumn(ProgramStatusColumnWrite(
+        let outcome = await writeColumn(ProgramStatusColumnWrite(
             terminalID: terminalID, value: .unknown,
             scope: .anyLiveIncarnation, observedAt: droppedNow,
             source: .processLiveness))
+        // An agent that exited waits for nothing: like every other write that
+        // leaves a wait, this one marks the terminal's banner read.
+        if case .written = outcome, let row {
+            await effects.retractAttention(row.worktreeID, terminalID)
+        }
     }
 
     /// Drop the terminal's entries only if they belong to an incarnation other
@@ -640,6 +661,21 @@ public actor ProgramStatusStore {
         return outcome
     }
 
+    /// Raise the banner, then retract it at once if a write that ended the
+    /// wait committed while the insert was suspended. That write's own
+    /// retraction ran before the banner existed and matched nothing: a report
+    /// the app forwards reaches `ingest` beside the daemon's own reader, so
+    /// the two interleave here. The memo names the value the latest finished
+    /// write left. While a later write is still in flight the memo is empty,
+    /// and that write retracts for itself once it commits, after the insert.
+    private func raiseAttention(worktreeID: UUID, terminalID: UUID, message: String) async {
+        await effects.raiseAttention(worktreeID, terminalID, message)
+        // Re-read after the await (actor reentrancy).
+        if let latest = written[terminalID], latest.value.block == nil {
+            await effects.retractAttention(worktreeID, terminalID)
+        }
+    }
+
     private func recordEnded(_ incarnationID: UUID?, terminalID: UUID) {
         var ended = endedIncarnations[terminalID] ?? []
         ended.removeAll { $0 == incarnationID }
@@ -724,8 +760,14 @@ extension ProgramStatusEffects {
     ///   `terminalAwaitingInputChanged` when the reason did. A cancelled scheduled
     ///   resume needs no wake of the resume scheduler: its loop re-reads
     ///   pending rows, and its eligibility check refuses a cancelled one.
-    /// - `raiseAttention` creates an `.attentionNeeded` notification and
-    ///   broadcasts it; a failed insert is logged and dropped.
+    /// - `raiseAttention` creates an `.attentionNeeded` notification stamped
+    ///   with the terminal and broadcasts it; a failed insert is logged and
+    ///   dropped.
+    /// - `retractAttention` marks read the terminal's unread `.attentionNeeded`
+    ///   notifications that carry one of `ProgramStatusAttention.messages`,
+    ///   leaving other producers' rows alone; a failed update is logged and
+    ///   dropped. It broadcasts nothing: the app replaces its unread summary
+    ///   from `notifications.list` on its poll.
     /// - `recordAgentEvent` stamps `ledger`.
     public static func live(
         db: TBDDatabase,
@@ -770,18 +812,30 @@ extension ProgramStatusEffects {
                 guard applied.changed else { return .unchanged }
                 return .written(previous: applied.previousActivityState)
             },
-            raiseAttention: { worktreeID, message in
+            raiseAttention: { worktreeID, terminalID, message in
                 do {
                     let notification = try await db.notifications.create(
-                        worktreeID: worktreeID, type: .attentionNeeded, message: message)
+                        worktreeID: worktreeID, type: .attentionNeeded, message: message,
+                        terminalID: terminalID)
                     subscriptions.broadcast(delta: .notificationReceived(NotificationDelta(
                         notificationID: notification.id,
                         worktreeID: notification.worktreeID,
                         type: notification.type,
-                        message: notification.message)))
+                        message: notification.message,
+                        terminalID: notification.terminalID)))
                 } catch {
                     programStatusLog.debug(
-                        "attention notification failed worktree=\(worktreeID.uuidString, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                        "attention notification failed worktree=\(worktreeID.uuidString, privacy: .public) terminal=\(terminalID.uuidString, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                }
+            },
+            retractAttention: { worktreeID, terminalID in
+                do {
+                    try await db.notifications.markAttentionRead(
+                        worktreeID: worktreeID, terminalID: terminalID,
+                        messages: ProgramStatusAttention.messages)
+                } catch {
+                    programStatusLog.debug(
+                        "attention retraction failed terminal=\(terminalID.uuidString, privacy: .public) error=\(String(describing: error), privacy: .public)")
                 }
             },
             recordAgentEvent: { terminalID, worktreeID, date in

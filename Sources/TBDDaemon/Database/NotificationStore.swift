@@ -114,6 +114,44 @@ public struct NotificationStore: Sendable {
         }
     }
 
+    /// The statement `markAttentionRead` runs, for `messageCount` messages.
+    /// `worktreeID = ? AND read = 0` is what lets SQLite answer through the
+    /// partial index `idx_notification_unread_worktree`, as `markReadSQL`
+    /// does, so the common call, which matches nothing, reads only the
+    /// worktree's unread rows.
+    static func markAttentionReadSQL(messageCount: Int) -> String {
+        """
+        UPDATE notification SET read = 1 \
+        WHERE worktreeID = ? AND read = 0 AND terminalID = ? AND type = ? \
+        AND message IN (\(databaseQuestionMarks(count: messageCount)))
+        """
+    }
+
+    /// Mark read the unread `.attentionNeeded` notifications on `worktreeID`
+    /// stamped with `terminalID` whose message is one of `messages`, and
+    /// return how many changed.
+    ///
+    /// The terminal and the messages together pick out one producer's rows.
+    /// Other producers post `.attentionNeeded` too: some unstamped, such as
+    /// the stale-account and balancing-fallback alerts, and some stamped with
+    /// the same terminal, such as a failed auto-resume. Those stay unread
+    /// until their worktree is selected.
+    @discardableResult
+    public func markAttentionRead(
+        worktreeID: UUID, terminalID: UUID, messages: [String]
+    ) async throws -> Int {
+        guard !messages.isEmpty else { return 0 }
+        let arguments = StatementArguments(
+            [worktreeID.uuidString, terminalID.uuidString, NotificationType.attentionNeeded.rawValue]
+                + messages)
+        return try await writer.write { db in
+            try db.execute(
+                sql: Self.markAttentionReadSQL(messageCount: messages.count),
+                arguments: arguments)
+            return db.changesCount
+        }
+    }
+
     /// The rows the retention sweep removes: a read row created before the
     /// cutoff, and every row, read or unread, on an archived worktree. Unread
     /// rows on any other worktree never match, so an unread badge on a worktree

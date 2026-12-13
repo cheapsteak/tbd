@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 import os
 import TBDShared
 import TestSupport
@@ -106,6 +107,62 @@ import TestSupport
         func attentionNotifications() async throws -> [TBDNotification] {
             try await db.notifications.unread(worktreeID: worktreeID)
                 .filter { $0.type == .attentionNeeded }
+        }
+
+        /// Every `.attentionNeeded` row on the worktree, read or unread.
+        func everyAttentionNotification() async throws -> [TBDNotification] {
+            try await db.writerForTests.read { connection in
+                try NotificationRecord
+                    .filter(Column("worktreeID") == worktreeID.uuidString)
+                    .filter(Column("type") == NotificationType.attentionNeeded.rawValue)
+                    .fetchAll(connection)
+                    .compactMap { $0.toModel() }
+            }
+        }
+
+        func notificationDeltas() -> [NotificationDelta] {
+            deltas.withLock { $0 }.compactMap {
+                if case .notificationReceived(let delta) = $0 { return delta }
+                return nil
+            }
+        }
+
+        /// A store over this harness's database with `effects` in place of
+        /// the production ones, which the caller usually wraps.
+        func store(effects: ProgramStatusEffects) -> ProgramStatusStore {
+            let db = db
+            return ProgramStatusStore(
+                terminalLookup: { id in try? await db.terminals.get(id: id) },
+                publish: { _ in },
+                effects: effects,
+                now: { ProgramStatusColumnWriterTests.dropInstant })
+        }
+    }
+
+    /// Records each banner raise and retraction the store asks for, then
+    /// hands it to the production effect.
+    private final class AttentionRecorder: Sendable {
+        enum Call: Equatable, Sendable {
+            case raise(terminalID: UUID, message: String)
+            case retract(terminalID: UUID)
+        }
+
+        private let calls = OSAllocatedUnfairLock<[Call]>(initialState: [])
+
+        var recorded: [Call] { calls.withLock { $0 } }
+
+        func effects(wrapping real: ProgramStatusEffects) -> ProgramStatusEffects {
+            ProgramStatusEffects(
+                writeColumns: real.writeColumns,
+                raiseAttention: { worktreeID, terminalID, message in
+                    self.calls.withLock { $0.append(.raise(terminalID: terminalID, message: message)) }
+                    await real.raiseAttention(worktreeID, terminalID, message)
+                },
+                retractAttention: { worktreeID, terminalID in
+                    self.calls.withLock { $0.append(.retract(terminalID: terminalID)) }
+                    await real.retractAttention(worktreeID, terminalID)
+                },
+                recordAgentEvent: real.recordAgentEvent)
         }
     }
 
@@ -698,6 +755,7 @@ import TestSupport
                 return await real.writeColumns(write)
             },
             raiseAttention: real.raiseAttention,
+            retractAttention: real.retractAttention,
             recordAgentEvent: real.recordAgentEvent)
         let db = h.db
         let store = ProgramStatusStore(
@@ -851,6 +909,193 @@ import TestSupport
         let row = try await h.row(terminal)
         #expect(row.activityState == .idle)
         #expect(row.activityStateObservedAt == Self.at(4))
+    }
+
+    // MARK: - Banner retraction
+
+    /// The banner names the terminal that is waiting, on the row and on the
+    /// delta, so it can be retracted for that terminal alone.
+    @Test func theBannerIsStampedWithItsTerminal() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+
+        await ingest(h, terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+
+        let notification = try #require(try await h.attentionNotifications().first)
+        #expect(notification.terminalID == terminal.id)
+        let delta = try #require(h.notificationDeltas().first { $0.notificationID == notification.id })
+        #expect(delta.type == .attentionNeeded)
+        #expect(delta.terminalID == terminal.id)
+    }
+
+    /// An unread banner is what puts the raised hand on the sidebar row, so
+    /// once the agent stops waiting — the prompt answered, auto-approved, or
+    /// dismissed — the banner is marked read.
+    @Test(arguments: [
+        "state=working:app=claude-code",
+        "state=done:app=claude-code",
+        "state=idle:app=claude-code",
+    ])
+    func leavingAWaitMarksItsBannerRead(ending: String) async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+
+        await ingest(h, terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+        #expect(try await h.attentionNotifications().count == 1)
+
+        await ingest(h, terminal, ending, at: 2)
+        #expect(try await h.row(terminal).activityState != .waitingForUser)
+        #expect(try await h.attentionNotifications().isEmpty)
+        // Marked read, not deleted.
+        #expect(try await h.everyAttentionNotification().map(\.read) == [true])
+    }
+
+    @Test func aBareClearMarksTheBannerRead() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+
+        await ingest(h, terminal, "state=blocked:app=claude-code:kind=question", at: 1)
+        #expect(try await h.attentionNotifications().count == 1)
+
+        await ingest(h, terminal, "state=clear", at: 2)
+        #expect(try await h.row(terminal).activityState == .unknown)
+        #expect(try await h.attentionNotifications().isEmpty)
+    }
+
+    @Test func childExitMarksTheBannerRead() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+
+        await ingest(h, terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+        #expect(try await h.attentionNotifications().count == 1)
+
+        await h.store.drop(terminalID: terminal.id, reason: .childExited)
+        #expect(try await h.row(terminal).activityState == .unknown)
+        #expect(try await h.attentionNotifications().isEmpty)
+    }
+
+    /// Only the banner this store raised for this terminal is retracted.
+    /// Another terminal's banner, a response-complete row, an unstamped
+    /// attention row with the same text, and an attention row another
+    /// producer stamped with this terminal all stay unread.
+    @Test func leavingAWaitMarksOnlyThisTerminalsBannerRead() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+        let neighbour = try await h.terminal()
+
+        await ingest(h, terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+        await ingest(h, neighbour, "state=blocked:app=claude-code:kind=permission", at: 1)
+        let neighbourBanner = try #require(
+            try await h.attentionNotifications().first { $0.terminalID == neighbour.id })
+        let responseComplete = try await h.db.notifications.create(
+            worktreeID: h.worktreeID, type: .responseComplete, message: "turn done",
+            terminalID: terminal.id)
+        let unstamped = try await h.db.notifications.create(
+            worktreeID: h.worktreeID, type: .attentionNeeded,
+            message: "Claude needs your permission")
+        let otherProducer = try await h.db.notifications.create(
+            worktreeID: h.worktreeID, type: .attentionNeeded,
+            message: "Auto-resume failed — acme. Claude may still be parked at the limit screen.",
+            terminalID: terminal.id)
+
+        await ingest(h, terminal, "state=working:app=claude-code", at: 2)
+
+        let unread = Set(try await h.db.notifications.unread(worktreeID: h.worktreeID).map(\.id))
+        #expect(unread == [neighbourBanner.id, responseComplete.id, unstamped.id, otherProducer.id])
+    }
+
+    /// The store asks for a retraction on every committed write that leaves
+    /// the column outside a wait, and for nothing on a write that moves from
+    /// one wait to another or on a report that writes nothing.
+    @Test func theStoreRetractsOnEveryWriteThatLeavesAWait() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+        let recorder = AttentionRecorder()
+        let store = h.store(effects: recorder.effects(wrapping: .live(
+            db: h.db, subscriptions: h.subscriptions, ledger: h.ledger)))
+        func send(_ text: String, at seconds: TimeInterval) async {
+            #expect(await store.ingest(Self.inbound(terminal, text, at: seconds)) == .accepted)
+        }
+
+        await send("state=blocked:app=claude-code:kind=permission", at: 1)
+        #expect(recorder.recorded == [
+            .raise(terminalID: terminal.id, message: "Claude needs your permission"),
+        ])
+
+        // Wait to wait: the column is rewritten, and the banner stands.
+        await send("state=blocked:app=claude-code:kind=question", at: 2)
+        #expect(try await h.row(terminal).awaitingInputReason?.programStatusBlock?.kind == .question)
+        #expect(recorder.recorded.count == 1)
+        #expect(try await h.attentionNotifications().count == 1)
+
+        await send("state=working:app=claude-code", at: 3)
+        #expect(recorder.recorded.last == .retract(terminalID: terminal.id))
+        #expect(recorder.recorded.count == 2)
+        #expect(try await h.attentionNotifications().isEmpty)
+
+        // The same value again writes nothing, so nothing is retracted.
+        await send("state=working:app=claude-code", at: 4)
+        #expect(recorder.recorded.count == 2)
+
+        // A later write out of a wait still asks; the update matches no row.
+        await send("state=idle:app=claude-code", at: 5)
+        #expect(recorder.recorded.count == 3)
+        #expect(recorder.recorded.last == .retract(terminalID: terminal.id))
+    }
+
+    /// The retraction keys on the value written, not on the value it
+    /// replaced: when another writer moved the column out of the wait first,
+    /// the agent's next report still marks the banner read.
+    @Test func aWaitAnotherWriterEndedIsRetractedAtTheNextWrite() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+
+        await ingest(h, terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+        #expect(try await h.attentionNotifications().count == 1)
+        _ = try await h.db.terminals.setActivityState(
+            id: terminal.id, activityState: .idle, source: .derived, observedAt: Self.at(2))
+        #expect(try await h.row(terminal).activityState == .idle)
+
+        await ingest(h, terminal, "state=idle:app=claude-code", at: 3)
+        #expect(try await h.row(terminal).activityStateSource == .programStatus)
+        #expect(try await h.attentionNotifications().isEmpty)
+    }
+
+    /// A report that ends the wait can commit, and retract, while the banner
+    /// for that wait is still being inserted: the app's forwarded reports
+    /// reach `ingest` beside the daemon's own reader. The banner is marked
+    /// read once it lands.
+    @Test func aWaitEndedWhileItsBannerIsRaisedStillRetractsIt() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+        let real = ProgramStatusEffects.live(
+            db: h.db, subscriptions: h.subscriptions, ledger: h.ledger)
+        let gate = FirstCallGate()
+        let store = h.store(effects: ProgramStatusEffects(
+            writeColumns: real.writeColumns,
+            raiseAttention: { worktreeID, terminalID, message in
+                await gate.pass()
+                await real.raiseAttention(worktreeID, terminalID, message)
+            },
+            retractAttention: real.retractAttention,
+            recordAgentEvent: real.recordAgentEvent))
+
+        let blocked = Self.inbound(terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+        let first = Task { await store.ingest(blocked) }
+        let deadline = TestDeadlines.saturatedPass
+        let reached = await pollUntilTrue(timeout: deadline) { @Sendable in gate.hasArrived }
+        if reached == .timedOut {
+            Issue.record(BoundedWaitTimeout(
+                what: "the blocked report to start raising its banner", observed: nil,
+                deadline: deadline))
+        }
+        #expect(await store.ingest(
+            Self.inbound(terminal, "state=working:app=claude-code", at: 2)) == .accepted)
+        gate.release()
+        #expect(await first.value == .accepted)
+
+        #expect(try await h.row(terminal).activityState == .working)
+        #expect(try await h.everyAttentionNotification().map(\.read) == [true])
     }
 
     // MARK: - Ledger
