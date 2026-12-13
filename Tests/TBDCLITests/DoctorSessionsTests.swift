@@ -247,18 +247,71 @@ struct DoctorSessionsTests {
         #expect(SystemSessionsProbes.localNetwork(route: .output("    gateway: 192.168.1.1\n"), connect: unreachable)
             == .denied("192.168.1.1"))
 
-        #expect(SystemSessionsProbes.routeLookup(output: Data([0xFF, 0xFE]), status: 0, killed: false)
+        #expect(SystemSessionsProbes.routeLookup(output: Data([0xFF, 0xFE]), errorOutput: Data(), status: 0, killed: false)
             == .failed("/sbin/route printed output that is not UTF-8"))
-        #expect(SystemSessionsProbes.routeLookup(output: Data(), status: 9, killed: true)
+        #expect(SystemSessionsProbes.routeLookup(output: Data(), errorOutput: Data(), status: 9, killed: true)
             == .failed("/sbin/route was killed by signal 9"))
-        #expect(SystemSessionsProbes.routeLookup(output: Data(), status: 1, killed: false) == .noDefaultRoute)
-        #expect(SystemSessionsProbes.routeLookup(output: Data("gateway: 10.0.0.1\n".utf8), status: 0, killed: false)
+        #expect(SystemSessionsProbes.routeLookup(
+            output: Data("gateway: 10.0.0.1\n".utf8), errorOutput: Data(), status: 0, killed: false)
             == .output("gateway: 10.0.0.1\n"))
 
         let text = SessionsDiagnosisReport.render(SessionsDiagnosis(
             launchMode: nil, fallbackReason: nil, helperVersion: nil, daemon: nil, holders: [],
             responsibleProcess: nil, folders: [], localNetwork: .lookupFailed("acme"), insideTBDSession: false))
         #expect(text.contains("Local network: unknown (the default route could not be read: acme)"))
+    }
+
+    /// Apple's `route get` exits 0 whether or not it finds a route. Only its
+    /// "not in table" outcome, nothing on stdout and that one line on stderr,
+    /// is a missing default route. A routing socket that cannot be opened,
+    /// any other non-zero exit, and any other stderr text are failures that
+    /// carry their reason.
+    @Test func onlyRoutesNotInTableOutcomeIsAMissingDefaultRoute() {
+        func lookup(stderr: String, stdout: String = "", status: Int32 = 0) -> RouteLookup {
+            SystemSessionsProbes.routeLookup(
+                output: Data(stdout.utf8), errorOutput: Data(stderr.utf8), status: status, killed: false)
+        }
+        func render(_ access: LocalNetworkAccess) -> String {
+            SessionsDiagnosisReport.render(SessionsDiagnosis(
+                launchMode: nil, fallbackReason: nil, helperVersion: nil, daemon: nil, holders: [],
+                responsibleProcess: nil, folders: [], localNetwork: access, insideTBDSession: false))
+        }
+        let unreachable: (String) -> ConnectOutcome = { _ in .failed(EHOSTUNREACH) }
+
+        let notInTable = lookup(stderr: "route: writing to routing socket: not in table\n")
+        #expect(notInTable == .noDefaultRoute)
+        let missing = SystemSessionsProbes.localNetwork(route: notInTable, connect: unreachable)
+        #expect(missing == .noGateway)
+        #expect(render(missing).contains("Local network: no default gateway"))
+
+        let socketFailure = lookup(stderr: "route: socket: Operation not permitted\n", status: 71)
+        #expect(socketFailure == .failed("/sbin/route exited 71: route: socket: Operation not permitted"))
+        let unread = SystemSessionsProbes.localNetwork(route: socketFailure, connect: unreachable)
+        #expect(unread == .lookupFailed("/sbin/route exited 71: route: socket: Operation not permitted"))
+        #expect(render(unread).contains(
+            "Local network: unknown (the default route could not be read: /sbin/route exited 71: "
+                + "route: socket: Operation not permitted)"))
+
+        // A non-zero exit is never an answer, whatever it printed.
+        #expect(lookup(stderr: "route: writing to routing socket: not in table\n", status: 1)
+            == .failed("/sbin/route exited 1: route: writing to routing socket: not in table"))
+        #expect(lookup(stderr: "", status: 1) == .failed("/sbin/route exited 1 with no message"))
+        // Nor is an exit 0 that printed no route beside any other message, or none.
+        #expect(lookup(stderr: "route: writing to routing socket: routing table overflow\n")
+            == .failed("/sbin/route reported: route: writing to routing socket: routing table overflow"))
+        #expect(lookup(stderr: "") == .failed("/sbin/route printed nothing"))
+        // Nor output beside a message: `route` prints `route to:` before it
+        // reports an error in the kernel's reply.
+        #expect(lookup(stderr: "route: message indicates error 3: No such process\n", stdout: "   route to: default\n")
+            == .failed("/sbin/route reported: route: message indicates error 3: No such process"))
+    }
+
+    @Test func routesStderrBecomesOneBoundedLine() {
+        #expect(SystemSessionsProbes.routeMessage(Data(" route: a \n\n route: b \n".utf8)) == "route: a; route: b")
+        #expect(SystemSessionsProbes.routeMessage(Data(" \n".utf8)) == nil)
+        let long = String(repeating: "x", count: 500)
+        #expect(SystemSessionsProbes.routeMessage(Data(long.utf8))
+            == String(repeating: "x", count: SystemSessionsProbes.routeMessageLimit) + "…")
     }
 
     /// A default route through a VPN interface cannot test Local Network

@@ -162,8 +162,8 @@ enum LocalNetworkAccess: Equatable {
     case notLocal(gateway: String?, interface: String)
 }
 
-/// What `route -n get default` answered: its output, no default route (it
-/// exited non-zero, as it does with `not in table`), or no answer at all.
+/// What `route -n get default` answered: its output, no default route, or
+/// no answer at all.
 enum RouteLookup: Equatable {
     case output(String)
     case noDefaultRoute
@@ -629,29 +629,70 @@ struct SystemSessionsProbes: SessionsProbing {
         process.executableURL = URL(fileURLWithPath: "/sbin/route")
         process.arguments = ["-n", "get", "default"]
         let out = Pipe()
+        let err = Pipe()
         process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
+        process.standardError = err
         do {
             try process.run()
         } catch {
             return .failed("/sbin/route could not run: \(error.localizedDescription)")
         }
+        // `route` writes at most a line or two to stderr, far less than a
+        // pipe holds, so reading stdout to its end first cannot stall it.
         let data = out.fileHandleForReading.readDataToEndOfFile()
+        let errorData = err.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return routeLookup(
-            output: data, status: process.terminationStatus,
+            output: data, errorOutput: errorData, status: process.terminationStatus,
             killed: process.terminationReason == .uncaughtSignal)
     }
 
-    /// How `route`'s run reads: killed by a signal or printing no UTF-8 is no
-    /// answer; any other non-zero exit is no default route.
-    static func routeLookup(output: Data, status: Int32, killed: Bool) -> RouteLookup {
+    /// What `route get` writes to stderr, and all it writes, when the routing
+    /// table holds no route to the destination: the routing socket answers
+    /// `ESRCH`, which route.c's `route_strerror` renders as "not in table".
+    static let notInTable = "route: writing to routing socket: not in table"
+
+    /// The longest stretch of `route`'s stderr a failure's reason carries.
+    static let routeMessageLimit = 200
+
+    /// How `route`'s run reads.
+    ///
+    /// Apple's `route get` exits 0 whether or not it finds a route, and says
+    /// which only in what it prints. Nothing on stdout and exactly
+    /// `notInTable` on stderr is no default route; output with nothing on
+    /// stderr is the route. Every other run is no answer, with its reason: a
+    /// kill; a non-zero exit, which comes from a failure before the lookup,
+    /// such as `EX_OSERR` (71) when the routing socket cannot be opened;
+    /// output that is not UTF-8; any other stderr; or nothing printed at all.
+    static func routeLookup(output: Data, errorOutput: Data, status: Int32, killed: Bool) -> RouteLookup {
         if killed { return .failed("/sbin/route was killed by signal \(status)") }
-        guard status == 0 else { return .noDefaultRoute }
+        let message = routeMessage(errorOutput)
+        guard status == 0 else {
+            return .failed("/sbin/route exited \(status)" + (message.map { ": \($0)" } ?? " with no message"))
+        }
         guard let text = String(bytes: output, encoding: .utf8) else {
             return .failed("/sbin/route printed output that is not UTF-8")
         }
-        return .output(text)
+        let printedNothing = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let message {
+            if printedNothing && message == notInTable { return .noDefaultRoute }
+            return .failed("/sbin/route reported: \(message)")
+        }
+        return printedNothing ? .failed("/sbin/route printed nothing") : .output(text)
+    }
+
+    /// `route`'s stderr as one line: its non-blank lines, trimmed and joined
+    /// with "; ", cut to `routeMessageLimit` characters. nil when it wrote
+    /// nothing but whitespace.
+    static func routeMessage(_ errorOutput: Data) -> String? {
+        guard let text = String(bytes: errorOutput, encoding: .utf8) else { return "stderr output that is not UTF-8" }
+        let lines = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return nil }
+        let joined = lines.joined(separator: "; ")
+        guard joined.count > routeMessageLimit else { return joined }
+        return String(joined.prefix(routeMessageLimit)) + "…"
     }
 
     /// A non-blocking TCP connect to `host`:80, bounded by a `poll(2)` timeout.
