@@ -410,7 +410,7 @@ custom_rules:
     # .swiftlint.yml run this rule only because their `only_rules:` names it,
     # so a new target needs that entry too.
     included:
-      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport)/.*\\.swift"
+      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport|TerminalCorpus)/.*\\.swift"
     excluded:
       # THE HELPER: the one file that mints, clears and unlinks a suite.
       - "/Tests/TestSupport/UserDefaultsTestSupport\\.swift"
@@ -465,7 +465,7 @@ custom_rules:
     # nested .swiftlint.yml run this rule only because their `only_rules:`
     # names it, so a new target needs that entry too.
     included:
-      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport)/.*\\.swift"
+      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport|TerminalCorpus)/.*\\.swift"
     # The test host catches SIGPIPE with a handler installed when the bundle
     # loads (Tests/TestProcessDefaults/SIGPIPEHandler.c). A test that sets the
     # disposition replaces that handler for every suite in the process, and

@@ -5,14 +5,20 @@
 # ZERO BUILDS. Every case runs the canary, which lints a scratch tree of about
 # fifteen files. The cases that mutate an input copy the repository's SwiftLint
 # configs and fixture tree into a scratch directory, change the copy, and point
-# the canary at it with `--repo-root`; nothing in the checkout is touched.
+# the canary at it with `--repo-root`; nothing in the checkout is touched. A
+# copy is searched for configs, except the one case that makes it a git
+# repository so the canary lists its tracked configs, as it does in a checkout.
 #
 # WHICH SWIFTLINT. Whatever the canary is given: SWIFTLINT_IMAGE runs the
 # pinned image through docker, as CI does, and SWIFTLINT_BIN a local binary.
 # With neither set the harness sets SWIFTLINT_BIN to the swiftlint on PATH.
 #
-# It needs bash 3.2 or later, perl, python3 and that SwiftLint; it runs under
-# macOS's /bin/bash and on Linux.
+# WHICH BASH. The canary runs under the bash running this harness, so
+# `/bin/bash scripts/check-swiftlint-rules-fire.test.sh` tests it under
+# macOS's bash 3.2.
+#
+# It needs bash 3.2 or later, git, perl, python3 and that SwiftLint; it runs
+# under macOS's /bin/bash and on Linux.
 #
 # Name cases as arguments to run only those; with none, every `test_*` runs.
 # shellcheck disable=SC2329 # test_* are dispatched dynamically via `declare -F` below
@@ -31,44 +37,70 @@ if [ -z "${SWIFTLINT_BIN:-}" ] && [ -z "${SWIFTLINT_IMAGE:-}" ]; then
   export SWIFTLINT_BIN
 fi
 
+# The checkout's SwiftLint configs, one relative path per line.
+CONFIGS="$(git -C "$REPO" ls-files -- ':(glob)**/.swiftlint.yml')" || {
+  echo "check-swiftlint-rules-fire.test.sh: cannot list the SwiftLint configs in $REPO" >&2
+  exit 2
+}
+CONFIG_COUNT="$(printf '%s\n' "$CONFIGS" | grep -c .)"
+
 FAIL=0
 assert_rc()       { if [[ "$3" == "$2" ]]; then echo "ok   - $1"; else echo "FAIL - $1: expected exit $2, got $3"; printf '%s\n' "$4" | sed 's/^/       /'; FAIL=1; fi; }
 assert_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output lacks [$3]"; printf '%s\n' "$2" | sed 's/^/       /'; FAIL=1; fi; }
+assert_lacks()    { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output has [$3]"; printf '%s\n' "$2" | sed 's/^/       /'; FAIL=1; fi; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-swiftlint-rules-fire-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-# A copy of what the canary reads: the root config, the nested configs and the
-# fixture tree. Echoes its root.
+# A copy of what the canary reads: every config and the fixture tree. Echoes
+# its root.
 copy_inputs() {
-  local d config rel
+  local d rel
   d="$(mktemp -d "$WORK/repo.XXXXXX")"
   mkdir -p "$d/scripts"
-  cp "$REPO/.swiftlint.yml" "$d/"
-  for config in "$REPO"/Tests/*/.swiftlint.yml; do
-    rel="${config#"$REPO"/}"
+  while IFS= read -r rel; do
     mkdir -p "$d/$(dirname "$rel")"
-    cp "$config" "$d/$rel"
-  done
+    cp "$REPO/$rel" "$d/$rel"
+  done <<< "$CONFIGS"
   cp -R "$REPO/$FIXTURES" "$d/scripts/"
   echo "$d"
 }
 
-# Run the canary with the given arguments. Sets RUN_OUT (stdout and stderr) and
-# RUN_RC. Variables assigned on the call's line reach the canary, as with any
-# command: `SWIFTLINT_BIN=/usr/bin/false run_canary`.
+# `put <file> <line>...`: write the lines to the file, making its folder.
+put() {
+  local file="$1"; shift
+  mkdir -p "$(dirname "$file")"
+  printf '%s\n' "$@" > "$file"
+}
+
+# Run the canary under this harness's bash with the given arguments. Sets
+# RUN_OUT (stdout and stderr) and RUN_RC. Variables assigned on the call's line
+# reach the canary, as with any command: `SWIFTLINT_BIN=/usr/bin/false run_canary`.
 run_canary() {
-  RUN_OUT="$(bash "$SCRIPT" "$@" 2>&1)"
+  RUN_OUT="$("$BASH" "$SCRIPT" "$@" 2>&1)"
   RUN_RC=$?
+}
+
+# `cast_fired <folder>`: what the canary says when the `as!` cast in the
+# folder's fixture fires, the negative case every nested fixture holds.
+cast_fired() {
+  local fixture="$FIXTURES/$1/CanaryTests.swift.fixture"
+  echo "$fixture:$(awk '/as! Int/ { print NR; exit }' "$REPO/$fixture") is a negative case, and fired force_cast"
 }
 
 test_the_fixture_tree_passes() {
   run_canary
   assert_rc "the checkout's configs and fixtures pass" 0 "$RUN_RC" "$RUN_OUT"
   assert_contains "and say so" "$RUN_OUT" "SwiftLint canary passed"
+  assert_contains "with the checkout's tracked configs" "$RUN_OUT" "SwiftLint configs: $CONFIG_COUNT, tracked in the checkout"
   local d; d="$(copy_inputs)"
   run_canary --repo-root "$d"
   assert_rc "an unchanged copy passes, so every mutation below starts green" 0 "$RUN_RC" "$RUN_OUT"
+  assert_contains "with the copy's configs found by a search" "$RUN_OUT" "SwiftLint configs: $CONFIG_COUNT, found by searching $d"
+  put "$d/.build/checkouts/Dependency/.swiftlint.yml" 'only_rules:' '  - force_cast'
+  put "$d/.claude/worktrees/other/.swiftlint.yml" 'only_rules:' '  - force_cast'
+  run_canary --repo-root "$d"
+  assert_rc "a copy with configs under .build and .claude still passes: the search skips both" 0 "$RUN_RC" "$RUN_OUT"
 }
 
 test_a_removed_fixture_fails_naming_its_rule() {
@@ -76,7 +108,7 @@ test_a_removed_fixture_fails_naming_its_rule() {
   rm "$d/$FIXTURES/Sources/TBDApp/Panes/Transcript/CanaryCard.swift.fixture"
   run_canary --repo-root "$d"
   assert_rc "the transcript card's fixture removed: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names its rule" "$RUN_OUT" "no_scrollview_in_transcript_cards fired on no fixture; named in .swiftlint.yml"
+  assert_contains "and names its rule" "$RUN_OUT" "no_scrollview_in_transcript_cards fired on no fixture that .swiftlint.yml governs"
 }
 
 test_a_removed_nested_fixture_fails_naming_its_config() {
@@ -87,20 +119,73 @@ test_a_removed_nested_fixture_fails_naming_its_config() {
   assert_contains "and names its config" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml governs no \`canary: fires\` line"
 }
 
+test_a_config_outside_tests_is_read() {
+  local d; d="$(copy_inputs)"
+  put "$d/Sources/TBDDaemon/.swiftlint.yml" 'disabled_rules: [custom_rules]'
+  run_canary --repo-root "$d"
+  assert_rc "a Sources/TBDDaemon config that disables the custom rules: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names the planted line it silenced" "$RUN_OUT" "$FIXTURES/Sources/TBDDaemon/Canary.swift.fixture:6 plants actuation_primitive_allowlist, which did not fire there"
+  assert_contains "and the root rule it silences under the root" "$RUN_OUT" "actuation_primitive_allowlist fired on no fixture that .swiftlint.yml governs"
+}
+
+test_a_tracked_config_below_a_test_target_is_read() {
+  local d; d="$(copy_inputs)"
+  put "$d/Tests/TBDDaemonTests/Sub/.swiftlint.yml" 'only_rules:' '  - force_cast'
+  git -C "$d" init -q
+  git -C "$d" add -A
+  # Untracked, so a checkout's listing leaves it out where a search would not.
+  put "$d/Tests/TBDDaemonTests/Untracked/.swiftlint.yml" 'only_rules:' '  - force_cast'
+  run_canary --repo-root "$d"
+  assert_rc "a tracked config in a folder with no fixture, in a git checkout: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "with the configs git tracks" "$RUN_OUT" "SwiftLint configs: $((CONFIG_COUNT + 1)), tracked in the checkout"
+  assert_contains "and names it" "$RUN_OUT" "Tests/TBDDaemonTests/Sub/.swiftlint.yml governs no \`canary: fires\` line"
+  assert_contains "and the rule it names" "$RUN_OUT" "force_cast fired on no fixture that Tests/TBDDaemonTests/Sub/.swiftlint.yml governs"
+  assert_lacks "and not the untracked one" "$RUN_OUT" "Tests/TBDDaemonTests/Untracked/.swiftlint.yml"
+}
+
+test_a_config_naming_another_config_fails() {
+  local d; d="$(copy_inputs)"
+  put "$d/extra.yml" 'custom_rules:' '  canary_child_rule:' "    regex: 'canary_child_token'"
+  perl -pi -e 'print "child_config: extra.yml\n" if $. == 1' "$d/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a root child_config: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names the key" "$RUN_OUT" ".swiftlint.yml:1: child_config names a config file this canary neither copies nor reads"
+  assert_contains "and quotes SwiftLint ignoring the file" "$RUN_OUT" "SwiftLint warned: A local configuration at"
+  assert_contains "the file it names" "$RUN_OUT" "extra.yml was not found. Ignoring this part of the configuration."
+
+  d="$(copy_inputs)"
+  put "$d/parent.yml" 'only_rules:' '  - force_cast'
+  perl -pi -e 'print "parent_config: ../../parent.yml\n" if $. == 1' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a nested parent_config: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names the key" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:1: parent_config names a config file this canary neither copies nor reads"
+}
+
 test_a_custom_rule_with_no_fixture_fails() {
   local d; d="$(copy_inputs)"
   perl -pi -e '$_ .= "  canary_unplanted:\n    regex: \x27canary_unplanted_token\x27\n" if /^custom_rules:/' "$d/.swiftlint.yml"
   run_canary --repo-root "$d"
   assert_rc "a custom rule added to the root config: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names it" "$RUN_OUT" "canary_unplanted fired on no fixture; named in .swiftlint.yml"
+  assert_contains "and names it" "$RUN_OUT" "canary_unplanted fired on no fixture that .swiftlint.yml governs"
 }
 
 test_a_nested_rule_with_no_fixture_fails() {
   local d; d="$(copy_inputs)"
   perl -pi -e '$_ .= "  - canary_unplanted_nested\n" if /^only_rules:/' "$d/Tests/TBDCLITests/.swiftlint.yml"
   run_canary --repo-root "$d"
-  assert_rc "a rule added to a nested config's only_rules: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names it" "$RUN_OUT" "canary_unplanted_nested fired on no fixture; named in Tests/TBDCLITests/.swiftlint.yml"
+  assert_rc "an unknown rule added to a nested config's only_rules: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names it" "$RUN_OUT" "canary_unplanted_nested fired on no fixture that Tests/TBDCLITests/.swiftlint.yml governs"
+  assert_contains "and quotes SwiftLint's warning" "$RUN_OUT" "SwiftLint warned: warning: 'canary_unplanted_nested' is not a valid rule identifier"
+  assert_lacks "and leaves out the list of every rule identifier" "$RUN_OUT" "swiftlint: accessibility_label_for_image"
+}
+
+test_a_rule_that_cannot_fire_where_it_is_named_fails() {
+  local d; d="$(copy_inputs)"
+  # The rule fires in TBDAppTests and TestSupport; its own `included:` leaves TBDCLITests out.
+  perl -pi -e '$_ .= "  - no_daemon_import_in_app_tests\n" if /^only_rules:/' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a nested config naming a rule that cannot reach its folder: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names the rule and the config" "$RUN_OUT" "no_daemon_import_in_app_tests fired on no fixture that Tests/TBDCLITests/.swiftlint.yml governs"
 }
 
 test_a_planted_line_that_does_not_fire_is_named() {
@@ -112,15 +197,30 @@ test_a_planted_line_that_does_not_fire_is_named() {
   assert_contains "and names the line" "$RUN_OUT" "$FIXTURES/Tests/TBDCLITests/CanaryTests.swift.fixture:9 plants no_polling_test_clock, which did not fire there"
 }
 
-test_a_negative_case_that_fires_is_named() {
-  local d; d="$(copy_inputs)"
-  # Without its nested config the folder falls under the root config, which runs force_cast.
-  rm "$d/Tests/TBDDaemonTests/.swiftlint.yml"
+test_a_nested_config_that_stops_applying_fails() {
+  local d rel folder
+  # Without its config a folder falls under the root config, which runs force_cast.
+  d="$(copy_inputs)"
+  rm "$d/Tests/TBDCLITests/.swiftlint.yml"
   run_canary --repo-root "$d"
-  assert_rc "TBDDaemonTests' nested config removed: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names the force cast" "$RUN_OUT" "$FIXTURES/Tests/TBDDaemonTests/CanaryTests.swift.fixture:15 is a negative case, and fired force_cast"
+  assert_rc "TBDCLITests' config removed: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names its cast" "$RUN_OUT" "$(cast_fired Tests/TBDCLITests)"
 
   d="$(copy_inputs)"
+  while IFS= read -r rel; do
+    [ "$rel" = .swiftlint.yml ] || rm "$d/$rel"
+  done <<< "$CONFIGS"
+  run_canary --repo-root "$d"
+  assert_rc "every nested config removed: fails" 1 "$RUN_RC" "$RUN_OUT"
+  while IFS= read -r rel; do
+    [ "$rel" = .swiftlint.yml ] && continue
+    folder="$(dirname "$rel")"
+    assert_contains "and names the cast in $folder" "$RUN_OUT" "$(cast_fired "$folder")"
+  done <<< "$CONFIGS"
+}
+
+test_a_near_miss_turned_into_code_is_named() {
+  local d; d="$(copy_inputs)"
   perl -pi -e 's|^    // print\("named in a comment"\)|    print("named in code") //|' "$d/$FIXTURES/Sources/TBDApp/Canary.swift.fixture"
   run_canary --repo-root "$d"
   assert_rc "a near miss in a comment turned into code: fails" 1 "$RUN_RC" "$RUN_OUT"
@@ -130,8 +230,8 @@ test_a_negative_case_that_fires_is_named() {
 test_sourcekit_disabled_fails() {
   SWIFTLINT_DISABLE_SOURCEKIT=1 run_canary
   assert_rc "SwiftLint with SourceKit disabled: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and quotes the skip" "$RUN_OUT" "SwiftLint skipped rules: warning: Skipping enabled rule 'custom_rules'"
-  assert_contains "and names a rule that did not fire" "$RUN_OUT" "no_print_in_sources fired on no fixture"
+  assert_contains "and quotes the skip" "$RUN_OUT" "SwiftLint warned: warning: Skipping enabled rule 'custom_rules'"
+  assert_contains "and names a rule that did not fire" "$RUN_OUT" "no_print_in_sources fired on no fixture that .swiftlint.yml governs"
 }
 
 test_a_swiftlint_that_fails_to_run_fails() {
@@ -140,12 +240,28 @@ test_a_swiftlint_that_fails_to_run_fails() {
   assert_contains "and names its exit status" "$RUN_OUT" "SwiftLint exited 1;"
 }
 
-test_a_config_form_it_cannot_read_fails() {
-  local d; d="$(copy_inputs)"
-  printf '%s\n' 'only_rules: [no_polling_test_clock]' > "$d/Tests/TBDCLITests/.swiftlint.yml"
+test_config_forms_it_cannot_read_fail() {
+  local d config
+  d="$(copy_inputs)"
+  config="$d/Tests/TBDCLITests/.swiftlint.yml"
+  printf '%s\n' 'only_rules: [no_polling_test_clock]' > "$config"
   run_canary --repo-root "$d"
   assert_rc "a flow-style only_rules: fails rather than reading no rules" 1 "$RUN_RC" "$RUN_OUT"
   assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:1: only_rules is read as a block"
+
+  d="$(copy_inputs)"
+  config="$d/Tests/TBDCLITests/.swiftlint.yml"
+  perl -pi -e 's/^only_rules:/"only_rules":/' "$config"
+  run_canary --repo-root "$d"
+  assert_rc "a quoted only_rules key: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is written in a form this canary does not read"
+
+  d="$(copy_inputs)"
+  config="$d/Tests/TBDCLITests/.swiftlint.yml"
+  perl -pi -e 's/^/  /' "$config"
+  run_canary --repo-root "$d"
+  assert_rc "a config indented as a whole: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is written in a form this canary does not read"
 }
 
 test_usage_and_environment_errors_exit_2() {

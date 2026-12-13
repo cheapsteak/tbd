@@ -289,14 +289,15 @@ The drift check fails only on missing paths: a listed path that nothing reads co
   - **Exclusions** – the nested `only_rules` exclusions held, and near-miss comments and strings stayed quiet on both systems.
 - **The canary** – SwiftLint runs custom regex rules through SourceKit. A SwiftLint that cannot load SourceKit skips them with only a warning:
   - **Evidence** – on the planted tree, the release's `swiftlint-static` binary printed "Skipping enabled rule 'custom_rules' … because it requires SourceKit" and reported 1 violation of 26. On a clean tree that is a silent pass. Locally, `SWIFTLINT_DISABLE_SOURCEKIT=1` reproduces it: 1 violation instead of 11 on one planted file.
-  - **The check** – `scripts/check-swiftlint-rules-fire.sh` builds a scratch tree from the repository's root `.swiftlint.yml` and every `Tests/*/.swiftlint.yml`, copied unchanged, and the fixtures under `scripts/swiftlint-rule-fixtures/`. Each fixture is a `*.swift.fixture` file at the path it mirrors (`Sources/TBDApp/Canary.swift.fixture`, `Tests/TBDAppTests/CanaryTests.swift.fixture`), and the canary places it at that path with `.fixture` dropped, because the rules' `included:` patterns and the nested configs choose files by path. It lints the tree with `--strict --no-cache --reporter json` and fails, naming each miss, unless:
-    - every rule a config names – the keys of its `custom_rules` and the entries of its `only_rules` – fires at least once in the tree;
+  - **The check** – `scripts/check-swiftlint-rules-fire.sh` builds a scratch tree from every `.swiftlint.yml` in the repository, each copied unchanged to its own path, and the fixtures under `scripts/swiftlint-rule-fixtures/`. SwiftLint applies a config in any folder to the files under it, so the canary copies them all: in a checkout, the configs git tracks; under any other root, the ones a search finds, with `.build`, `.git` and `.claude` skipped. Each fixture is a `*.swift.fixture` file at the path it mirrors (`Sources/TBDApp/Canary.swift.fixture`, `Tests/TBDAppTests/CanaryTests.swift.fixture`), and the canary places it at that path with `.fixture` dropped, because the rules' `included:` patterns and the nested configs choose files by path. It lints the tree with `--strict --no-cache --reporter json`. A file is governed by the config in its nearest folder, and the canary fails, naming each miss, unless:
+    - every rule a config names – the keys of its `custom_rules` and the entries of its `only_rules` – fires at least once on a fixture that config governs;
     - every fixture line marked `// canary: fires <rule>` fires that rule;
-    - every fixture line marked `// canary: quiet`, a negative case, fires nothing. The negative cases are `force_cast` and `print` in a target whose `only_rules` leaves them out, a time limit in `TBDDaemonLiveTests`, and near-miss comments and strings;
-    - every config governs at least one `fires` line, so each nested config is shown running its rules in its own folder. A file is governed by the config in its nearest folder;
-    - SwiftLint exits 0 or 2 with a JSON report, and its output carries no "Skipping enabled rule".
+    - every fixture line marked `// canary: quiet`, a negative case, fires nothing. The negative cases are an `as!` cast in the folder of every nested config, which the root config's `force_cast` flags and each nested `only_rules` leaves out, so the cast fires if its folder's config stops applying; a `print` in `TBDDaemonTests`; a time limit in `TBDDaemonLiveTests`; and near-miss comments and strings;
+    - every config governs at least one `fires` line;
+    - every config is in a form the canary reads: `custom_rules` and `only_rules` as block YAML, each key unquoted at column 0, and no `child_config` or `parent_config`, which name files the canary neither copies nor reads;
+    - SwiftLint exits 0 or 2 with a JSON report, and its log carries no "Skipping enabled rule", no "was not found. Ignoring", which SwiftLint prints for a config it could not load, and no "is not a valid rule identifier".
   - **Which SwiftLint** – exactly one of `SWIFTLINT_IMAGE` and `SWIFTLINT_BIN` must be set. In CI the workflow sets the image, and the canary runs it as the lint step does: the tree mounted at its own path as the working directory, the image's entrypoint `swiftlint`. `SWIFTLINT_BIN` names a local binary, for a developer's Mac. `SWIFTLINT_DISABLE_SOURCEKIT`, when set, reaches SwiftLint either way.
-  - **Why it stays honest** – the configs are copied at run time, so the canary tests each rule as written. A rule added to a config with no fixture fails it, and so does a config with no planted line in its folder.
+  - **Why it stays honest** – the configs are copied at run time, so the canary tests each rule as written. A rule added to a config with no fixture fails it, and so does a config with no planted line in its folder. So does a rule named in a nested config whose own `included:` keeps it out of that config's folder: such an entry can never fire. The `included:` patterns of the rules the nested configs name list every Swift folder under `Tests/`, `TerminalCorpus` among them, so every entry reaches its folder.
   - **Its harness** – `scripts/check-swiftlint-rules-fire.test.sh` changes a copy of the configs and fixtures, or the SwiftLint the canary runs, and fails unless the canary fails each time and names the miss (see "Testing"). `lint-linux` runs it with the same image.
   - **Fixture placement** – the fixtures end in `.fixture`, so no Swift tool reads them where they live. The pre-push hook passes every changed `*.swift` file to SwiftLint by name, and naming a file skips the root config's `included:` and `excluded:` lists, so a `.swift` fixture anywhere in the tree would be linted and would block the push. The planted strings use placeholder names.
 - **Developers** – the pre-push hook keeps running the developer's Homebrew `swiftlint`. The digest in `lint.yml` states CI's version.
@@ -561,18 +562,23 @@ Two harnesses, both run by `lint-linux` on every pull request, and the change's 
   - a `timeout-minutes` on every job, and no `continue-on-error` anywhere;
   - exactly one job across `.github/workflows/` named `Lint`, in `lint.yml`, and no other job keyed or named `lint` in any case. Every file in the directory is read, at any indentation, quoted or not, in block or flow style, and the only lines allowed are `lint.yml`'s own `name: Lint`, the verdict's key and the verdict's name. An unchanged copy of the directory passes, as does a new workflow with a step named `Lint SQL migrations` and a job keyed `lint-extra`. A new workflow added to the copy fails it when it has a job named `Lint` at four-space indentation, under a quoted `"name"` key, or in a flow mapping; a job keyed `lint` with no name, or keyed `LINT` in a flow mapping; or a job named `'lint'`, quoted. So does the verdict renamed.
 
-`scripts/check-swiftlint-rules-fire.test.sh` holds the canary's cases. It runs the canary with whichever SwiftLint it is given: `lint-linux` gives it the workflow's image, and with neither variable set it takes the `swiftlint` on `PATH`. A case that changes the canary's inputs changes a copy of the configs and fixtures and passes it with `--repo-root`.
-- **Passes** – the checkout's configs and fixtures, and an unchanged copy of them.
+`scripts/check-swiftlint-rules-fire.test.sh` holds the canary's cases. It runs the canary under the bash that runs the harness, so `/bin/bash` tests it under bash 3.2, and with whichever SwiftLint it is given: `lint-linux` gives it the workflow's image, and with neither variable set it takes the `swiftlint` on `PATH`. A case that changes the canary's inputs changes a copy of the configs and fixtures and passes it with `--repo-root`. The canary searches a copy for configs, except in the one case that makes the copy a git repository.
+- **Passes** – the checkout's configs and fixtures, listed as the configs git tracks; an unchanged copy, listed by a search; and that copy with configs under `.build` and `.claude`, which the search skips.
 - **Fails, naming the miss:**
   - a fixture removed, naming its rule;
   - a nested target's fixture removed, naming its config;
+  - a config in `Sources/TBDDaemon` that disables the custom rules, naming the planted line it silences;
+  - in a git repository, a tracked config in a folder below a test target with no fixture, naming it, while an untracked config there is left out;
+  - a root `child_config` and a nested `parent_config`, naming the key, and for the first quoting SwiftLint's "was not found. Ignoring";
   - a custom rule added to the root config with no fixture;
-  - a rule added to a nested config's `only_rules` with no fixture;
+  - an unknown rule added to a nested config's `only_rules`, quoting SwiftLint's "is not a valid rule identifier";
+  - a rule added to a nested config's `only_rules` whose own `included:` keeps it out of that folder;
   - a planted line that stops firing while its rule fires elsewhere;
-  - a negative case that fires: a nested config removed, so its folder falls under the root config and `force_cast` fires, and a near-miss comment turned into code;
+  - a nested config removed, naming the cast in its folder, and every nested config removed, naming the cast in each folder;
+  - a near-miss comment turned into code;
   - SwiftLint run with `SWIFTLINT_DISABLE_SOURCEKIT=1`, quoting the skip;
   - a SwiftLint that exits 1 with no report;
-  - a flow-style `only_rules`, a config form the canary does not read.
+  - config forms the canary does not read: a flow-style `only_rules`, a quoted `only_rules` key, and a config indented as a whole.
 - **Exits 2** – neither variable set, both set, a `SWIFTLINT_BIN` that does not exist, an unknown argument, and a `--repo-root` with no `.swiftlint.yml`.
 
 The change's own pull request:
@@ -595,8 +601,9 @@ What to watch after the merge:
 
 ## Risks
 
-- **A SwiftLint without SourceKit passes a clean tree** – the canary fails unless every custom rule fires, and the digest pin keeps the image from changing under the check.
+- **A SwiftLint without SourceKit passes a clean tree** – the canary fails unless every rule fires under every config that names it, and the digest pin keeps the image from changing under the check.
 - **SourceKit on Linux classifies some future construct differently from Xcode's** – the custom rules' `match_kinds` would then differ. Parity rests on 26 planted cases and 2425 clean files. The canary catches a change in its planted cases. A difference in real code shows as a disagreement between CI and a developer's pre-push run.
+- **A rule's path patterns stop matching the real tree** – the canary checks each rule at one path per config. It proves that SwiftLint's rule engine runs the custom rules and that each config's rules are wired to its folder, not that each rule's `included:` and `excluded:` patterns still match the real tree. An `included:` narrowed so that it misses a real target, or an `excluded:` that matches only the CI checkout's absolute path, passes the canary and silences the rule. Only review of the config change catches it.
 - **The image goes away or fails to pull** – `Lint` goes red, never green, and a re-run retries.
 - **`uv` stops offering 3.9, which is past end of life** – the install step fails red. Fall back to `ubuntu-24.04` with `actions/setup-python` 3.9.
 - **`ubuntu-latest` moves** – Ubuntu 26.04 brought uutils coreutils and sudo-rs. Every portable step passed on it. A later image that breaks a step turns `Lint` red on the next pull request, or on the scheduled run.
