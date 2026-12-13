@@ -994,8 +994,10 @@ steps_lacking() {
 # ---------------------------------------------------------------------------
 
 # Every file under ROOT/scripts, one repo-relative path per line: the index
-# that `names_in` matches bare file names against.
-script_index() { ( cd "$1" && find scripts -type f ) 2>/dev/null; }
+# that `names_in` matches bare file names against. Symlinks are followed, so
+# a file reached through one is indexed under the path that reaches it, and
+# the drift check names that path rather than missing the file.
+script_index() { ( cd "$1" && find -L scripts -type f ) 2>/dev/null; }
 
 # The three `lint-macos` steps that exist to check bash 3.2 compatibility.
 # Their inputs are fixed, recorded by `gather_inputs` below, and the scripts
@@ -1026,11 +1028,28 @@ repo_path() {
   printf '%s\n' "${rel:+$rel/}$(basename "$2")"
 }
 
+# PATH, the spelling of an existing file under ROOT, as the drift check
+# records it. A path that is, or passes through, a symlink stays as spelled,
+# so the check names it: resolving its `..` first could land on a listed path
+# that is not the file read, since the kernel takes `link/..` to the parent
+# of the link's target. Any other path is recorded with its `.`, `..` and
+# empty segments resolved, the spelling a diff gives it.
+as_recorded() {
+  if through_link "$1" "$2"; then
+    printf '%s\n' "$2"
+  else
+    case "$2" in
+      ./*|../*|*/./*|*/../*|*//*) repo_path "$1" "$1/$2" ;;
+      *) printf '%s\n' "$2" ;;
+    esac
+  fi
+}
+
 # The scripts named on the lines read from stdin: a full `scripts/…` path that
-# exists under ROOT, in its plain spelling, or the bare file name — ending in
-# `.sh` or `.py`, or `swift-safe` — of a file under ROOT/scripts (INDEX lists
-# them, one repo-relative path per line). A file loaded with `source` or `.`
-# is named on the line that loads it, so it counts the same way.
+# exists under ROOT, recorded by `as_recorded`, or the bare file name — ending
+# in `.sh` or `.py`, or `swift-safe` — of a file under ROOT/scripts (INDEX
+# lists them, one repo-relative path per line). A file loaded with `source` or
+# `.` is named on the line that loads it, so it counts the same way.
 names_in() {
   local root="$1" index="$2" text tok
   text="$(cat)"
@@ -1038,10 +1057,7 @@ names_in() {
     printf '%s\n' "$text" | grep -oE 'scripts/[A-Za-z0-9_./-]+' | sort -u | while IFS= read -r tok; do
       while [ "${tok%.}" != "$tok" ]; do tok="${tok%.}"; done
       [ -f "$root/$tok" ] || continue
-      case "$tok" in
-        */./*|*/../*|*//*) repo_path "$root" "$root/$tok" ;;
-        *) printf '%s\n' "$tok" ;;
-      esac
+      as_recorded "$root" "$tok"
     done
     printf '%s\n' "$text" | grep -oE '[A-Za-z0-9_.-]+\.(sh|py)|swift-safe' | sort -u |
       awk -F/ 'NR == FNR { want[$0] = 1; next } $NF in want' - "$index"
@@ -1074,13 +1090,14 @@ macos_roots() {
 # The repository files that the code lines of harness HARNESS, a path relative
 # to ROOT, name through the variable that holds the repository root — VAR,
 # `REPO_ROOT` unless given — or through its own directory, `HERE` (`$HERE/../…`
-# included), one repo-relative path per line. Each variable may be braced and
-# may be quoted on its own: `$HERE/…`, `${HERE}/…`, `"$HERE"/…`, `"${HERE}"/…`.
+# included), one path per line, recorded by `as_recorded`. Each variable may be
+# braced and may be quoted on its own: `$HERE/…`, `${HERE}/…`, `"$HERE"/…`,
+# `"${HERE}"/…`.
 # Only a harness is read this way: a library's `$repo_root/…` names a file
 # under whatever root its caller passes, and in a harness that root is a
 # fixture.
 path_literals_in() {
-  local root="$1" harness="$2" var="${3:-REPO_ROOT}" tok rest file
+  local root="$1" harness="$2" var="${3:-REPO_ROOT}" tok rest path
   code_lines "$root/$harness" |
     grep -oE "\\\$($var|\\{$var\\}|HERE|\\{HERE\\})\"?/\"?[A-Za-z0-9_./-]+" | sort -u |
     while IFS= read -r tok; do
@@ -1088,11 +1105,11 @@ path_literals_in() {
       while [ "${tok%.}" != "$tok" ]; do tok="${tok%.}"; done
       rest="${tok#*/}"
       case "$tok" in
-        '$HERE/'*|'${HERE}/'*) file="$root/$(dirname "$harness")/$rest" ;;
-        *) file="$root/$rest" ;;
+        '$HERE/'*|'${HERE}/'*) path="$(dirname "$harness")/$rest" ;;
+        *) path="$rest" ;;
       esac
-      [ -f "$file" ] || continue
-      repo_path "$root" "$file"
+      [ -f "$root/$path" ] || continue
+      as_recorded "$root" "$path"
     done | sort -u
 }
 
@@ -1167,7 +1184,7 @@ gather_inputs() {
 # THE DRIFT CHECK on the tree at ROOT, against the input list in LIST, one
 # path per line. Prints what it finds wrong, and fails when anything is.
 drift_check() {
-  local root="$1" list="$2" bad=0 index gathered missing linked
+  local root="$1" list="$2" bad=0 index gathered missing linked unreadable
   if [ -z "$(macos_job_code "$root")" ]; then
     echo "found no lint-macos job in .github/workflows/lint.yml to read, so nothing would be gathered"
     return 1
@@ -1201,6 +1218,16 @@ drift_check() {
     echo "the macOS self-tests read paths that are, or pass through, a symlink. A diff names the file a link leads to, never the link, so a PR changing only that file would skip them:"
     printf '%s\n' "$linked"
     echo "Name each file by its own path, with no symlink in it."
+    bad=1
+  fi
+  unreadable="$(printf '%s\n' "$gathered" | while IFS="$TAB" read -r path origin; do
+    [ -n "$path" ] || continue
+    [ -r "$root/$path" ] || printf '  %s (%s)\n' "$path" "$origin"
+  done)"
+  if [ -n "$unreadable" ]; then
+    echo "the drift check cannot read these files, so what they name goes unfollowed:"
+    printf '%s\n' "$unreadable"
+    echo "Make each readable."
     bad=1
   fi
   return "$bad"
@@ -1328,15 +1355,23 @@ edit_append() {
 edit_macos_scripts() {
   perl -0777 -i -pe 's/^MACOS_SCRIPTS=\(\n/MACOS_SCRIPTS=(\n  drift-probe-mac.sh\n/m' "$1/scripts/flake-bash32.test.sh"
 }
-# In the tree at ROOT, make FILE a file and LINK a symlink holding TARGET, and
-# have update.test.sh run the script at RUN.
+# In the tree at ROOT, make LINK a symlink holding TARGET, append LINE to
+# update.test.sh, and make each further path a file, or a directory when it
+# ends in `/`.
 edit_link() {
-  local root="$1" file="$2" link="$3" target="$4" run="$5"
-  mkdir -p "$(dirname "$root/$file")"
-  echo "true" > "$root/$file"
+  local root="$1" link="$2" target="$3" line="$4" made
+  shift 4
+  for made in "$@"; do
+    case "$made" in
+      */) mkdir -p "$root/$made" ;;
+      *) mkdir -p "$(dirname "$root/$made")"; echo "true" > "$root/$made" ;;
+    esac
+  done
   ln -s "$target" "$root/$link"
-  printf '\nbash %s\n' "$run" >> "$root/scripts/update.test.sh"
+  printf '\n%s\n' "$line" >> "$root/scripts/update.test.sh"
 }
+# Make PATH in the tree at ROOT unreadable.
+edit_seal() { chmod 000 "$1/$2"; }
 
 DRIFT_BASE=""
 DRIFT_LIST=""
@@ -1382,18 +1417,48 @@ test_6_drift_check_mutations() {
 
   # A path through a symlink fails even on the list: a diff names the file
   # the link leads to, so the gate would never match it.
+  # A link is found in the path as spelled, before its `..` is resolved: the
+  # kernel takes `link/..` to the parent of the link's target, not of the link.
   local full="$DRIFT_LIST" linked
+  local told="a symlink. A diff names the file a link leads to, never the link, so a PR changing only that file would skip them:"
   linked="$(scratch)/inputs"
-  { cat "$full"; printf '%s\n' scripts/drift-probe-link.sh scripts/drift-probe-dir/drift-probe-sub.sh; } > "$linked"
+  { cat "$full"; printf '%s\n' scripts/drift-probe-link.sh scripts/drift-probe-dir/drift-probe-sub.sh \
+      scripts/drift-probe-dir/drift-probe-bare.sh scripts/drift-probe-alias/../update.sh; } > "$linked"
   DRIFT_LIST="$linked"
   drift_case "a script that is a symlink fails, naming it, although it is listed" \
-    "fail:a symlink. A diff names the file a link leads to, never the link, so a PR changing only that file would skip them:
+    "fail:$told
   scripts/drift-probe-link.sh (named by scripts/update.test.sh)" \
-    edit_link docs/drift-probe-link.sh scripts/drift-probe-link.sh ../docs/drift-probe-link.sh scripts/drift-probe-link.sh
+    edit_link scripts/drift-probe-link.sh ../docs/drift-probe-link.sh 'bash scripts/drift-probe-link.sh' \
+    docs/drift-probe-link.sh
   drift_case "a script under a symlinked directory fails, naming it, although it is listed" \
-    "fail:  scripts/drift-probe-dir/drift-probe-sub.sh (named by scripts/update.test.sh)" \
-    edit_link docs/drift-probe-sub.sh scripts/drift-probe-dir ../docs scripts/drift-probe-dir/drift-probe-sub.sh
+    "fail:$told
+  scripts/drift-probe-dir/drift-probe-sub.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-dir ../docs 'bash scripts/drift-probe-dir/drift-probe-sub.sh' docs/drift-probe-sub.sh
+  drift_case "a script named by its bare name under a symlinked directory fails, naming it, although it is listed" \
+    "fail:$told
+  scripts/drift-probe-dir/drift-probe-bare.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-dir ../docs 'bash "$TOOLS/drift-probe-dir/drift-probe-bare.sh"' docs/drift-probe-bare.sh
+  drift_case "a script run through a symlink and .. fails, naming the path as written, although it is listed" \
+    "fail:$told
+  scripts/drift-probe-alias/../update.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-alias ../docs/drift-probe-sub 'bash scripts/drift-probe-alias/../update.sh' \
+    docs/drift-probe-sub/ docs/update.sh
+  drift_case "a file a harness reads through \$HERE, a symlink and .. fails, naming the path as written" \
+    "fail:$told
+  scripts/drift-probe-alias/../update.sh (read as text by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-alias ../docs/drift-probe-sub 'cat "$HERE/drift-probe-alias/../update.sh"' \
+    docs/drift-probe-sub/ docs/update.sh
   DRIFT_LIST="$full"
+
+  # A file the drift check cannot read names nothing it can follow.
+  if [ "$(id -u)" = 0 ]; then
+    echo "skip - drift: a gathered file that cannot be read fails: running as root, which mode 000 does not stop"
+  else
+    drift_case "a gathered file that cannot be read fails, naming it" \
+      "fail:the drift check cannot read these files, so what they name goes unfollowed:
+  scripts/update-release-lib.sh (" \
+      edit_seal scripts/update-release-lib.sh
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1870,9 +1935,10 @@ test_7_uv_is_checked_before_it_runs() {
 # `jobs:` block mapping, a job that is not one, a job id or job key it cannot
 # spell, keys merged into a job, a job with two names, and a name it cannot
 # read on its own line: a block scalar, one that starts on the next line or
-# does not close on its own, one with a tag, anchor or alias, and one holding
-# an escape. A plain name that goes on to a second line folds into it with a
-# space, so every character of its first line stays in it.
+# does not close on its own, one with a tag, anchor or alias, one holding an
+# escape, and one that goes on past its line. YAML folds a deeper line
+# after a name into it, so `name: Lint` over a deeper `verdict` reports as
+# `Lint verdict`; blank and comment lines between do not end the name.
 #
 # A name with `${{ }}` in it is evaluated, so its text cannot say what it
 # reports as. It is accepted only when the text outside its expressions holds
@@ -1915,7 +1981,7 @@ wf_lint_jobs() {
       } else {
         out = s
         sub(/[ \t]+#.*$/, "", out)
-        if (out == "" || index("#|>!&*{[@`%?", substr(out, 1, 1))) return 0
+        if (out == "" || out ~ /^[#|>!&*{[@`%?]/) return 0
         if (out ~ /^(~|null|Null|NULL)$/) out = ""
       }
       VAL = out
@@ -1938,9 +2004,11 @@ wf_lint_jobs() {
       }
       return lit
     }
+    # A job whose name could not be read is told as that alone.
     function close_job(   n) {
       if (!injob) return
       injob = 0
+      if (named < 0) return
       n = tolower(name)
       gsub(/^[ \t]+|[ \t]+$/, "", n)
       if (n == "") {
@@ -1956,6 +2024,11 @@ wf_lint_jobs() {
     { sub(/[ \t\r]+$/, "") }
     !NF { next }
     { ind = indent($0); line = substr($0, ind + 1) }
+    # A deeper line after a name goes on with it: YAML folds it in.
+    cont {
+      cont = 0
+      if (ind > keyind) { found("unread", nameline, "the name of job " id ", which goes on past its line"); named = -1; next }
+    }
     ind == 0 {
       close_job()
       injobs = 0
@@ -1987,8 +2060,8 @@ wf_lint_jobs() {
       if (key == "<<") bad("the keys merged into job " id)
       else if (key != "name") next
       else if (named) bad("a second name in job " id)
-      else if (!scalar(rest)) bad("the name of job " id " on its own line")
-      else { named = 1; name = VAL; nameline = FNR }
+      else if (!scalar(rest)) { bad("the name of job " id " on its own line"); named = -1 }
+      else { named = 1; name = VAL; nameline = FNR; cont = 1 }
     }
     END {
       close_job()
@@ -1996,15 +2069,19 @@ wf_lint_jobs() {
     }
   ' "$1"
 }
-# wf_lint_jobs over every workflow in DIR: each `.yml` or `.yaml` file there,
-# dotfiles included, the files GitHub runs.
+# wf_lint_jobs over every workflow in DIR: each `.yml` or `.yaml` entry there
+# but a directory, dotfiles included, the files GitHub runs. One it cannot
+# read through, unreadable or a link that leads nowhere, is an `unopened`
+# finding, with the file as its place.
 lint_reporters() {
   local f
   for f in "$1"/* "$1"/.*; do
-    [ -f "$f" ] || continue
     case "$f" in
-      *.[yY][mM][lL]|*.[yY][aA][mM][lL]) wf_lint_jobs "$f" ;;
+      *.[yY][mM][lL]|*.[yY][aA][mM][lL]) ;;
+      *) continue ;;
     esac
+    [ -d "$f" ] && continue
+    wf_lint_jobs "$f" || printf 'unopened\t%s\n' "$(basename "$f")"
   done
 }
 # The rule a second Lint breaks, told to whoever wrote it.
@@ -2040,6 +2117,11 @@ pin_one_lint() {
         echo "  reads a name written \`name: Text\` on one line, in a job written as a"
         echo "  block mapping under a block mapping \`jobs:\`. Write it that way, or teach"
         echo "  the reader in scripts/ci/lint-macos-needed.test.sh to read this form." ;;
+      unopened)
+        echo "$at: cannot read the file"
+        echo "  The required check Lint is matched by job name, so this self-test reads"
+        echo "  every workflow GitHub runs, and it could not read this one. Make it a"
+        echo "  readable file." ;;
       *) continue ;;
     esac
     rc=1
@@ -2064,7 +2146,7 @@ wf_dir_with() {
 # pass (WANT `pass`), or fail (WANT `fail`), or fail with TOLD in its account
 # (WANT `fail:TOLD`), so a probe that fails for some other reason proves
 # nothing. Each ALSO, what the account tells the author to change, must be in
-# it too.
+# it too; one written `!TEXT` must not be.
 one_lint_case() {
   local label="$1" want="$2" out got also
   if out="$(pin_one_lint "$3" 2>&1)"; then got=pass; else got=fail; fi
@@ -2073,7 +2155,10 @@ one_lint_case() {
     fail:*) [ "$got" = fail ] && contains "$out" "${want#fail:}" && got="$want" ;;
   esac
   for also in "$@"; do
-    contains "$out" "$also" || got="$got, without [$also]"
+    case "$also" in
+      '!'*) ! contains "$out" "${also#!}" || got="$got, with [${also#!}]" ;;
+      *) contains "$out" "$also" || got="$got, without [$also]" ;;
+    esac
   done
   if [ "$got" = "$want" ]; then
     echo "ok   - $label"
@@ -2089,9 +2174,11 @@ probe_wf() {
   printf 'name: Probe\non: push\njobs:\n  probe:\n%s\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n' "$1"
 }
 test_7_exactly_one_job_is_named_lint() {
-  local probe=zz-lint-probe.yml renamed moved
+  local probe=zz-lint-probe.yml renamed moved continued dangling sealed
   local rule="only lint.yml's verdict, job lint, may carry it"
   local unread="cannot read the name of job probe on its own line"
+  local unopened="it could not read this one. Make it a
+  readable file."
   one_lint_case "exactly one job across .github/workflows/ is named Lint, the verdict in lint.yml" pass "$LINT_YML"
   one_lint_case "an unchanged copy of the workflows directory passes" pass "$(wf_dir_with)"
   one_lint_case "a new workflow with a step named Lint SQL migrations and a job keyed lint-extra passes" pass \
@@ -2328,6 +2415,36 @@ jobs:
     "fail:$probe:5: $unread" \
     "$(wf_dir_with "$probe" "$(probe_wf '    name: "Li\
       nt"')")"
+
+  # A deeper line after a name goes on with it, past blank and comment lines.
+  continued="$(wf_dir_with)"
+  cp "$(mutant "$LINT_YML" '
+    name: Lint
+' '
+    name: Lint
+
+      verdict
+')" "$continued"
+  one_lint_case "mutation: the verdict named Lint, with the name going on to a deeper line, fails" \
+    "fail:cannot read the name of job lint, which goes on past its line" "$continued"
+  one_lint_case "mutation: a job named Lint going on past a comment to a deeper line fails, told as that alone" \
+    "fail:$probe:5: cannot read the name of job probe, which goes on past its line" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Lint
+      # the rest of the name
+      extra')")" \
+    "!job probe is named Lint"
+  one_lint_case "mutation: a job keyed lint named by a block scalar fails, told as that alone" \
+    "fail:$probe:5: cannot read the name of job lint on its own line" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    name: >-
+      Lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')" \
+    "!job lint has no name"
   one_lint_case "mutation: a job with two names fails" "fail:$probe:6: cannot read a second name in job probe" \
     "$(wf_dir_with "$probe" "$(probe_wf '    name: Lint
     name: Probe')")"
@@ -2372,6 +2489,19 @@ jobs:
     "$(wf_dir_with .hidden.yml "$(probe_wf '    name: Lint')")"
   one_lint_case "mutation: a .yaml workflow with a job named Lint fails" "fail:probe.yaml:5: job probe is named Lint" \
     "$(wf_dir_with probe.yaml "$(probe_wf '    name: Lint')")"
+  dangling="$(wf_dir_with)"
+  ln -s nowhere.yml "$(dirname "$dangling")/$probe"
+  one_lint_case "mutation: a workflow that is a link leading nowhere fails, naming it" \
+    "fail:$probe: cannot read the file" "$dangling" "$unopened"
+  if [ "$(id -u)" = 0 ]; then
+    echo "skip - an unreadable workflow fails: running as root, which mode 000 does not stop"
+  else
+    sealed="$(wf_dir_with "$probe" "$(probe_wf '    name: Probe')")"
+    chmod 000 "$(dirname "$sealed")/$probe"
+    one_lint_case "mutation: a workflow that cannot be read fails, naming it" \
+      "fail:$probe: cannot read the file" "$sealed" "$unopened"
+    chmod 644 "$(dirname "$sealed")/$probe"
+  fi
 }
 
 # ---------------------------------------------------------------------------
