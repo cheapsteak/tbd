@@ -239,13 +239,97 @@ struct DoctorSessionsTests {
         """)
     }
 
-    @Test func rendersAFallbackLaunchInsideASession() {
+    /// Under a helper launch an app an agent started can run in the current
+    /// daemon's own coalition; a wake lands the new holder beside it again, so
+    /// the report does not advise one.
+    @Test func rendersAnAppInTheDaemonsOwnCoalition() {
+        let appID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+        let diagnosis = SessionsDiagnosis(
+            launchMode: "helper", fallbackReason: nil, helperVersion: "1",
+            daemon: CoalitionMember(pid: 4100, coalition: 900),
+            holders: [
+                HolderPlacement(
+                    terminalID: appID, label: "acme-browser",
+                    holder: CoalitionMember(pid: 4200, coalition: 900),
+                    company: CoalitionCompany(hasServe: true, apps: ["Chromium"])),
+                // In the daemon's coalition but missing its --serve, which a
+                // helper launch should never produce: rule 1's advice stands.
+                HolderPlacement(
+                    terminalID: UUID(), label: "acme-odd",
+                    holder: CoalitionMember(pid: 4300, coalition: 900),
+                    company: CoalitionCompany(hasServe: false, apps: [])),
+            ],
+            responsibleProcess: "TBD Server (pid 4242)",
+            folders: [FolderReach(name: "~/Documents", access: .listed)],
+            localNetwork: .allowed("192.168.1.1"),
+            insideTBDSession: true)
+        let text = SessionsDiagnosisReport.render(diagnosis)
+        let lines = text.components(separatedBy: "\n")
+
+        let appLine = "    holder pid 4200, coalition 900 (the daemon's): exposed (shares a coalition with Chromium); "
+            + "that app runs in the current daemon's own coalition, so parking and waking does not move the session away from it"
+        #expect(lines.contains(appLine))
+        #expect(lines.contains(
+            "    holder pid 4300, coalition 900 (the daemon's): exposed (no TBD Server in its coalition); \(parkAndWake)"))
+        #expect(text.components(separatedBy: parkAndWake).count == 2, "park and wake appears once, for the odd holder only")
+        #expect(!text.contains(enableRemedy))
+        #expect(text.contains(firstRunLine))
+        #expect(!text.contains(shellContextLine))
+    }
+
+    /// A direct launch: a wake spawns the new holder under the same direct
+    /// daemon, so no holder gets park-and-wake advice, one line says how to
+    /// turn protection on, and neither privacy context line prints.
+    @Test func rendersADirectLaunchWithAnExposedHolder() {
+        let diagnosis = SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil,
+            daemon: CoalitionMember(pid: 4100, coalition: 500),
+            holders: [HolderPlacement(
+                terminalID: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!, label: "acme-build",
+                holder: CoalitionMember(pid: 4200, coalition: 500),
+                company: CoalitionCompany(hasServe: false, apps: ["iTerm"]))],
+            responsibleProcess: "iTerm2 (pid 300)",
+            folders: [
+                FolderReach(name: "~/Documents", access: .listed),
+                FolderReach(name: "~/Desktop", access: .listed),
+            ],
+            localNetwork: .allowed("192.168.1.1"),
+            insideTBDSession: false)
+        let text = SessionsDiagnosisReport.render(diagnosis)
+
+        #expect(!text.contains("park and wake it"))
+        #expect(text.contains(enableRemedy))
+        #expect(!text.contains(shellContextLine))
+        #expect(!text.contains(firstRunLine))
+
+        #expect(text == """
+        Daemon launch:  direct
+        Daemon:         pid 4100, coalition 500
+        Sessions:       1 live
+          acme-build (00000000-0000-0000-0000-000000000004)
+            holder pid 4200, coalition 500 (the daemon's): exposed (shares a coalition with iTerm)
+        \(enableRemedy)
+
+        Responsible process: iTerm2 (pid 300)
+        ~/Documents: listed
+        ~/Desktop: listed
+        Local network: allowed (gateway 192.168.1.1)
+        """)
+    }
+
+    @Test func rendersAFallbackLaunch() {
         let diagnosis = SessionsDiagnosis(
             launchMode: nil, fallbackReason: "TBD Server is not installed", helperVersion: nil,
             daemon: CoalitionMember(pid: 4100, coalition: nil),
-            holders: [HolderPlacement(
-                terminalID: UUID(), label: "acme-shell",
-                holder: CoalitionMember(pid: 4200, coalition: nil), company: nil)],
+            holders: [
+                HolderPlacement(
+                    terminalID: UUID(), label: "acme-shell",
+                    holder: CoalitionMember(pid: 4200, coalition: nil), company: nil),
+                HolderPlacement(
+                    terminalID: UUID(), label: "acme-build",
+                    holder: CoalitionMember(pid: 4300, coalition: 500),
+                    company: CoalitionCompany(hasServe: false, apps: [])),
+            ],
             responsibleProcess: "TBD Server (pid 4242)",
             folders: [
                 FolderReach(name: "~/Documents", access: .listed),
@@ -258,12 +342,29 @@ struct DoctorSessionsTests {
         #expect(text.contains("Daemon launch:  direct, after a failed helper launch: TBD Server is not installed"))
         #expect(text.contains("Daemon:         pid 4100, coalition unreadable"))
         #expect(text.contains("unknown (its coalition could not be read)"))
+        #expect(text.contains("holder pid 4300, coalition 500: exposed (no TBD Server in its coalition)\n"))
+        #expect(!text.contains("park and wake it"))
+        #expect(text.contains(fallbackRemedy))
+        #expect(!text.contains(enableRemedy))
         #expect(text.contains("Responsible process: TBD Server (pid 4242)"))
         #expect(text.contains("~/Desktop: could not list (No such file or directory)"))
         #expect(text.contains("Local network: denied (gateway 10.0.0.1)"))
-        #expect(text.contains(
-            "The first run in a TBD tab may raise macOS prompts naming TBD Server; allowing them grants your sessions access."))
-        #expect(!text.contains("These privacy answers describe this shell's context"))
+        #expect(!text.contains(firstRunLine))
+        #expect(!text.contains(shellContextLine))
+    }
+
+    @Test func aDirectLaunchWithNoHoldersHasNoRemedyLine() {
+        for fallbackReason in [nil, "TBD Server is not installed"] {
+            let diagnosis = SessionsDiagnosis(
+                launchMode: nil, fallbackReason: fallbackReason, helperVersion: nil,
+                daemon: CoalitionMember(pid: 4100, coalition: 500), holders: [], responsibleProcess: nil,
+                folders: [], localNetwork: .noGateway, insideTBDSession: false)
+            let text = SessionsDiagnosisReport.render(diagnosis)
+            #expect(text.contains("Sessions:       none live"))
+            #expect(!text.contains(enableRemedy))
+            #expect(!text.contains(fallbackRemedy))
+            #expect(!text.contains(shellContextLine))
+        }
     }
 
     @Test func rendersAnUnknownResponsibleProcess() {
@@ -294,6 +395,17 @@ struct DoctorSessionsTests {
 }
 
 // MARK: - Fixtures
+
+private let parkAndWake = "park and wake it to move it under the current daemon"
+private let enableRemedy = "No session the daemon starts is protected while it runs outside TBD Server. "
+    + "To turn protection on, run tbd config set daemon-launch-helper on, "
+    + "then scripts/restart.sh or tbd update, then park and wake each exposed session."
+private let fallbackRemedy = "TBD Server could not launch the daemon, so no session it starts is protected. "
+    + "Once that is fixed, run scripts/restart.sh or tbd update, then park and wake each exposed session."
+private let shellContextLine =
+    "These privacy answers describe this shell's context, not the sessions'. Run tbd doctor sessions in a TBD tab for theirs."
+private let firstRunLine =
+    "The first run in a TBD tab may raise macOS prompts naming TBD Server; allowing them grants your sessions access."
 
 private func placement(coalition: UInt64?, company: CoalitionCompany?) -> HolderPlacement {
     HolderPlacement(

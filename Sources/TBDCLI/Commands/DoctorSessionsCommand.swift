@@ -17,8 +17,10 @@ struct DoctorSessionsCommand: AsyncParsableCommand {
         directly), the resource coalition of the daemon and of every live
         session's holder, and whether each holder is protected: a TBD Server
         is in its coalition and no GUI app is. An exposed session ends when the
-        app it shares a coalition with quits; park and wake it to move it under
-        the current daemon.
+        app it shares a coalition with quits. When the daemon was launched
+        through TBD Server, park and wake an exposed session to move it under
+        the current daemon; when it was launched directly, no session it starts
+        is protected, and the report says how to turn protection on.
 
         It also reports this process's responsible process, whether ~/Documents
         and ~/Desktop can be listed, and whether a TCP connect to the default
@@ -203,7 +205,14 @@ enum SessionsDiagnosisReport {
         }
     }
 
+    /// The remedy follows the launch. Under a helper launch a wake spawns the
+    /// new holder under the current `--serve`, so parking and waking protects a
+    /// holder left outside it. Under a direct launch it cannot: the daemon
+    /// itself is still in its launcher's coalition, so one line after the
+    /// holder list says how to turn protection on instead, and the privacy
+    /// context lines, which describe a `--serve`'s identity, are left out.
     static func render(_ diagnosis: SessionsDiagnosis) -> String {
+        let helperLaunch = diagnosis.launchMode == HelperLaunchEnvironment.helperModeValue
         var lines: [String] = []
         lines.append("Daemon launch:  \(launchLine(diagnosis))")
         lines.append("Daemon:         \(daemonLine(diagnosis.daemon))")
@@ -215,7 +224,10 @@ enum SessionsDiagnosisReport {
             for holder in diagnosis.holders {
                 let id = holder.terminalID.uuidString
                 lines.append("  " + (holder.label.map { "\($0) (\(id))" } ?? id))
-                lines.append("    " + holderLine(holder, daemon: diagnosis.daemon))
+                lines.append("    " + holderLine(holder, daemon: diagnosis.daemon, helperLaunch: helperLaunch))
+            }
+            if !helperLaunch {
+                lines.append(directLaunchRemedy(fallbackReason: diagnosis.fallbackReason))
             }
         }
 
@@ -226,15 +238,29 @@ enum SessionsDiagnosisReport {
         }
         lines.append("Local network: \(networkLine(diagnosis.localNetwork))")
 
-        lines.append("")
-        if diagnosis.insideTBDSession {
-            lines.append(
-                "The first run in a TBD tab may raise macOS prompts naming TBD Server; allowing them grants your sessions access.")
-        } else {
-            lines.append(
-                "These privacy answers describe this shell's context, not the sessions'. Run tbd doctor sessions in a TBD tab for theirs.")
+        if helperLaunch {
+            lines.append("")
+            if diagnosis.insideTBDSession {
+                lines.append(
+                    "The first run in a TBD tab may raise macOS prompts naming TBD Server; allowing them grants your sessions access.")
+            } else {
+                lines.append(
+                    "These privacy answers describe this shell's context, not the sessions'. Run tbd doctor sessions in a TBD tab for theirs.")
+            }
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// The one line a direct or fallback launch prints after its holder list.
+    /// The fallback's reason is already on the `Daemon launch:` line.
+    private static func directLaunchRemedy(fallbackReason: String?) -> String {
+        if fallbackReason != nil {
+            return "TBD Server could not launch the daemon, so no session it starts is protected. "
+                + "Once that is fixed, run scripts/restart.sh or tbd update, then park and wake each exposed session."
+        }
+        return "No session the daemon starts is protected while it runs outside TBD Server. "
+            + "To turn protection on, run tbd config set daemon-launch-helper on, "
+            + "then scripts/restart.sh or tbd update, then park and wake each exposed session."
     }
 
     private static func launchLine(_ diagnosis: SessionsDiagnosis) -> String {
@@ -252,9 +278,12 @@ enum SessionsDiagnosisReport {
         return "pid \(daemon.pid), coalition \(coalitionText(daemon.coalition))"
     }
 
-    private static func holderLine(_ holder: HolderPlacement, daemon: CoalitionMember?) -> String {
+    private static func holderLine(
+        _ holder: HolderPlacement, daemon: CoalitionMember?, helperLaunch: Bool
+    ) -> String {
         var placement = "holder pid \(holder.holder.pid), coalition \(coalitionText(holder.holder.coalition))"
-        if let coalition = holder.holder.coalition, coalition == daemon?.coalition {
+        let inDaemonsCoalition = holder.holder.coalition != nil && holder.holder.coalition == daemon?.coalition
+        if inDaemonsCoalition {
             placement += " (the daemon's)"
         }
         switch exposure(of: holder) {
@@ -263,6 +292,15 @@ enum SessionsDiagnosisReport {
         case .unknown:
             return "\(placement): unknown (its coalition could not be read)"
         case .exposed(let reason):
+            // A direct launch's remedy is the one line after the holder list.
+            guard helperLaunch else { return "\(placement): exposed (\(reason))" }
+            // An app an agent started inside the current daemon's own
+            // coalition: a wake lands the new holder beside it again.
+            if inDaemonsCoalition, let apps = holder.company?.apps, !apps.isEmpty {
+                let subject = apps.count == 1 ? "that app runs" : "those apps run"
+                return "\(placement): exposed (\(reason)); \(subject) in the current daemon's own coalition, "
+                    + "so parking and waking does not move the session away from it"
+            }
             return "\(placement): exposed (\(reason)); park and wake it to move it under the current daemon"
         }
     }
