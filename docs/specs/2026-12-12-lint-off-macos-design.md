@@ -658,8 +658,8 @@ What to watch after the merge:
 - **`SWIFTLINT_DISABLE_SOURCEKIT` was tested locally only.** It ran with the macOS binary on one planted file, not in the image.
 - **The migration-harness fix was checked on macOS only on fixture cases** (106 of 106). Three cases read the real tree and need a git checkout with `origin/main`; they pass on Linux.
 - **The trial ran none of the new pieces.** It ran the steps they wrap, not the gate, the verdict, the drift check with its path-literal rule, the canary, the two new harnesses or `lint.yml` itself. The harnesses run the new pieces against fixtures. On a runner, the evidence is two measured runs of `lint.yml`, both green:
-  - run 49055190920, the run "Elsewhere" takes `lint-linux`'s time from;
-  - run 49063433270, on a tree that also holds the harness's job-by-job reader of every workflow and its symlink refusal, where `Lint on Linux` took 117 s and the Lint gate's harness 36 s.
+  - run 49055190920, on a tree holding the gate, the verdict, the drift check, the canary, both harnesses and `lint.yml`;
+  - run 49063433270, on a tree that also holds the harness's job-by-job reader of every workflow and its symlink refusal; "Elsewhere" takes `lint-linux`'s time from this run.
 - **The 30-of-140 share is a replay.** It replays merged pull requests' file lists, not runs. The run-mix figure of about 86 applies that share to runs, and it leaves out pull requests based on another branch.
 - **GitHub behaviour is as documented, not observed.** This covers:
   - a waiting run replaced by a newer one in its concurrency group;
