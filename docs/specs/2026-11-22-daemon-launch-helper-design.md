@@ -123,9 +123,10 @@ to the process itself.
 **TBD Server.app**, a new helper bundle:
 
 - built from a new executable target, `Sources/TBDServer`, with its own `Info.plist`: bundle
-  identifier `com.github.cheapsteak.tbd.server`, `LSUIElement`, and an
+  identifier `com.github.cheapsteak.tbd.server`, `LSUIElement`, an
   `NSLocalNetworkUsageDescription` that says agents in TBD sessions reach hosts on the local
-  network;
+  network, and the `NSMicrophoneUsageDescription` TBD.app carries, since macOS denies a microphone
+  request silently when the responsible app declares no use;
 - installed at `$TBD_HOME/helper/<HelperVersion>/TBD Server.app`, outside the bundle that updates
   replace;
 - ad-hoc signed once at install and never rebuilt in place, so a grant made to it lasts as long as

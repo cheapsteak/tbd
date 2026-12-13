@@ -12,9 +12,9 @@ terminal app that started the daemon.
 With `daemon_launch_helper_enabled` on, TBD starts the daemon through **TBD Server**, a small
 helper app that submits it to launchd as a one-shot job. The daemon, its holders and its agents
 then run in a coalition of their own, which no app's quit reaches. TBD Server is also the privacy
-(TCC) identity of every session: macOS attributes a session's access to protected folders and the
-local network to TBD Server, not to TBD.app or your terminal, so TBD Server is the app you grant
-those permissions to. The flag is off by default.
+(TCC) identity of every session: macOS attributes a session's access to protected folders, the
+local network and the microphone to TBD Server, not to TBD.app or your terminal, so TBD Server is
+the app you grant those permissions to. The flag is off by default.
 
 Design: [`specs/2026-11-22-daemon-launch-helper-design.md`](specs/2026-11-22-daemon-launch-helper-design.md).
 
@@ -83,15 +83,16 @@ grants you gave TBD.app or your terminal app no longer reach your sessions. Each
 - **Local Network** – for agents that reach hosts on your network, such as a dev server on another
   machine. The prompt names TBD Server and says "Agents in TBD sessions reach hosts on the local
   network." Without this grant, connections to local hosts fail with `EHOSTUNREACH`.
+- **Microphone** – for voice input in an agent. TBD Server declares microphone use, so the first
+  microphone request from a session prompts under TBD Server's name. Allow it there, or switch TBD
+  Server on here afterwards. To clear the decision and be asked again, run
+  `tccutil reset Microphone com.github.cheapsteak.tbd.server`.
 - **Full Disk Access** – only where a session needs it. macOS never prompts for it: click **+**,
   press Cmd-Shift-G, enter the path of the installed helper, such as
   `~/tbd/helper/1/TBD Server.app`, and add it.
 
-To raise the first two prompts, run `tbd doctor sessions` in a TBD tab. It lists `~/Documents` and
-`~/Desktop` and connects to the default gateway, as a session would.
-
-TBD Server declares no microphone use, so with the flag on macOS denies a session's microphone
-request without asking (see "Microphone access" in [`tcc-signing.md`](tcc-signing.md)).
+To raise the Files & Folders and Local Network prompts, run `tbd doctor sessions` in a TBD tab. It
+lists `~/Documents` and `~/Desktop` and connects to the default gateway, as a session would.
 
 ## Checking it
 

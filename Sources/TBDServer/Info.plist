@@ -9,5 +9,6 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>Agents in TBD sessions reach hosts on the local network.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Programs running in TBD terminals, such as voice input in coding agents, use the microphone.</string>
 </dict>
 </plist>

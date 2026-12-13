@@ -47,5 +47,8 @@ struct ServerModeTests {
         #expect(plist["LSUIElement"] as? Bool == true)
         #expect(plist["CFBundleExecutable"] as? String == "TBDServer")
         #expect(!((plist["NSLocalNetworkUsageDescription"] as? String) ?? "").isEmpty)
+        // TBD Server is the responsible app for every session's microphone
+        // request, and macOS denies one silently without this key.
+        #expect(!((plist["NSMicrophoneUsageDescription"] as? String) ?? "").isEmpty)
     }
 }

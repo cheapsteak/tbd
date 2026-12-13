@@ -255,8 +255,16 @@ session is **TBD Server**, the helper app that launches the daemon, not
 TBD.app. macOS then asks about TBD Server when a session touches something
 protected, and the grants this page describes for TBD.app no longer reach
 sessions. TBD Server is a separate app, `com.github.cheapsteak.tbd.server`,
-signed ad hoc once per helper version rather than with `TBD Dev Signing`, and
-it declares no microphone use.
+signed ad hoc once per helper version rather than with `TBD Dev Signing`.
+
+TBD Server carries the same `NSMicrophoneUsageDescription` as TBD.app, so the
+first microphone request from a session prompts under TBD Server's name. To
+clear that decision and be prompted again:
+
+```bash
+tccutil reset Microphone com.github.cheapsteak.tbd.server
+```
+
 [`daemon-launch-helper.md`](daemon-launch-helper.md) lists the grants it needs
 and how to check them.
 
