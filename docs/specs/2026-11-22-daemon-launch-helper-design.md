@@ -161,6 +161,13 @@ The helper has three modes:
      own.
 3. `--launch` runs `launchctl bootstrap gui/<uid> <job.plist>`. launchd starts `--job` in a new
    coalition.
+   - **Every `launchctl` call `--launch` makes is killed at 2 seconds,** on the injected clock, so
+     a wedged `launchctl` cannot hold `--launch` past the launchers' 15-second limit. The longest
+     run is a 2-second bootstrap, the 5-second pid deadline and the further 5-second wait of step
+     6, then step 7's 2 seconds or a failure's 2-second bootout: 14 seconds.
+   - **A bootstrap killed at its limit may have reached launchd.** So `--launch` takes the claim
+     before it fails, as it does at the pid deadline in step 6, and a `--serve` that claimed first
+     gets the further wait.
 4. `--job` spawns `--serve` with `POSIX_SPAWN_SETSID` and responsibility disclaimed, through
    `responsibility_spawnattrs_setdisclaim`, a private symbol it looks up with `dlsym`. Then
    `--job` exits.
@@ -190,15 +197,16 @@ The helper has three modes:
    stalls past both deadlines gets past the claim, and the gate's lock ("Handover and existing
    sessions") keeps that case to one daemon.
 7. On success `--launch` waits for the job to finish. It runs `launchctl print` on the job every
-   20 ms, up to 2 seconds on the same clock, until the job has no running process. `--job` exits
+   20 ms until the job has no running process. That wait and the bootout that follows it share 2
+   seconds on the same clock, and a `launchctl` still running at the end is killed. `--job` exits
    right after its spawn, so the first check usually passes. Then `--launch` boots out the job,
    removes the launch directory and prints the pid. The launcher waits on that pid exactly as it
    waits on `$!` today.
    - **Why it waits:** booting out a job whose process is still running SIGTERMs that process.
      Only booting out a finished job has been shown to leave `--serve` and the daemon running.
-   - **A job still running at the deadline** stays registered. `--launch` removes the launch
-     directory and succeeds anyway, and `OrphanGC` boots out the registration once it is not
-     running.
+   - **A job still running at the deadline,** or one whose bootout the deadline cuts off, stays
+     registered. `--launch` removes the launch directory and succeeds anyway, and `OrphanGC` boots
+     out the registration once it is not running.
 
 The daemon spawns holders, and holders spawn agents, as they do today. Each one inherits the
 job's coalition and has `--serve` as its responsible process. Quitting TBD.app or a terminal
@@ -287,7 +295,8 @@ unaffected.
 A launcher falls back when no helper is installed at the path `--launch-mode` printed, or when
 `--launch` fails. `--launch` exits non-zero, with its reason on stderr, when:
 
-- `launchctl bootstrap` fails, as it does over SSH with no GUI session;
+- `launchctl bootstrap` fails, as it does over SSH with no GUI session, or is killed at its
+  2-second limit and `--launch` takes the claim;
 - the disclaim symbol is missing;
 - `--serve` reports a spawn error;
 - the pid deadline passes and `--launch` takes the claim, or the further wait after `--serve`
@@ -498,13 +507,19 @@ Every branch the flag gates is tested in both states, as `CLAUDE.md` requires.
 - **Job plist builder:** every key in step 2 of the launch sequence, with a unique label, an
   inherited fallback reason dropped, and modes `0700` and `0600`.
 - **`--launch` failures,** with an injected `launchctl` runner and clock: bootstrap refused,
-  disclaim symbol missing, spawn error, deadline passed with the claim taken by `--launch`, and
-  deadline passed with the claim taken by `--serve` but no result. Each boots out the job
-  without waiting for it to finish, removes the directory and exits non-zero with its reason.
+  bootstrap killed at its limit, disclaim symbol missing, spawn error, deadline passed with the
+  claim taken by `--launch`, and deadline passed with the claim taken by `--serve` but no result.
+  Each boots out the job without waiting for it to finish, removes the directory and exits
+  non-zero with its reason. A killed bootstrap takes the claim first, and one that finds it taken
+  by `--serve` succeeds when the pid comes.
 - **`--launch` success,** with the same injected runner and clock: a job that still reports a
   running process when the pid appears is booted out only after it reports none. A job that
   still reports one at the 2-second deadline is left registered, and `--launch` removes the
-  directory and succeeds.
+  directory and succeeds. So does a launch whose `print` or `bootout` never answers: the
+  deadline cancels the call.
+- **The bounded `launchctl` run,** against a real child that never exits: it is killed at its
+  limit on an injected clock, or when its caller is cancelled, and the run returns only after it
+  has exited.
 - **The claim:** `--serve` that finds `claim` already created spawns nothing. `--launch` that
   finds it taken by `--serve` waits for the result instead of failing at the first deadline.
 - **The gate's lock:** two successors given the same `TBD_HANDOVER_FROM_PID` reach the gate

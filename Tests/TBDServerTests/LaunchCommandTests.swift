@@ -34,11 +34,18 @@ struct LaunchCommandTests {
         enum PrintAnswer: Sendable {
             case running
             case finished
+            /// Never answers: returns only once the caller is cancelled, as a
+            /// `SystemLaunchctl` run killed by its caller's cancellation does.
+            case hang
         }
 
         private let bootstrapScript: Bootstrap
+        private let bootstrapCutOff: Bool
+        private let hangBootout: Bool
         private var printAnswers: [PrintAnswer]
         private let printAnswerAfterScript: PrintAnswer
+        /// Keeps each hanging call's stream open until its caller is cancelled.
+        private var hangs: [AsyncStream<Void>.Continuation] = []
 
         private(set) var calls: [[String]] = []
         private(set) var launchDirectory: URL?
@@ -46,9 +53,18 @@ struct LaunchCommandTests {
         private(set) var plistModeAtBootstrap: mode_t?
         private(set) var plistAtBootstrap: Data?
         private(set) var claimExistedAtBootout: Bool?
+        /// The verbs of the calls that hung until their caller was cancelled.
+        private(set) var cancelledVerbs: [String] = []
 
-        init(bootstrap: Bootstrap, prints: [PrintAnswer] = [], thenPrint: PrintAnswer = .finished) {
+        /// - Parameters:
+        ///   - bootstrapCutOff: after the scripted action, report the bootstrap
+        ///     as killed at `SystemLaunchctl`'s limit.
+        ///   - hangBootout: `bootout` never answers until its caller is cancelled.
+        init(bootstrap: Bootstrap, bootstrapCutOff: Bool = false, prints: [PrintAnswer] = [],
+             thenPrint: PrintAnswer = .finished, hangBootout: Bool = false) {
             bootstrapScript = bootstrap
+            self.bootstrapCutOff = bootstrapCutOff
+            self.hangBootout = hangBootout
             printAnswers = prints
             printAnswerAfterScript = thenPrint
         }
@@ -79,22 +95,51 @@ struct LaunchCommandTests {
                 case .refuse:
                     return LaunchctlResult(status: 5, output: "", errorOutput: "Input/output error\n")
                 }
-                return ok
+                return bootstrapCutOff ? LaunchCommandTests.cutOff : ok
             case "bootout":
                 if let launchDirectory {
                     claimExistedAtBootout = FileManager.default.fileExists(
                         atPath: launchDirectory.appendingPathComponent(LaunchDirectory.claimFileName).path)
                 }
-                return ok
+                return hangBootout ? await hangUntilCancelled("bootout") : ok
             case "print":
                 let answer = printAnswers.isEmpty ? printAnswerAfterScript : printAnswers.removeFirst()
                 switch answer {
                 case .running: return LaunchctlResult(status: 0, output: LaunchCommandTests.runningOutput, errorOutput: "")
                 case .finished: return LaunchctlResult(status: 0, output: LaunchCommandTests.finishedOutput, errorOutput: "")
+                case .hang: return await hangUntilCancelled("print")
                 }
             default:
                 return LaunchctlResult(status: 64, output: "", errorOutput: "unexpected")
             }
+        }
+
+        /// Suspends until the calling task is cancelled; an `AsyncStream`'s
+        /// iteration ends on cancellation. The actor stays free meanwhile.
+        private func hangUntilCancelled(_ verb: String) async -> LaunchctlResult {
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            hangs.append(continuation)
+            for await _ in stream {}
+            cancelledVerbs.append(verb)
+            return LaunchCommandTests.cutOff
+        }
+    }
+
+    /// What `SystemLaunchctl` returns for a run it killed at a 2-second limit.
+    static let cutOff = LaunchctlResult(status: LaunchctlResult.cutOffStatus, output: "",
+                                        errorOutput: "did not finish within 2 seconds")
+
+    struct CallNeverMade: Error, CustomStringConvertible {
+        let verb: String
+        var description: String { "--launch never ran launchctl \(verb) within \(TestDeadlines.saturatedPass)" }
+    }
+
+    /// Waits until the fake has seen a call with `verb`.
+    static func awaitCall(_ verb: String, on launchctl: FakeLaunchctl) async throws {
+        switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, { await launchctl.verbs.contains(verb) }) {
+        case .satisfied: return
+        case .cancelled: throw CancellationError()
+        case .timedOut: throw CallNeverMade(verb: verb)
         }
     }
 
@@ -150,6 +195,7 @@ struct LaunchCommandTests {
         #expect(!LaunchCommand.jobHasFinished(LaunchctlResult(status: 113, output: "", errorOutput: "")))
         #expect(!LaunchCommand.jobHasFinished(
             LaunchctlResult(status: 0, output: "\truns = 1\n\tlast exit code = 0\n", errorOutput: "")))
+        #expect(!LaunchCommand.jobHasFinished(Self.cutOff))
     }
 
     // MARK: - Success
@@ -234,6 +280,54 @@ struct LaunchCommandTests {
         #expect(fixture.launchEntries.isEmpty)
     }
 
+    @Test func aHungPrintEndsTheFinishWaitAtItsBudget() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let launchctl = FakeLaunchctl(bootstrap: .writePid(4242), prints: [.hang])
+        let clock = EventDrivenTestClock()
+        let command = fixture.command(launchctl: launchctl, clock: clock)
+        let launch = Task { await command.run() }
+        defer { launch.cancel() }
+
+        // Once `print` is under way the pid wait is over, so the one sleeper
+        // left to arm is the finish wait's deadline.
+        try await Self.awaitCall("print", on: launchctl)
+        try await clock.requireAdvanceWhenArmed(by: LaunchCommand.jobFinishWait)
+
+        #expect(await launch.value == .launched(4242))
+        #expect(await launchctl.verbs == ["bootstrap", "print"])
+        #expect(await launchctl.cancelledVerbs == ["print"])
+        #expect(fixture.launchEntries.isEmpty)
+    }
+
+    @Test func aHungBootoutSharesTheFinishWaitsBudget() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let launchctl = FakeLaunchctl(bootstrap: .writePid(4242), hangBootout: true)
+        let clock = EventDrivenTestClock()
+        let command = fixture.command(launchctl: launchctl, clock: clock)
+        let launch = Task { await command.run() }
+        defer { launch.cancel() }
+
+        try await Self.awaitCall("bootout", on: launchctl)
+        try await clock.requireAdvanceWhenArmed(by: LaunchCommand.jobFinishWait)
+
+        #expect(await launch.value == .launched(4242))
+        #expect(await launchctl.verbs == ["bootstrap", "print", "bootout"])
+        #expect(await launchctl.cancelledVerbs == ["bootout"])
+        #expect(fixture.launchEntries.isEmpty)
+    }
+
+    @Test func theWholeLaunchFitsTheLaunchersLimit() {
+        // The longest success and the longest failure; the launchers allow 15 s.
+        let success = LaunchCommand.launchctlTimeout + LaunchCommand.pidDeadline
+            + LaunchCommand.claimedResultWait + LaunchCommand.jobFinishWait
+        let failure = LaunchCommand.launchctlTimeout + LaunchCommand.pidDeadline
+            + LaunchCommand.claimedResultWait + LaunchCommand.launchctlTimeout
+        #expect(success < .seconds(15))
+        #expect(failure < .seconds(15))
+    }
+
     // MARK: - Failing before a job exists
 
     @Test func aMissingVersionDirectoryFails() async throws {
@@ -283,6 +377,59 @@ struct LaunchCommandTests {
         let result = await fixture.command(launchctl: launchctl, clock: EventDrivenTestClock()).run()
 
         #expect(result == .failed("launchctl bootstrap failed (exit 5): Input/output error"))
+        #expect(await launchctl.claimExistedAtBootout == true)
+        #expect(await launchctl.verbs == ["bootstrap", "bootout"])
+        #expect(fixture.launchEntries.isEmpty)
+    }
+
+    @Test func aBootstrapCutOffTakesTheClaimAndFails() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let launchctl = FakeLaunchctl(bootstrap: .writeNothing, bootstrapCutOff: true)
+        let result = await fixture.command(launchctl: launchctl, clock: EventDrivenTestClock()).run()
+
+        #expect(result == .failed("launchctl bootstrap did not finish within 2 seconds"))
+        // Taken before the bootout, so a job launchd accepted after all can
+        // start no daemon beside the launcher's fallback.
+        #expect(await launchctl.claimExistedAtBootout == true)
+        #expect(await launchctl.verbs == ["bootstrap", "bootout"])
+        #expect(fixture.launchEntries.isEmpty)
+    }
+
+    @Test func aBootstrapCutOffAfterServeClaimedWaitsForItsPid() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let launchctl = FakeLaunchctl(bootstrap: .claimAsServe, bootstrapCutOff: true)
+        let clock = EventDrivenTestClock()
+        let command = fixture.command(launchctl: launchctl, clock: clock)
+        let launch = Task { await command.run() }
+        defer { launch.cancel() }
+
+        // The claimed wait: its 5 s deadline plus the poll's 20 ms sleep.
+        try await clock.requireSleepersArmed(count: 2)
+        let directory = try #require(await launchctl.launchDirectory)
+        try LaunchDirectory.writePid(4242, in: directory)
+        await clock.advance(by: .milliseconds(20))
+
+        #expect(await launch.value == .launched(4242))
+        #expect(await launchctl.verbs == ["bootstrap", "print", "bootout"])
+        #expect(fixture.launchEntries.isEmpty)
+    }
+
+    @Test func aBootstrapCutOffAfterServeClaimedFailsWhenNoResultComes() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let launchctl = FakeLaunchctl(bootstrap: .claimAsServe, bootstrapCutOff: true)
+        let clock = EventDrivenTestClock()
+        let command = fixture.command(launchctl: launchctl, clock: clock)
+        let launch = Task { await command.run() }
+        defer { launch.cancel() }
+
+        try await clock.requireSleepersArmed(count: 2)
+        await clock.advance(by: LaunchCommand.claimedResultWait)
+
+        #expect(await launch.value == .failed("launchctl bootstrap did not finish within 2 seconds, and TBD "
+            + "Server claimed the launch but reported no result within 5 seconds"))
         #expect(await launchctl.verbs == ["bootstrap", "bootout"])
         #expect(fixture.launchEntries.isEmpty)
     }

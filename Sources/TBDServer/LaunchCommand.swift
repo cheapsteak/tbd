@@ -21,14 +21,23 @@ enum LaunchResult: Equatable {
 /// both start a daemon. Once the directory exists, every failure boots the job
 /// out at once and removes the directory; a success first waits for the job to
 /// finish, because booting out a running job SIGTERMs its process.
+///
+/// The launchers give `--launch` 15 seconds. Every `launchctl` call is killed
+/// at `launchctlTimeout`, and a success's wait for the job to finish shares
+/// `jobFinishWait` with its bootout. So the longest run takes the bootstrap's
+/// `launchctlTimeout`, `pidDeadline` and `claimedResultWait`, then
+/// `jobFinishWait` on success or the bootout's `launchctlTimeout` on failure:
+/// 14 seconds.
 struct LaunchCommand: Sendable {
     /// How long `--serve` has to report the daemon's pid.
     static let pidDeadline: Duration = .seconds(5)
     /// How much longer `--launch` waits once `--serve` holds the claim.
     static let claimedResultWait: Duration = .seconds(5)
-    /// How long a successful launch waits for the job's process to exit
-    /// before it leaves the registration to `OrphanGC`.
+    /// How long a successful launch has to see the job's process exit and
+    /// boot the job out. Past it the registration is left to `OrphanGC`.
     static let jobFinishWait: Duration = .seconds(2)
+    /// How long one `launchctl` call may run before it is killed.
+    static let launchctlTimeout: Duration = .seconds(2)
     static let pollInterval: Duration = .milliseconds(20)
 
     private static let logger = Logger(subsystem: "com.tbd.server", category: "launch")
@@ -56,7 +65,7 @@ struct LaunchCommand: Sendable {
     init(daemonPath: String, logPath: String, environment: [String: String], helperExecutable: String,
          processContext: JobPlist.ProcessContext,
          labelPrefix: String = HelperLaunchJob.daemonLabelPrefix, userID: uid_t = getuid(),
-         launchctl: any LaunchctlRunning = SystemLaunchctl(),
+         launchctl: any LaunchctlRunning = SystemLaunchctl(timeout: LaunchCommand.launchctlTimeout),
          disclaimAvailable: @escaping @Sendable () -> Bool = { HelperSpawn.disclaimIsAvailable },
          bootOutOnSuccess: Bool = true,
          clock: any Clock<Duration> = ContinuousClock()) {
@@ -162,7 +171,7 @@ struct LaunchCommand: Sendable {
 
         let bootstrap = await launchctl.run(["bootstrap", HelperLaunchJob.domain(userID: userID), plistPath.path])
         guard bootstrap.status == 0 else {
-            return .failed(Self.bootstrapFailure(bootstrap))
+            return await failBootstrap(bootstrap, in: directory)
         }
 
         if case .reported(let result) = await waitForResult(in: directory, within: Self.pidDeadline) {
@@ -190,6 +199,26 @@ struct LaunchCommand: Sendable {
             + "\(Self.seconds(Self.claimedResultWait)) seconds")
     }
 
+    /// A bootstrap that failed or was killed. A killed one may have reached
+    /// launchd, so `--launch` takes the claim before it fails: a `--serve`
+    /// that claimed first is spawning the daemon, and gets the further wait.
+    private func failBootstrap(_ bootstrap: LaunchctlResult, in directory: URL) async -> LaunchResult {
+        let reason = Self.bootstrapFailure(bootstrap)
+        switch LaunchDirectory.claim(in: directory) {
+        case .claimed, .directoryGone:
+            return .failed(reason)
+        case .alreadyClaimed:
+            break
+        case .failed(let claimFailure):
+            Self.logger.error("could not take the launch claim, waiting as if TBD Server held it: \(claimFailure, privacy: .public)")
+        }
+        if case .reported(let result) = await waitForResult(in: directory, within: Self.claimedResultWait) {
+            return result
+        }
+        return .failed("\(reason), and TBD Server claimed the launch but reported no result within "
+            + "\(Self.seconds(Self.claimedResultWait)) seconds")
+    }
+
     /// Success waits for the job to finish before booting it out; failure boots
     /// it out at once. Either way the launch directory goes.
     private func finish(_ result: LaunchResult, label: String, directory: URL) async {
@@ -197,12 +226,15 @@ struct LaunchCommand: Sendable {
         switch result {
         case .launched:
             if bootOutOnSuccess {
-                if await waitForJobToFinish(target: target) {
-                    _ = await launchctl.run(["bootout", target])
-                } else {
+                switch await bootOutOnceFinished(target: target) {
+                case .bootedOut:
+                    break
+                case .stillRunning:
                     // Booting out a running job would SIGTERM `--job`; OrphanGC
                     // boots the registration out once it is not running.
                     Self.logger.info("\(label, privacy: .public) still running after the finish wait; leaving it registered")
+                case .bootoutUnfinished:
+                    Self.logger.info("\(label, privacy: .public): the bootout did not finish within the finish wait; OrphanGC boots out what it left")
                 }
             }
         case .failed:
@@ -256,27 +288,40 @@ struct LaunchCommand: Sendable {
         }
     }
 
+    private enum FinishWait: Sendable {
+        case bootedOut
+        case stillRunning
+        case bootoutUnfinished
+    }
+
     /// Asks launchd every `pollInterval` whether the job's process has exited,
-    /// raced against `jobFinishWait`. True once it has.
-    private func waitForJobToFinish(target: String) async -> Bool {
-        await withTaskGroup(of: Bool.self) { group in
+    /// and boots the job out once it has, all raced against `jobFinishWait`.
+    /// The race's cancellation kills a `launchctl` still running at the
+    /// deadline, so the wait ends there.
+    private func bootOutOnceFinished(target: String) async -> FinishWait {
+        let progress = FinishProgress()
+        return await withTaskGroup(of: FinishWait?.self) { group in
             group.addTask {
                 while true {
-                    if Self.jobHasFinished(await launchctl.run(["print", target])) { return true }
+                    if Self.jobHasFinished(await launchctl.run(["print", target])) { break }
                     do {
                         try await clock.sleep(for: Self.pollInterval)
                     } catch {
-                        return false
+                        return nil
                     }
                 }
+                progress.markFinished()
+                _ = await launchctl.run(["bootout", target])
+                return Task.isCancelled ? nil : .bootedOut
             }
             group.addTask {
                 try? await clock.sleep(for: Self.jobFinishWait)
-                return false
+                return nil
             }
-            let finished = await group.next() ?? false
+            let first = await group.next() ?? nil
             group.cancelAll()
-            return finished
+            if let first { return first }
+            return progress.finished ? .bootoutUnfinished : .stillRunning
         }
     }
 
@@ -338,18 +383,42 @@ struct LaunchCommand: Sendable {
 
     // MARK: - Reasons
 
-    /// `launchctl bootstrap failed (exit <n>): <first line of stderr>`.
+    /// `launchctl bootstrap failed (exit <n>): <first line of stderr>`, or
+    /// `launchctl bootstrap did not finish within <n> seconds` for a run
+    /// killed at its limit.
     static func bootstrapFailure(_ result: LaunchctlResult) -> String {
         let firstLine = result.errorOutput
             .split(whereSeparator: \.isNewline)
             .lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty }
+        if result.wasCutOff {
+            return "launchctl bootstrap \(firstLine ?? "did not finish")"
+        }
         guard let firstLine else { return "launchctl bootstrap failed (exit \(result.status))" }
         return "launchctl bootstrap failed (exit \(result.status)): \(firstLine)"
     }
 
     private static func seconds(_ duration: Duration) -> Int64 {
         duration.components.seconds
+    }
+}
+
+/// Whether the finish wait saw the job's process exit, read once the race
+/// that sets it has ended.
+private final class FinishProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sawFinish = false
+
+    func markFinished() {
+        lock.lock()
+        sawFinish = true
+        lock.unlock()
+    }
+
+    var finished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sawFinish
     }
 }

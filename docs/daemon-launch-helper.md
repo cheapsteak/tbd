@@ -158,6 +158,9 @@ The launcher removes any inherited `TBD_LAUNCH_*` labels from the daemon's envir
 - **`launchctl bootstrap failed (exit <n>): …`** – launchd refused the job. This is what happens
   over SSH with no GUI session: the job has no GUI domain to join, so a `tbd update` or
   `scripts/restart.sh` run there launches directly.
+- **`launchctl bootstrap did not finish within 2 seconds`** – `launchctl` hung, and TBD Server
+  killed it. Every `launchctl` call TBD Server makes has that limit, so a launch always ends
+  within the launchers' 15 seconds.
 - **TBD Server's own last error line** – for example `responsibility_spawnattrs_setdisclaim is
   unavailable`, `the daemon's pid did not arrive within 5 seconds`, `TBD Server claimed the launch
   but reported no result within a further 5 seconds`, or `the helper version directory is gone`

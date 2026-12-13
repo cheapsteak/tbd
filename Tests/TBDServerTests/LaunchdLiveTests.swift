@@ -191,7 +191,7 @@ struct LaunchdLiveTests {
     /// `bootstrap` it reads the job's label and launch directory from the plist,
     /// which is how the test learns the label `--launch` generated.
     actor GuardedLaunchctl: LaunchctlRunning {
-        private let system = SystemLaunchctl()
+        private let system = SystemLaunchctl(timeout: LaunchCommand.launchctlTimeout)
         private let testTargetPrefix = HelperLaunchJob.serviceTarget(label: HelperLaunchJob.testLabelPrefix,
                                                                      userID: getuid())
         private(set) var calls: [[String]] = []

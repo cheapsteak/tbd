@@ -1225,7 +1225,7 @@ public final class Daemon: Sendable {
             let gc = OrphanGC(
                 db: database, git: git,
                 broadcast: { [subs] delta in subs.broadcast(delta: delta) },
-                launchctl: BoundedLaunchctl())
+                launchctl: SystemLaunchctl(timeout: LaunchHelperCollector.launchctlTimeout))
             self.orphanGC = gc
             lifecycle.onWorktreeRemoved = { [gc] worktreeID, path, repoPath in
                 await gc.removedWorktreeCleanup(

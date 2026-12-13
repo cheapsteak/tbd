@@ -30,6 +30,10 @@ public enum HelperLaunchEnvironment {
 }
 
 public struct LaunchctlResult: Sendable, Equatable {
+    /// The status of a run `SystemLaunchctl` killed at its time limit. A spawn
+    /// failure is -1.
+    public static let cutOffStatus: Int32 = -2
+
     public let status: Int32
     public let output: String
     public let errorOutput: String
@@ -39,6 +43,9 @@ public struct LaunchctlResult: Sendable, Equatable {
         self.output = output
         self.errorOutput = errorOutput
     }
+
+    /// Whether the run was killed at its time limit, its outcome unknown.
+    public var wasCutOff: Bool { status == Self.cutOffStatus }
 }
 
 /// Seam over `/bin/launchctl` so launch logic runs against a fake in tests.
@@ -46,65 +53,46 @@ public protocol LaunchctlRunning: Sendable {
     func run(_ arguments: [String]) async -> LaunchctlResult
 }
 
-/// Runs `/bin/launchctl`. A spawn failure is status -1 with the error text.
+/// Runs `/bin/launchctl` through `BoundedRun`, so a wedged `launchctl` is
+/// killed at `timeout` instead of holding its caller. A run killed at the
+/// limit, or because its caller was cancelled, is `cutOffStatus` with
+/// "did not finish within <n> seconds" as its error output; a spawn failure is
+/// status -1 with the error text.
 public struct SystemLaunchctl: LaunchctlRunning {
-    public init() {}
+    public static let executable = "/bin/launchctl"
+
+    let executable: String
+    let timeout: Duration
+    let clock: any Clock<Duration>
+
+    public init(timeout: Duration, clock: any Clock<Duration> = ContinuousClock()) {
+        self.init(executable: Self.executable, timeout: timeout, clock: clock)
+    }
+
+    /// Runs `executable` in place of `launchctl`. Only tests pass another.
+    init(executable: String, timeout: Duration, clock: any Clock<Duration> = ContinuousClock()) {
+        self.executable = executable
+        self.timeout = timeout
+        self.clock = clock
+    }
 
     public func run(_ arguments: [String]) async -> LaunchctlResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        process.standardInput = FileHandle.nullDevice
-
-        // Drain both pipes concurrently so a chatty child cannot fill a pipe
-        // and stall before it exits.
-        let collector = PipeCollector()
-        out.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { collector.appendOut(data) }
+        switch await BoundedRun.run(executable: executable, arguments: arguments, limit: timeout, clock: clock) {
+        case .exited(let status, let output, let errorOutput):
+            return LaunchctlResult(status: status, output: output, errorOutput: errorOutput)
+        case .cutOff:
+            return LaunchctlResult(status: LaunchctlResult.cutOffStatus, output: "",
+                                   errorOutput: "did not finish within \(Self.describe(timeout))")
+        case .spawnFailed(let reason):
+            return LaunchctlResult(status: -1, output: "", errorOutput: reason)
         }
-        err.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { collector.appendErr(data) }
-        }
-
-        let spawnError: String? = await withCheckedContinuation { continuation in
-            process.terminationHandler = { _ in continuation.resume(returning: nil) }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(returning: "\(error)")
-            }
-        }
-        out.fileHandleForReading.readabilityHandler = nil
-        err.fileHandleForReading.readabilityHandler = nil
-        if let spawnError {
-            return LaunchctlResult(status: -1, output: "", errorOutput: spawnError)
-        }
-        // Collect whatever the handlers have not yet seen.
-        collector.appendOut((try? out.fileHandleForReading.readToEnd()) ?? Data())
-        collector.appendErr((try? err.fileHandleForReading.readToEnd()) ?? Data())
-        let status = process.terminationStatus
-        let (o, e) = collector.snapshot()
-        return LaunchctlResult(
-            status: status,
-            output: String(decoding: o, as: UTF8.self),
-            errorOutput: String(decoding: e, as: UTF8.self)
-        )
     }
-}
 
-private final class PipeCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var out = Data()
-    private var err = Data()
-
-    func appendOut(_ data: Data) { lock.lock(); out.append(data); lock.unlock() }
-    func appendErr(_ data: Data) { lock.lock(); err.append(data); lock.unlock() }
-    func snapshot() -> (Data, Data) { lock.lock(); defer { lock.unlock() }; return (out, err) }
+    /// "2 seconds", or "1.5 seconds" for a limit with a fraction.
+    static func describe(_ duration: Duration) -> String {
+        let (seconds, attoseconds) = duration.components
+        if attoseconds == 0 { return seconds == 1 ? "1 second" : "\(seconds) seconds" }
+        let value = Double(seconds) + Double(attoseconds) / 1e18
+        return "\(value) seconds"
+    }
 }

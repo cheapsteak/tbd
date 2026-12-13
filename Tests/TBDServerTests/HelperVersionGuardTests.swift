@@ -22,7 +22,7 @@ struct HelperVersionGuardTests {
     /// One digest per helper version, append-only. Each entry records the
     /// sources a shipped version was built from; editing one re-signs that
     /// version in place.
-    static let pinned: [Int: String] = [1: "3092f63d0eb9990e617cdf012c9f7a5650af25fe4aee4d58ccec80112789cdb0"]
+    static let pinned: [Int: String] = [1: "4b999f0608de59bd6f2880944f972cdb2a0fa2c1ec000e694566dc75501acedf"]
 
     /// The helper's own directory. Every non-hidden regular file under it is
     /// hashed, as SwiftPM ignores hidden files too, so a `.DS_Store` or an
@@ -33,6 +33,7 @@ struct HelperVersionGuardTests {
     /// nothing the helper does not:
     /// - `HelperLaunchJob.swift`: `HelperLaunchJob`, `HelperLaunchEnvironment`,
     ///   `LaunchctlResult`, `LaunchctlRunning` and `SystemLaunchctl`;
+    /// - `BoundedRun.swift`: the bounded child run `SystemLaunchctl` uses;
     /// - `KernelPaths+TBDServer.swift`: the helper's paths;
     /// - `KernelPaths.swift`: `configDir`, which every helper path derives
     ///   from. `claudeHostHome` shares that file because
@@ -46,6 +47,7 @@ struct HelperVersionGuardTests {
     /// out on purpose: it holds the key the pins are filed under, and bumping
     /// it is the remedy this test asks for.
     static let kernelContractFiles = [
+        "Sources/TBDKernel/BoundedRun.swift",
         "Sources/TBDKernel/HelperLaunchJob.swift",
         "Sources/TBDKernel/KernelPaths+TBDServer.swift",
         "Sources/TBDKernel/KernelPaths.swift",

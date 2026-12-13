@@ -40,45 +40,6 @@ enum HelperProcessUse: Equatable, Sendable {
     }
 }
 
-/// Runs `/bin/launchctl` through `runBoundedProcess`, so a wedged `launchctl`
-/// is killed at the deadline instead of holding the sweep. A timeout or a
-/// spawn failure is status -1.
-struct BoundedLaunchctl: TBDKernel.LaunchctlRunning {
-    static let executable = "/bin/launchctl"
-    static let timeout: Duration = .seconds(10)
-
-    let clock: any Clock<Duration>
-
-    init(clock: any Clock<Duration> = ContinuousClock()) {
-        self.clock = clock
-    }
-
-    func run(_ arguments: [String]) async -> LaunchctlResult {
-        let outcome: BoundedProcessOutcome
-        do {
-            outcome = try await runBoundedProcess(
-                executable: Self.executable, arguments: arguments, currentDirectory: nil,
-                timeout: Self.timeout, clock: clock)
-        } catch {
-            return LaunchctlResult(status: -1, output: "", errorOutput: error.localizedDescription)
-        }
-        switch outcome {
-        case .completed(let status, let stdout, let stderr):
-            return LaunchctlResult(status: status, output: Self.text(stdout), errorOutput: Self.text(stderr))
-        case .signaled(let signal, let stdout, let stderr):
-            return LaunchctlResult(status: 128 + signal, output: Self.text(stdout), errorOutput: Self.text(stderr))
-        case .timedOut:
-            return LaunchctlResult(
-                status: -1, output: "",
-                errorOutput: "launchctl \(arguments.first ?? "") timed out after \(Self.timeout)")
-        }
-    }
-
-    private static func text(_ data: Data) -> String {
-        String(data: data, encoding: .utf8) ?? ""
-    }
-}
-
 /// The named reconciler for what TBD Server leaves behind
 /// (`docs/specs/2026-11-22-daemon-launch-helper-design.md`, "Durable resources
 /// and their reconcilers"):
@@ -96,6 +57,8 @@ struct BoundedLaunchctl: TBDKernel.LaunchctlRunning {
 /// restored that a launch or an install would not recreate.
 struct LaunchHelperCollector: Sendable {
     static let versionRetention: TimeInterval = 30 * 24 * 60 * 60
+    /// How long one of the sweep's `launchctl` calls may run before it is killed.
+    static let launchctlTimeout: Duration = .seconds(10)
 
     let helperBase: URL
     /// Nil turns the job arm off.
