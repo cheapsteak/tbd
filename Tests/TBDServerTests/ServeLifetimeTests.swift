@@ -45,13 +45,13 @@ struct ServeLifetimeTests {
         }
         defer { waiting.cancel() }
 
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
         #expect(recorder.values.isEmpty)
         // Armed again: the first listing, 2, kept it.
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
         #expect(recorder.values.isEmpty)
         // Armed again: the second listing, 1, kept it too.
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
 
         #expect(await recorder.next() == true)
         #expect(lister.calls == 4)
@@ -70,7 +70,7 @@ struct ServeLifetimeTests {
 
         // `--serve` never decides before the first interval: it is asleep,
         // and has neither listed its coalition nor returned.
-        try await clock.requireSleeperArmed()
+        try await clock.requireSleeperArmed(timeout: TestDeadlines.saturatedPass)
         #expect(lister.calls == 0)
         #expect(recorder.values.isEmpty)
         await clock.advance(by: .seconds(30))
@@ -94,9 +94,9 @@ struct ServeLifetimeTests {
         }
         defer { waiting.cancel() }
 
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
         // Armed again: the empty listing was not confirmed.
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
 
         #expect(await recorder.next() == true)
         #expect(lister.calls == 4)
@@ -113,8 +113,8 @@ struct ServeLifetimeTests {
         }
         defer { waiting.cancel() }
 
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
 
         #expect(await recorder.next() == true)
         #expect(lister.calls == 4)
@@ -131,12 +131,12 @@ struct ServeLifetimeTests {
         }
         defer { waiting.cancel() }
 
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
         #expect(recorder.values.isEmpty)
         // Armed again: a failed listing is not an empty coalition.
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
         #expect(recorder.values.isEmpty)
-        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30), timeout: TestDeadlines.saturatedPass)
 
         #expect(await recorder.next() == true)
         #expect(lister.calls == 4)
