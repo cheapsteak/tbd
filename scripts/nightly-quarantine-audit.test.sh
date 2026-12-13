@@ -782,6 +782,8 @@ test_lifted_needs_a_trait_list_it_can_trust() {
     assert_contains "trait list $list -> F1" "$out" "$LIFTED_F1"
     assert_contains "trait list $list -> F2" "$out" "$LIFTED_F2"
     assert_contains "trait list $list -> the report says why nothing was lifted" "$out" "$UNTRUSTED_LIST"
+    assert_contains "trait list $list -> and points at the scan's stderr" "$out" \
+      "the scan's \`trait-issues:\` lines on stderr, ahead of this report in the nightly's, name what it could not read"
   done
   # MUTATION: drop the check that the list has rows; a tree the audit cannot
   # see then reads as one with no quarantines, and everything is lifted.
@@ -961,6 +963,29 @@ test_lifted_without_a_trait_list_the_newest_record_labels_the_test() {
   rm -rf "$d"
 }
 
+test_lifted_newest_record_needs_the_ledger_read_in_run_order() {
+  # The cases above take a test's newest record to be its last, which holds
+  # only if `ledger_cat` reads the files in name order, run order. Twenty runs
+  # are written out of that order, each file holding its own run ID. A
+  # directory listed in creation order, or the reverse, does not give name
+  # order; one listed in hash order, as APFS and ext4 list one, gives it by
+  # chance once in 20! (about 2.4e18).
+  local d k want got
+  d="$(mktmpd)"
+  for k in 07 19 03 14 01 20 11 05 16 09 02 18 13 06 15 10 04 17 12 08; do
+    printf '490000001%s\n' "$k" > "$d/490000001$k.jsonl"
+  done
+  want="$(cat "$d"/*.jsonl)"  # the shell sorts a glob by name
+  got="$(bash -c 'source "$1"; ledger_cat "$2"' _ "$SCRIPT" "$d")"
+  assert_eq "ledger_cat reads twenty runs in run order" "$want" "$got"
+  # MUTATION: read the files in the order `find` lists them.
+  got="$(bash -c 'source "$1"; ledger_cat "$2"' _ "$(mk_mutant 's/ \| LC_ALL=C sort \| while/ | while/')" "$d")"
+  assert_eq "find-order mutation -> every run still read" "$want" "$(printf '%s\n' "$got" | LC_ALL=C sort)"
+  assert_eq "find-order mutation -> another order, so this case can fail" "different" \
+    "$([[ "$got" == "$want" ]] && echo same || echo different)"
+  rm -rf "$d"
+}
+
 test_lifted_quarantine_beside_a_real_finding_still_fails_the_audit() {
   # racesOnAttach() is still quarantined under #458, which is CLOSED, and
   # retried once in the window: F1 only. Its ID sorts after the lifted one's.
@@ -1001,7 +1026,7 @@ scan_tree() {
 
 # MUTATION shared by cases below: skip a trait the scan cannot read, rather
 # than listing it as `?`.
-readonly NO_QMARK='s/\{ print "\?"; next \}/{ next }/'
+readonly NO_QMARK='s/print "\?"; next/next/'
 
 # A tree holding each way to write the trait that `inventory` misses or that
 # varies its spelling, under issues 1001 to 1019, plus mentions that name no
@@ -1039,6 +1064,7 @@ test_trait_issues_reads_every_way_to_write_the_trait() {
   scan_tree "$SCRIPT" "$tree"
   assert_eq "trait-issues -> exit 0" "0" "$SCAN_RC"
   assert_eq "trait-issues finds every form, comments included, and nothing else" "$(seq 1001 1019)" "$SCAN_OUT"
+  assert_eq "every form read, and the prose skipped -> nothing on stderr" "" "$SCAN_ERR"
   # MUTATIONS, one per thing the scan does; each must lose a form.
   local mutation lost
   while IFS='|' read -r lost mutation; do
@@ -1082,6 +1108,8 @@ test_trait_issues_marks_a_trait_it_cannot_read() {
     scan_tree "$SCRIPT" "$tree"
     assert_eq "an issue given by $form -> listed as ?" "1001
 ?" "$SCAN_OUT"
+    assert_contains "an issue given by $form -> stderr names the text" "$SCAN_ERR" \
+      "trait-issues: cannot read the issue in: .flaky("
     scan_tree "$(mk_mutant "$NO_QMARK")" "$tree"
     assert_lacks "no-? mutation: $form -> no ?, so this case can fail" "$SCAN_OUT" "?"
   done <<'FORMS'
@@ -1094,6 +1122,17 @@ a block comment before the label|    @Test(.flaky(/* tracked */ issue: 1201))\n 
 a block comment after the label|    @Test(.flaky(issue: /* tracked */ 1201))\n    func commentAfterLabel() {}
 a line comment before the label|    @Test(.flaky( // tracked\n        issue: 1201))\n    func lineComment() {}
 FORMS
+  # The last form's tree: the line names the text the scan matched, joined
+  # into one line, and stays out of the list.
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "stderr names the matched text, and only that" \
+    "trait-issues: cannot read the issue in: .flaky( // tracked         issue: 1201" "$SCAN_ERR"
+  # MUTATION: list the `?` without saying why.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  scan_tree "$(mk_mutant 's/print "trait-issues: cannot read the issue in: " text > "\/dev\/stderr"//')" "$tree"
+  assert_eq "silent-? mutation -> nothing on stderr, so this case can fail" "" "$SCAN_ERR"
+  assert_eq "silent-? mutation -> the list is unchanged" "1001
+?" "$SCAN_OUT"
 }
 
 test_trait_issues_on_a_tree_with_no_trait_gives_an_empty_list() {
@@ -1118,11 +1157,18 @@ mk_scan_tree() {
 }
 
 # MUTATIONS shared by cases below: ignore `find`'s exit status, or every
-# stage's.
+# stage's; or trust the search for symbolic links only when it succeeds and
+# prints a link.
 # shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
 readonly IGNORE_FIND='s/^( *)status=\("\$\{PIPESTATUS\[@\]\}"\)$/\1status=("${PIPESTATUS[@]}"); status[0]=0/'
 # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
 readonly IGNORE_STATUS='s/^( *)status=\("\$\{PIPESTATUS\[@\]\}"\)$/\1status=(0 0 0 0 0)/'
+# shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+readonly SEARCH_OK='s/; links_rc=\$\?; \[\[ "\$links_rc" -ne 0 \|\| -n "\$links" \]\]/ \&\& [[ -n "$links" ]]/'
+# A tree `find` cannot walk fails the search for links too, so only a mutant
+# that drops both checks loses the `?`.
+readonly IGNORE_BOTH="$IGNORE_FIND
+$SEARCH_OK"
 
 test_trait_issues_marks_what_it_could_not_read() {
   local tree
@@ -1135,10 +1181,12 @@ test_trait_issues_marks_what_it_could_not_read() {
     assert_eq "an unreadable file -> ? beside what was read" "499
 ?" "$SCAN_OUT"
     assert_contains "an unreadable file -> its error on stderr" "$SCAN_ERR" "Case.swift"
+    assert_contains "an unreadable file -> and the scan's own line, after it" "${SCAN_ERR#*Case.swift}" \
+      "trait-issues: the scan of $tree/Tests failed (exit statuses of find, tr, grep, awk, sort: 1 0 0 0 0)"
     scan_tree "$(mk_mutant "$IGNORE_FIND")" "$tree"
     assert_eq "ignore-find mutation: an unreadable file -> no ?, so this case can fail" "499" "$SCAN_OUT"
     scan_tree "$(mk_mutant 's/-exec cat \{\} \+ \\$/-exec cat {} + 2>\/dev\/null \\/')" "$tree"
-    assert_eq "silenced mutation: an unreadable file -> no error, so this case can fail" "" "$SCAN_ERR"
+    assert_lacks "silenced mutation: an unreadable file -> its error lost, so this case can fail" "$SCAN_ERR" "Case.swift"
     chmod 644 "$tree/Tests/A/Case.swift"
 
     tree="$(mk_scan_tree)"; mkdir "$tree/Tests/A/Sub"; mv "$tree/Tests/A/Case.swift" "$tree/Tests/A/Sub/"
@@ -1148,7 +1196,10 @@ test_trait_issues_marks_what_it_could_not_read() {
 ?" "$SCAN_OUT"
     assert_contains "an unreadable directory -> its error on stderr" "$SCAN_ERR" "Sub"
     scan_tree "$(mk_mutant "$IGNORE_FIND")" "$tree"
-    assert_eq "ignore-find mutation: an unreadable directory -> no ?, so this case can fail" "499" "$SCAN_OUT"
+    assert_eq "ignore-find mutation: an unreadable directory -> the failed search for links still gives ?" "499
+?" "$SCAN_OUT"
+    scan_tree "$(mk_mutant "$IGNORE_BOTH")" "$tree"
+    assert_eq "ignore-both mutation: an unreadable directory -> no ?, so this case can fail" "499" "$SCAN_OUT"
     chmod 755 "$tree/Tests/A/Sub"
   fi
   tree="$(mktmpd)"
@@ -1157,7 +1208,9 @@ test_trait_issues_marks_what_it_could_not_read() {
   assert_eq "no Tests/ -> ?" "?" "$SCAN_OUT"
   assert_contains "no Tests/ -> its error on stderr" "$SCAN_ERR" "Tests"
   scan_tree "$(mk_mutant "$IGNORE_FIND")" "$tree"
-  assert_eq "ignore-find mutation: no Tests/ -> an empty list, so this case can fail" "" "$SCAN_OUT"
+  assert_eq "ignore-find mutation: no Tests/ -> the failed search for links still gives ?" "?" "$SCAN_OUT"
+  scan_tree "$(mk_mutant "$IGNORE_BOTH")" "$tree"
+  assert_eq "ignore-both mutation: no Tests/ -> an empty list, so this case can fail" "" "$SCAN_OUT"
 }
 
 # A directory holding a stand-in for tool $1 that reads its input and exits $2.
@@ -1177,9 +1230,20 @@ test_trait_issues_marks_a_stage_that_fails() {
     PATH="$stub:$PATH" scan_tree "$SCRIPT" "$tree"
     assert_eq "a failing $name -> exit 0" "0" "$SCAN_RC"
     assert_contains "a failing $name -> ?" "$SCAN_OUT" "?"
+    assert_contains "a failing $name -> stderr says the scan failed, with each stage's status" "$SCAN_ERR" \
+      "trait-issues: the scan of $tree/Tests failed (exit statuses of find, tr, grep, awk, sort: "
     PATH="$stub:$PATH" scan_tree "$(mk_mutant "$IGNORE_STATUS")" "$tree"
     assert_lacks "ignore-status mutation: a failing $name -> no ?, so this case can fail" "$SCAN_OUT" "?"
   done
+  # Statuses in stage order: the stand-in tr's 3, and grep's 1 for no match
+  # read as 0.
+  stub="$(mk_failing_tool tr 3)"
+  PATH="$stub:$PATH" scan_tree "$SCRIPT" "$tree"
+  assert_contains "a failing tr -> its status second" "$SCAN_ERR" "awk, sort: 0 3 0 0 0)"
+  # MUTATION: list the `?` without saying why.
+  PATH="$stub:$PATH" scan_tree "$(mk_mutant '/printf .trait-issues: the scan of/,/>&2$/d')" "$tree"
+  assert_eq "silent-failure mutation -> nothing on stderr, so this case can fail" "" "$SCAN_ERR"
+  assert_contains "silent-failure mutation -> still a ?" "$SCAN_OUT" "?"
   # MUTATION: excuse every failure of grep, not only its no-match.
   stub="$(mk_failing_tool grep 2)"
   # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
@@ -1207,33 +1271,98 @@ test_trait_issues_reads_bytes_whatever_the_locale() {
 }
 
 test_trait_issues_reads_past_a_nul_byte() {
-  local tree; tree="$(mk_scan_tree)"
+  # Swift reads a NUL as whitespace, with a warning; the scan reads it as a
+  # space, in a comment or inside a trait.
+  # MUTATION: leave NUL out of the bytes read as spaces. `grep` then takes the
+  # input for binary and prints no match: GNU grep prints nothing, BSD grep a
+  # line that is not a trait.
+  local no_nul="s/\\\\f\\\\000' '      '/\\\\f' '     '/"
+  local tree body; tree="$(mk_scan_tree)"
   printf '// \000\n@Test(.flaky(issue: 1300)) func u() {}\n' > "$tree/Tests/A/Nul.swift"
   scan_tree "$SCRIPT" "$tree"
   assert_eq "a NUL byte -> every trait, no ?" "1201
 1300
 499" "$SCAN_OUT"
-  # MUTATION: without -a, grep takes the input for binary and prints no match.
-  scan_tree "$(mk_mutant 's/grep -aoE/grep -oE/')" "$tree"
-  assert_lacks "text mutation -> the traits are lost, so this case can fail" "$SCAN_OUT" "1300"
+  scan_tree "$(mk_mutant "$no_nul")" "$tree"
+  assert_lacks "no-NUL mutation -> the traits are lost, so this case can fail" "$SCAN_OUT" "1300"
+  for body in '.flaky\000(issue: 1201)' '.flaky(\000issue: 1201)' '.flaky(issue:\000 1201)'; do
+    tree="$(mk_scan_tree)"
+    printf 'struct X { @Test(%b) func t() {} }\n' "$body" > "$tree/Tests/A/Case.swift"
+    scan_tree "$SCRIPT" "$tree"
+    assert_eq "a NUL as whitespace in $body -> its issue, no ?" "1201
+499" "$SCAN_OUT"
+    assert_eq "a NUL as whitespace in $body -> nothing on stderr" "" "$SCAN_ERR"
+    scan_tree "$(mk_mutant "$no_nul")" "$tree"
+    assert_lacks "no-NUL mutation: $body -> its issue lost, so this case can fail" "$SCAN_OUT" "1201"
+  done
 }
 
 test_trait_issues_marks_a_symbolic_link() {
   # `find` does not follow a link, and the compiler reads what it points to.
-  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
-  local tree no_links='s/ \|\| \[\[ -n "\$\(find "\$root\/Tests" -type l\)" \]\]//'
+  local tree no_links='s/elif links=.*; then$/elif false; then/'
+  local follow="trait-issues: the scan does not follow the symbolic link"
   tree="$(mk_scan_tree)"; mkdir "$tree/Shared"; mv "$tree/Tests/A/Case.swift" "$tree/Shared/"
   ln -s ../../Shared/Case.swift "$tree/Tests/A/Case.swift"
   scan_tree "$SCRIPT" "$tree"
   assert_eq "a linked Swift file -> ?" "499
 ?" "$SCAN_OUT"
+  assert_eq "a linked Swift file -> stderr names the link" "$follow $tree/Tests/A/Case.swift" "$SCAN_ERR"
   scan_tree "$(mk_mutant "$no_links")" "$tree"
   assert_eq "no-link mutation: a linked Swift file -> its trait lost, so this case can fail" "499" "$SCAN_OUT"
+  # MUTATION: list the `?` without saying why.
+  scan_tree "$(mk_mutant '/the scan does not follow the symbolic link/d')" "$tree"
+  assert_eq "silent-link mutation -> nothing on stderr, so this case can fail" "" "$SCAN_ERR"
   tree="$(mk_scan_tree)"; mv "$tree/Tests" "$tree/Real"; ln -s Real "$tree/Tests"
   scan_tree "$SCRIPT" "$tree"
   assert_eq "a linked Tests/ -> ?" "?" "$SCAN_OUT"
+  assert_eq "a linked Tests/ -> stderr names it" "$follow $tree/Tests" "$SCAN_ERR"
   scan_tree "$(mk_mutant "$no_links")" "$tree"
   assert_eq "no-link mutation: a linked Tests/ -> an empty list, so this case can fail" "" "$SCAN_OUT"
+}
+
+# A directory holding a stand-in `find` that runs the real one, except that a
+# search for symbolic links exits 1: after printing what the real one finds
+# when $1 is `list`, after printing nothing when $1 is `silent`.
+# shellcheck disable=SC2016 # the stand-in's `$*` and `$@` are its own
+mk_failing_link_search() {
+  local stub real action; stub="$(mktmpd)"; real="$(command -v find)"
+  if [[ "$1" == list ]]; then action="\"$real\" \"\$@\""; else action=":"; fi
+  printf '#!/bin/sh\ncase " $* " in\n  *" -type l "*) %s; exit 1 ;;\nesac\nexec "%s" "$@"\n' \
+    "$action" "$real" > "$stub/find"
+  chmod +x "$stub/find"
+  printf '%s' "$stub"
+}
+
+test_trait_issues_marks_a_failed_search_for_links() {
+  # A search for links that fails may have missed one, whatever it printed.
+  local failed tree stub
+  tree="$(mk_scan_tree)"; mkdir "$tree/Shared"; mv "$tree/Tests/A/Case.swift" "$tree/Shared/"
+  ln -s ../../Shared/Case.swift "$tree/Tests/A/Case.swift"
+  failed="trait-issues: the search of $tree/Tests for symbolic links failed"
+  stub="$(mk_failing_link_search list)"
+  PATH="$stub:$PATH" scan_tree "$SCRIPT" "$tree"
+  assert_eq "the link search fails after printing a link -> ?" "499
+?" "$SCAN_OUT"
+  assert_eq "the link search fails after printing a link -> both on stderr" "$failed
+trait-issues: the scan does not follow the symbolic link $tree/Tests/A/Case.swift" "$SCAN_ERR"
+  PATH="$stub:$PATH" scan_tree "$(mk_mutant "$SEARCH_OK")" "$tree"
+  assert_eq "search-ok mutation: a link printed by a failed search -> no ?, so this case can fail" "499" "$SCAN_OUT"
+
+  tree="$(mk_scan_tree)"
+  failed="trait-issues: the search of $tree/Tests for symbolic links failed"
+  stub="$(mk_failing_link_search silent)"
+  PATH="$stub:$PATH" scan_tree "$SCRIPT" "$tree"
+  assert_eq "the link search fails printing nothing -> ?" "1201
+499
+?" "$SCAN_OUT"
+  assert_eq "the link search fails printing nothing -> stderr says the search failed" "$failed" "$SCAN_ERR"
+  PATH="$stub:$PATH" scan_tree "$(mk_mutant "$SEARCH_OK")" "$tree"
+  assert_eq "search-ok mutation: a failed search that printed nothing -> no ?, so this case can fail" "1201
+499" "$SCAN_OUT"
+  # MUTATION: list the `?` without saying why.
+  PATH="$stub:$PATH" scan_tree "$(mk_mutant '/symbolic links failed/d')" "$tree"
+  assert_eq "silent-search mutation -> nothing on stderr, so this case can fail" "" "$SCAN_ERR"
+  assert_contains "silent-search mutation -> still a ?" "$SCAN_OUT" "?"
 }
 
 # ---------------------------------------------------------------------------
@@ -1335,6 +1464,17 @@ test_run_lifts_nothing_when_a_trait_names_its_issue_by_a_constant() {
   assert_contains "run: a trait under a constant -> F2 kept for the constant's test" "$ANALYZE_OUT" \
     "\`$id\` (#1300): 6/6"
   assert_lacks "run: a trait under a constant -> nothing called lifted" "$ANALYZE_OUT" "its quarantine is lifted"
+  # `run` leaves the scan's stderr alone, and the nightly sends stderr into
+  # the report it posts, as `run_in_tree` does: the text behind the `?`
+  # comes ahead of the report.
+  local behind="trait-issues: cannot read the issue in: .flaky(issue: Self.issue"
+  assert_contains "run: a trait under a constant -> its text ahead of the report" \
+    "${ANALYZE_OUT%%## Quarantine audit*}" "$behind"
+  # MUTATION: `run` discards the scan's stderr.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  run_in_tree "$(mk_mutant 's|^(  trait_issues --out "\$work_dir/trait-issues.txt" --root "\$repo_root")|\1 2>/dev/null|')" \
+    "$tree" "$record"
+  assert_lacks "silenced-scan mutation -> the text is lost, so this case can fail" "$ANALYZE_OUT" "$behind"
   run_in_tree "$(mk_mutant "$NO_QMARK")" "$tree" "$record"
   assert_eq "no-? mutation: the constant is ignored -> both lifted, so this case can fail" "0" "$ANALYZE_RC"
 }
