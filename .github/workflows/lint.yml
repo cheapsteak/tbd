@@ -160,9 +160,11 @@ jobs:
       # `uv` comes from the release's Linux tarball on GitHub, and nothing in
       # it runs until the tarball matches UV_SHA256, the sha256 the release
       # publishes beside it. Bumping UV_VERSION means replacing UV_SHA256 with
-      # the new release's. The Lint gate's harness pins that the check comes
-      # first and that a mismatch stops the step: nothing follows
-      # `sha256sum -c -` on its line, and no `set +e` comes before it.
+      # the new release's. The Lint gate's harness pins the script's first
+      # four lines as written, so the check is a command of its own at the
+      # top level, and a mismatch stops the step before anything unpacks or
+      # runs the download. Anywhere in the step, it refuses a `set` that turns
+      # errexit off and a pipe into a shell.
       - name: Install Python 3.9
         if: ${{ !cancelled() }}
         env:
@@ -363,9 +365,9 @@ jobs:
   # path, with no argument: no `env:`, `shell:`, `working-directory:`,
   # `defaults:` or other `uses:`. The path is written plain, with no `.`,
   # `..` or empty segment and no trailing `.`, the one spelling the drift
-  # check gathers and the gate matches against a diff. The top of this file has no `defaults:`,
-  # and its `env:` holds the SwiftLint image alone. The Lint gate's harness
-  # pins all of it.
+  # check gathers and the gate matches against a diff. The top of this file
+  # has no `defaults:`, and its `env:` holds the SwiftLint image alone. The
+  # Lint gate's harness pins all of it.
   lint-macos:
     name: Lint macOS self-tests
     needs: changes
