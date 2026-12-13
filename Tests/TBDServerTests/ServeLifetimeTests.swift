@@ -3,8 +3,8 @@ import Testing
 import TestSupport
 @testable import TBDServer
 
-/// How long `--serve` stays: until a coalition listing finds nothing in its
-/// coalition but itself. Driven on a virtual clock against a scripted lister,
+/// How long `--serve` stays: until two coalition listings in a row find
+/// nothing in its coalition but itself. Driven on a virtual clock against a scripted lister,
 /// so no process is listed and no real time passes.
 @Suite("Serve lifetime", .clockDriven)
 struct ServeLifetimeTests {
@@ -35,7 +35,7 @@ struct ServeLifetimeTests {
     }
 
     @Test func staysWhileAnotherMemberRemains() async throws {
-        let lister = ScriptedLister([2, 1, 0])
+        let lister = ScriptedLister([2, 1, 0, 0])
         let clock = EventDrivenTestClock()
         let recorder = FireRecorder<Bool>()
         let lifetime = ServeLifetime(otherMembers: { lister.next() }, clock: clock)
@@ -54,11 +54,11 @@ struct ServeLifetimeTests {
         try await clock.requireAdvanceWhenArmed(by: .seconds(30))
 
         #expect(await recorder.next() == true)
-        #expect(lister.calls == 3)
+        #expect(lister.calls == 4)
     }
 
     @Test func exitsWhenAlone() async throws {
-        let lister = ScriptedLister([0])
+        let lister = ScriptedLister([0, 0])
         let clock = EventDrivenTestClock()
         let recorder = FireRecorder<Bool>()
         let lifetime = ServeLifetime(otherMembers: { lister.next() }, clock: clock)
@@ -75,12 +75,53 @@ struct ServeLifetimeTests {
         #expect(recorder.values.isEmpty)
         await clock.advance(by: .seconds(30))
 
+        // The empty listing is confirmed by a second one at once.
         #expect(await recorder.next() == true)
-        #expect(lister.calls == 1)
+        #expect(lister.calls == 2)
+    }
+
+    /// A member that started a child and exited between the pid list and its
+    /// own coalition read leaves a listing that reads empty; the confirming
+    /// listing finds the child, and `--serve` stays.
+    @Test func staysWhenASecondListingFindsAMember() async throws {
+        let lister = ScriptedLister([0, 1, 0, 0])
+        let clock = EventDrivenTestClock()
+        let recorder = FireRecorder<Bool>()
+        let lifetime = ServeLifetime(otherMembers: { lister.next() }, clock: clock)
+        let waiting = Task {
+            await lifetime.waitUntilAlone()
+            recorder.record(true)
+        }
+        defer { waiting.cancel() }
+
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        // Armed again: the empty listing was not confirmed.
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+
+        #expect(await recorder.next() == true)
+        #expect(lister.calls == 4)
+    }
+
+    @Test func staysWhenTheConfirmingListingFails() async throws {
+        let lister = ScriptedLister([0, nil, 0, 0])
+        let clock = EventDrivenTestClock()
+        let recorder = FireRecorder<Bool>()
+        let lifetime = ServeLifetime(otherMembers: { lister.next() }, clock: clock)
+        let waiting = Task {
+            await lifetime.waitUntilAlone()
+            recorder.record(true)
+        }
+        defer { waiting.cancel() }
+
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+        try await clock.requireAdvanceWhenArmed(by: .seconds(30))
+
+        #expect(await recorder.next() == true)
+        #expect(lister.calls == 4)
     }
 
     @Test func staysWhenTheListingFails() async throws {
-        let lister = ScriptedLister([nil, nil, 0])
+        let lister = ScriptedLister([nil, nil, 0, 0])
         let clock = EventDrivenTestClock()
         let recorder = FireRecorder<Bool>()
         let lifetime = ServeLifetime(otherMembers: { lister.next() }, clock: clock)
@@ -98,6 +139,6 @@ struct ServeLifetimeTests {
         try await clock.requireAdvanceWhenArmed(by: .seconds(30))
 
         #expect(await recorder.next() == true)
-        #expect(lister.calls == 3)
+        #expect(lister.calls == 4)
     }
 }

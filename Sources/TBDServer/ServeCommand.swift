@@ -41,9 +41,15 @@ struct ServeLifetime: Sendable {
         self.clock = clock
     }
 
-    /// Sleeps `pollInterval`, then lists the coalition, and returns once a
-    /// listing finds no other member. It never decides before the first
-    /// interval has passed, and a failed listing keeps it waiting.
+    /// Sleeps `pollInterval`, then lists the coalition, and returns once two
+    /// listings in a row find no other member. It never decides before the
+    /// first interval has passed, and a failed listing keeps it waiting.
+    ///
+    /// One empty listing is not proof. The pid list and each pid's coalition
+    /// are separate reads, so a member that starts a child and exits between
+    /// them is dropped as gone while its child, which the pid list never
+    /// held, stays in the coalition. A second listing, begun once the first
+    /// has ended, holds that child.
     func waitUntilAlone() async {
         while true {
             do {
@@ -58,7 +64,19 @@ struct ServeLifetime: Sendable {
                 Self.logger.error("could not list the coalition; staying")
                 continue
             }
-            if count == 0 { return }
+            if count == 0 {
+                switch otherMembers() {
+                case 0:
+                    return
+                case nil:
+                    Self.logger.error("could not list the coalition again to confirm it is empty; staying")
+                case let .some(confirmed):
+                    Self.logger.debug("""
+                        a second listing found \(confirmed, privacy: .public) other coalition members; staying
+                        """)
+                }
+                continue
+            }
             Self.logger.debug("\(count, privacy: .public) other coalition members remain")
         }
     }
