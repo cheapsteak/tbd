@@ -1249,7 +1249,7 @@ paths_match() {
 # Wait until the daemon that answers is the successor: the predecessor has
 # exited, and `tbd daemon status` then reports the executable just installed.
 #
-#   wait_for_handover <old_pid> <new_pid> <expected_executable> [timeout]
+#   wait_for_handover <old_pid> <new_pid> <expected_executable> [timeout] [defer]
 #
 # The status answer alone cannot say which daemon gave it. A local build runs
 # the old and the new daemon from the same file, the update clone's
@@ -1285,6 +1285,7 @@ wait_for_handover() {
     local new_pid="${2-}"
     local expected="${3-}"
     local timeout="${4:-$HANDOVER_TIMEOUT}"
+    local defer_exit="${5-}"
     local deadline outcome reported
 
     if ! _is_whole_number "$timeout"; then
@@ -1302,7 +1303,10 @@ wait_for_handover() {
             # handover() has already said whether there was one to wait for.
             ;;
         successor-exited)
-            log_error "the new daemon (pid $new_pid) exited while the previous daemon (pid $old_pid) was still running"
+            HANDOVER_SUCCESSOR_EXIT_MESSAGE="the new daemon (pid $new_pid) exited while the previous daemon (pid $old_pid) was still running"
+            # The caller may find this exit is a fallback refused because
+            # another daemon won; with "defer" it decides what to log.
+            [ "$defer_exit" = "defer" ] || log_error "$HANDOVER_SUCCESSOR_EXIT_MESSAGE"
             return 1
             ;;
         timeout)
@@ -1403,19 +1407,22 @@ handover() {
     [ -z "$DAEMON_LAUNCH_REPORT" ] || log "$DAEMON_LAUNCH_REPORT"
     new_pid="$LAUNCHED_DAEMON_PID"
 
-    if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
+    HANDOVER_SUCCESSOR_EXIT_MESSAGE=""
+    if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT" defer; then
         log "daemon is serving from $new_daemon"
         return 0
     fi
     if adopted="$(helper_launched_successor "$TBD_HOME_DIR" "$old_pid" "$new_pid")"; then
-        log "the direct launch (pid $new_pid) gave way to daemon pid $adopted, which TBD Server started after all; waiting on it"
+        log "the direct launch (pid $new_pid) was refused because the TBD Server daemon had won; the handover continues with daemon pid $adopted, which TBD Server started after all; waiting on it"
+        HANDOVER_SUCCESSOR_EXIT_MESSAGE=""
         new_pid="$adopted"
         if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
             log "daemon is serving from $new_daemon"
             return 0
         fi
     fi
-    # wait_for_handover has logged what went wrong.
+    # wait_for_handover has logged what went wrong, except a deferred exit.
+    [ -z "$HANDOVER_SUCCESSOR_EXIT_MESSAGE" ] || log_error "$HANDOVER_SUCCESSOR_EXIT_MESSAGE"
     log "the new daemon's output is in $DAEMON_LOG"
     stop_handover_successor "$new_pid" || true
     return 1

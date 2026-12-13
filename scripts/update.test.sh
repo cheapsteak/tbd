@@ -6315,7 +6315,10 @@ test_a_daemon_the_helper_started_after_all_takes_over_the_handover() {
 
     assert_ok "the direct fallback is refused at the pid gate" test -s "$root/newdaemon.refused"
     assert_contains_literal "the log names the daemon TBD Server started as the successor" \
-        "gave way to daemon pid ${pid:-none}, which TBD Server started after all" "$log"
+        "the handover continues with daemon pid ${pid:-none}, which TBD Server started after all" "$log"
+    assert_contains_literal "the refused fallback is logged as a handover, not an error" \
+        "was refused because the TBD Server daemon had won" "$log"
+    assert_not_contains "and no ERROR line reports the fallback exiting" "ERROR: the new daemon (pid" "$log"
     assert_contains "the handover succeeds" "rc=0" "$out"
     assert_contains_literal "with the new daemon serving" "daemon is serving from $root/newdaemon" "$log"
     assert_eq "and the new bundle kept" "new-clone" \
