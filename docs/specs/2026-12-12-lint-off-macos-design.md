@@ -379,7 +379,7 @@ Two limits on the estimate:
 
 ### Elsewhere
 
-- **Linux time** – `lint-linux` took 94 s in one measured run, run 49055190920: the SwiftLint step 26 s with the image pull, the canary's harness 13 s, the Lint gate's harness 26 s, and every other step about 29 s together. The canary's harness starts the image about twenty-five times. The job's `timeout-minutes: 10` is about six times that run: a slow image pull or a slow runner does not reach it, and a wedged job still ends within ten minutes. In the same run the gate took 10 s and the verdict 6 s.
+- **Linux time** – `lint-linux` took 94 s in one measured run, run 49055190920: the SwiftLint step 26 s with the image pull, the canary's harness 13 s, the Lint gate's harness 26 s, and every other step about 29 s together. The canary's harness was measured at about twenty image starts; it makes 32, so at the same pace it takes roughly 21 s, and the job roughly 102 s. The job's `timeout-minutes: 10` is about six times that: a slow image pull or a slow runner does not reach it, and a wedged job still ends within ten minutes. In the same run the gate took 10 s and the verdict 6 s.
 - **The remote verification valve** – it dispatches `test.yml`, so a dispatch spends one macOS job instead of two.
 
 ## Work the change carries

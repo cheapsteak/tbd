@@ -136,8 +136,9 @@ jobs:
     runs-on: ubuntu-latest
     # 10: one measured run took 94 s: the SwiftLint step 26 s with the image
     # pull, the canary's harness 13 s, the Lint gate's harness 26 s, and every
-    # other step about 29 s together. The canary's harness starts the image
-    # about twenty-five times.
+    # other step about 29 s together. The canary's harness made about twenty
+    # image starts in that run; it starts the image about thirty times,
+    # roughly 21 s at the same pace.
     timeout-minutes: 10
     steps:
       # `fetch-depth: 0` is load-bearing for the migration lint below: its
@@ -204,7 +205,7 @@ jobs:
       # unless the canary fails each time, naming the miss. Here because this
       # is the one place the canary's guards are checked against the image CI
       # lints with: the harness takes SWIFTLINT_IMAGE from the workflow's env,
-      # as the canary does. It starts the image about twenty-five times.
+      # as the canary does. It starts the image about thirty times.
       - name: Test the SwiftLint canary
         if: ${{ !cancelled() }}
         run: bash scripts/check-swiftlint-rules-fire.test.sh
