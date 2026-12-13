@@ -436,7 +436,8 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     other holder is exposed. Doctor says how to move each exposed holder under the current
     daemon, which depends on its tab: park and wake an idle Claude tab, wait for a busy one to go
     idle first, exit Codex in a Codex tab and wake it, and close any other tab and open a new one,
-    since nothing can resume it;
+    since nothing can resume it. A tab whose session id is blank is one of those: a park accepts
+    it, but the wake refuses it;
   - doctor's own responsible process, read through the private
     `responsibility_get_pid_responsible_for_pid` when it resolves, or "unknown";
   - whether it can list `~/Documents`, `~/Desktop` and `~/Downloads`;

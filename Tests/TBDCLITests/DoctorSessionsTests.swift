@@ -161,6 +161,10 @@ struct DoctorSessionsTests {
         #expect(move(kind: .claude, session: nil) == .closeAndReopen)
         // A session id on a shell tab is not one anything may resume there.
         #expect(move(kind: .shell, session: "acme-session") == .closeAndReopen)
+        // A blank id parks, but no wake resumes it, idle or mid-turn.
+        #expect(move(kind: .claude, session: "  ") == .closeAndReopen)
+        #expect(move(kind: .claude, session: "\n", activity: .working) == .closeAndReopen)
+        #expect(move(kind: .codex, session: " ") == .closeAndReopen)
     }
 
     @Test func eachMoveHasItsAdvice() {

@@ -104,13 +104,15 @@ enum SessionMove: Equatable {
     case closeAndReopen
 
     /// The move a live session's tab allows, by the rules the park and the
-    /// wake themselves follow (`Terminal.isManuallyHibernatable`,
-    /// `Terminal.hasRecoverableAgentSession`).
+    /// wake themselves follow (`Terminal.hasRecoverableAgentSession`,
+    /// `Terminal.isManuallyHibernatable`). The wake's rule comes first: a
+    /// park accepts a Claude tab whose session id is blank, and the wake then
+    /// refuses it, so such a tab could park and never come back.
     static func of(_ terminal: Terminal) -> SessionMove {
+        guard terminal.hasRecoverableAgentSession else { return .closeAndReopen }
         if terminal.isManuallyHibernatable() { return .parkAndWake }
         if terminal.isClaudeResumable { return .parkAndWakeWhenIdle }
-        if terminal.hasRecoverableAgentSession { return .exitAndWake }
-        return .closeAndReopen
+        return .exitAndWake
     }
 }
 

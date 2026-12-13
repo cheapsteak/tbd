@@ -122,8 +122,9 @@ order:
       it …`, since a park refuses a running turn or a raised prompt.
     - **A Codex tab** – `exit Codex in it, then wake it …`. Exiting parks the tab, and its Wake
       button or `tbd terminal wake` resumes the session under the current daemon.
-    - **Any other tab**, a shell or an agent TBD has no session to resume for – `it cannot move:
-      close it and open a new tab, which starts under the current daemon`.
+    - **Any other tab**, a shell or an agent TBD has no session to resume for, a Claude tab whose
+      session id is blank included – `it cannot move: close it and open a new tab, which starts
+      under the current daemon`.
 
     When the app is one an agent started inside the daemon's own coalition, it says instead that
     moving the session does not take it away from that app.
