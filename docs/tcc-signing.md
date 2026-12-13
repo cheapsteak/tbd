@@ -248,6 +248,18 @@ Security > Microphone**. To clear the decision and be prompted again:
 tccutil reset Microphone com.github.cheapsteak.tbd
 ```
 
+## When TBD Server launches the daemon
+
+With `daemon_launch_helper_enabled` on, the responsible process for every
+session is **TBD Server**, the helper app that launches the daemon, not
+TBD.app. macOS then asks about TBD Server when a session touches something
+protected, and the grants this page describes for TBD.app no longer reach
+sessions. TBD Server is a separate app, `com.github.cheapsteak.tbd.server`,
+signed ad hoc once per helper version rather than with `TBD Dev Signing`, and
+it declares no microphone use.
+[`daemon-launch-helper.md`](daemon-launch-helper.md) lists the grants it needs
+and how to check them.
+
 ## Security note
 
 `TBD Dev Signing` is a self-signed, locally generated dev key in a keychain
