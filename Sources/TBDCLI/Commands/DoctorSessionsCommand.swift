@@ -143,13 +143,24 @@ struct FolderReach: Equatable {
     let access: FolderAccess
 }
 
-/// The answer to a TCP connect to the default gateway. Each case but
-/// `noGateway` carries the gateway's address.
+/// The answer to a TCP connect to the default gateway. `allowed`, `denied`
+/// and `unknown` carry the gateway's address. `noGateway` means the routing
+/// table has no default route; `lookupFailed` means it could not be asked,
+/// and carries why.
 enum LocalNetworkAccess: Equatable {
     case allowed(String)
     case denied(String)
     case unknown(String)
     case noGateway
+    case lookupFailed(String)
+}
+
+/// What `route -n get default` answered: its output, no default route (it
+/// exited non-zero, as it does with `not in table`), or no answer at all.
+enum RouteLookup: Equatable {
+    case output(String)
+    case noDefaultRoute
+    case failed(String)
 }
 
 enum ConnectOutcome: Equatable {
@@ -467,6 +478,7 @@ enum SessionsDiagnosisReport {
         case .denied(let gateway): return "denied (gateway \(gateway))"
         case .unknown(let gateway): return "unknown (gateway \(gateway))"
         case .noGateway: return "no default gateway"
+        case .lookupFailed(let reason): return "unknown (the default route could not be read: \(reason))"
         }
     }
 }
@@ -550,10 +562,22 @@ struct SystemSessionsProbes: SessionsProbing {
     }
 
     func localNetwork() -> LocalNetworkAccess {
-        guard let output = Self.routeOutput(), let gateway = Self.gateway(fromRouteOutput: output) else {
+        Self.localNetwork(route: Self.routeLookup(), connect: Self.connect(to:))
+    }
+
+    /// The answer for a route lookup, connecting to its gateway with
+    /// `connect` when it names one. A lookup that failed is not an absent
+    /// route, so it says so rather than "no default gateway".
+    static func localNetwork(route: RouteLookup, connect: (String) -> ConnectOutcome) -> LocalNetworkAccess {
+        switch route {
+        case .failed(let reason):
+            return .lookupFailed(reason)
+        case .noDefaultRoute:
             return .noGateway
+        case .output(let output):
+            guard let gateway = gateway(fromRouteOutput: output) else { return .noGateway }
+            return SessionsDiagnosisReport.localNetwork(connect(gateway), gateway: gateway)
         }
-        return SessionsDiagnosisReport.localNetwork(Self.connect(to: gateway), gateway: gateway)
     }
 
     /// The `gateway:` value of `route -n get default`'s output.
@@ -567,7 +591,7 @@ struct SystemSessionsProbes: SessionsProbing {
         return nil
     }
 
-    private static func routeOutput() -> String? {
+    private static func routeLookup() -> RouteLookup {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/sbin/route")
         process.arguments = ["-n", "get", "default"]
@@ -577,12 +601,24 @@ struct SystemSessionsProbes: SessionsProbing {
         do {
             try process.run()
         } catch {
-            return nil
+            return .failed("/sbin/route could not run: \(error.localizedDescription)")
         }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
+        return routeLookup(
+            output: data, status: process.terminationStatus,
+            killed: process.terminationReason == .uncaughtSignal)
+    }
+
+    /// How `route`'s run reads: killed by a signal or printing no UTF-8 is no
+    /// answer; any other non-zero exit is no default route.
+    static func routeLookup(output: Data, status: Int32, killed: Bool) -> RouteLookup {
+        if killed { return .failed("/sbin/route was killed by signal \(status)") }
+        guard status == 0 else { return .noDefaultRoute }
+        guard let text = String(bytes: output, encoding: .utf8) else {
+            return .failed("/sbin/route printed output that is not UTF-8")
+        }
+        return .output(text)
     }
 
     /// A non-blocking TCP connect to `host`:80, bounded by a `poll(2)` timeout.

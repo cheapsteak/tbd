@@ -234,6 +234,33 @@ struct DoctorSessionsTests {
         #expect(SessionsDiagnosisReport.localNetwork(.failed(ENETUNREACH), gateway: gateway) == .unknown(gateway))
     }
 
+    /// A route lookup that could not run, or printed nothing readable, is no
+    /// answer, never a missing gateway; a lookup that found no default route
+    /// is the missing gateway.
+    @Test func aFailedRouteLookupIsNotAMissingGateway() {
+        let unreachable: (String) -> ConnectOutcome = { _ in .failed(EHOSTUNREACH) }
+        #expect(SystemSessionsProbes.localNetwork(route: .failed("acme"), connect: unreachable)
+            == .lookupFailed("acme"))
+        #expect(SystemSessionsProbes.localNetwork(route: .noDefaultRoute, connect: unreachable) == .noGateway)
+        #expect(SystemSessionsProbes.localNetwork(route: .output("   route to: default\n"), connect: unreachable)
+            == .noGateway)
+        #expect(SystemSessionsProbes.localNetwork(route: .output("    gateway: 192.168.1.1\n"), connect: unreachable)
+            == .denied("192.168.1.1"))
+
+        #expect(SystemSessionsProbes.routeLookup(output: Data([0xFF, 0xFE]), status: 0, killed: false)
+            == .failed("/sbin/route printed output that is not UTF-8"))
+        #expect(SystemSessionsProbes.routeLookup(output: Data(), status: 9, killed: true)
+            == .failed("/sbin/route was killed by signal 9"))
+        #expect(SystemSessionsProbes.routeLookup(output: Data(), status: 1, killed: false) == .noDefaultRoute)
+        #expect(SystemSessionsProbes.routeLookup(output: Data("gateway: 10.0.0.1\n".utf8), status: 0, killed: false)
+            == .output("gateway: 10.0.0.1\n"))
+
+        let text = SessionsDiagnosisReport.render(SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil, daemon: nil, holders: [],
+            responsibleProcess: nil, folders: [], localNetwork: .lookupFailed("acme"), insideTBDSession: false))
+        #expect(text.contains("Local network: unknown (the default route could not be read: acme)"))
+    }
+
     @Test func theGatewayIsReadFromRouteOutput() {
         let output = """
            route to: default
