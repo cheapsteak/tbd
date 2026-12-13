@@ -289,6 +289,24 @@ struct DoctorSessionsTests {
             + "which Local Network access does not cover)"))
     }
 
+    /// A full-tunnel VPN default route can name only its interface. It is
+    /// still a VPN route, so it is unknown, not "no default gateway".
+    @Test func aVPNDefaultRouteWithoutAGatewayIsStillAVPNRoute() {
+        let unreachable: (String) -> ConnectOutcome = { _ in .failed(EHOSTUNREACH) }
+        let output = "   route to: default\n destination: default\n  interface: utun4\n      flags: <UP,DONE>\n"
+        #expect(SystemSessionsProbes.localNetwork(route: .output(output), connect: unreachable)
+            == .notLocal(gateway: nil, interface: "utun4"))
+        #expect(SystemSessionsProbes.localNetwork(route: .output("  interface: en0\n"), connect: unreachable)
+            == .noGateway)
+
+        let text = SessionsDiagnosisReport.render(SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil, daemon: nil, holders: [],
+            responsibleProcess: nil, folders: [], localNetwork: .notLocal(gateway: nil, interface: "utun4"),
+            insideTBDSession: false))
+        #expect(text.contains("Local network: unknown (the default route is on utun4, a VPN interface, "
+            + "which Local Network access does not cover)"))
+    }
+
     @Test func theGatewayIsReadFromRouteOutput() {
         let output = """
            route to: default

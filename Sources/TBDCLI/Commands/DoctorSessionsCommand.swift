@@ -147,14 +147,15 @@ struct FolderReach: Equatable {
 /// and `unknown` carry the gateway's address. `noGateway` means the routing
 /// table has no default route; `lookupFailed` means it could not be asked,
 /// and carries why. `notLocal` is a default route through a VPN interface,
-/// which Local Network privacy does not cover, so no connect is tried.
+/// which Local Network privacy does not cover, so no connect is tried; its
+/// gateway is nil when the route names none, as a full-tunnel `utun` can.
 enum LocalNetworkAccess: Equatable {
     case allowed(String)
     case denied(String)
     case unknown(String)
     case noGateway
     case lookupFailed(String)
-    case notLocal(gateway: String, interface: String)
+    case notLocal(gateway: String?, interface: String)
 }
 
 /// What `route -n get default` answered: its output, no default route (it
@@ -482,7 +483,8 @@ enum SessionsDiagnosisReport {
         case .noGateway: return "no default gateway"
         case .lookupFailed(let reason): return "unknown (the default route could not be read: \(reason))"
         case .notLocal(let gateway, let interface):
-            return "unknown (gateway \(gateway) is on \(interface), a VPN interface, which Local Network access does not cover)"
+            let subject = gateway.map { "gateway \($0)" } ?? "the default route"
+            return "unknown (\(subject) is on \(interface), a VPN interface, which Local Network access does not cover)"
         }
     }
 }
@@ -581,10 +583,11 @@ struct SystemSessionsProbes: SessionsProbing {
         case .noDefaultRoute:
             return .noGateway
         case .output(let output):
-            guard let gateway = routeField("gateway", in: output) else { return .noGateway }
+            let gateway = routeField("gateway", in: output)
             if let interface = routeField("interface", in: output), isVPNInterface(interface) {
                 return .notLocal(gateway: gateway, interface: interface)
             }
+            guard let gateway else { return .noGateway }
             return SessionsDiagnosisReport.localNetwork(connect(gateway), gateway: gateway)
         }
     }
