@@ -106,6 +106,59 @@ struct ProcessCoalitionTests {
         #expect(unlisted == .failed)
     }
 
+    /// The time is taken before the listing, so a process that exits while
+    /// the listing call runs is lost, not counted as gone before it.
+    @Test func theScanTakesItsTimeBeforeTheListing() {
+        var clock: UInt64 = 1_000
+        let scan = ProcessCoalition.otherMembers(
+            ofCoalitionOf: ScriptedScan.serve, now: { clock },
+            listing: {
+                clock = 2_000
+                return [1, ScriptedScan.serve, 601]
+            },
+            read: { pid in
+                switch pid {
+                case ScriptedScan.serve: return .coalition(ScriptedScan.coalition)
+                case 601: return .exited(exitTime: 1_500)
+                default: return .coalition(1)
+                }
+            })
+        #expect(scan == .lostProcess(601))
+    }
+
+    /// A zombie reads as exited at its exit time. An exit time of 0 is none.
+    @Test func aZombieNotYetReapedReadsAsExitedAtItsExitTime() {
+        let zombie = ProcessCoalition.memberRead(coalitionErrno: ESRCH) { (status: 0, errno: 0, exitTime: 1_234) }
+        #expect(zombie == .exited(exitTime: 1_234))
+        let unrecorded = ProcessCoalition.memberRead(coalitionErrno: ESRCH) { (status: 0, errno: 0, exitTime: 0) }
+        #expect(unrecorded == .exited(exitTime: nil))
+    }
+
+    @Test func aReapedProcessReadsAsExitedWithoutATime() {
+        let reaped = ProcessCoalition.memberRead(coalitionErrno: ESRCH) { (status: -1, errno: ESRCH, exitTime: 0) }
+        #expect(reaped == .exited(exitTime: nil))
+    }
+
+    /// A coalition read refused for a running process is refused, and
+    /// `proc_pid_rusage` is not asked.
+    @Test func aRefusedCoalitionReadIsRefused() {
+        var asked = false
+        let refused = ProcessCoalition.memberRead(coalitionErrno: EPERM) {
+            asked = true
+            return (status: 0, errno: 0, exitTime: 1_234)
+        }
+        #expect(refused == .refused)
+        #expect(!asked)
+    }
+
+    /// A zombie whose exit time the kernel withholds, as it does for another
+    /// user's, is refused, not exited without a time: a scan skips it, so a
+    /// root zombie that lingers cannot hold `--serve` forever.
+    @Test func aRefusedExitTimeIsRefused() {
+        let withheld = ProcessCoalition.memberRead(coalitionErrno: ESRCH) { (status: -1, errno: EPERM, exitTime: 0) }
+        #expect(withheld == .refused)
+    }
+
     /// The kernel facts the scan rests on: the coalition read fails alike for
     /// a zombie and for a reaped process, and only the zombie still answers
     /// when it exited.

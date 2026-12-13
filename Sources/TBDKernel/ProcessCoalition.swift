@@ -54,17 +54,37 @@ public enum ProcessCoalition {
     static func memberRead(of pid: pid_t) -> MemberRead {
         let read = coalitionRead(of: pid)
         if let coalition = read.coalition { return .coalition(coalition) }
-        guard read.errno == ESRCH else { return .refused }
-        var usage = rusage_info_v2()
-        errno = 0
-        let status = withUnsafeMutablePointer(to: &usage) { pointer in
-            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        return memberRead(coalitionErrno: read.errno) {
+            var usage = rusage_info_v2()
+            errno = 0
+            let status = withUnsafeMutablePointer(to: &usage) { pointer in
+                pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+                }
+            }
+            let code = errno
+            return (status: status, errno: code, exitTime: usage.ri_proc_exit_abstime)
         }
-        let code = errno
-        if status == 0 {
-            return .exited(exitTime: usage.ri_proc_exit_abstime == 0 ? nil : usage.ri_proc_exit_abstime)
+    }
+
+    /// The `MemberRead` for a coalition read that failed with
+    /// `coalitionErrno`. `usage` reads `proc_pid_rusage` for the pid and
+    /// returns its status, the `errno` it set and the exit time it carried;
+    /// it is called only after `ESRCH`, the one failure that says no running
+    /// process has the pid.
+    ///
+    /// A read either call refuses is `.refused`, which a scan skips. Were a
+    /// refused `proc_pid_rusage` read `.exited(exitTime: nil)` instead, one
+    /// zombie of another user's would leave every scan without an answer.
+    static func memberRead(
+        coalitionErrno: Int32, usage: () -> (status: Int32, errno: Int32, exitTime: UInt64)
+    ) -> MemberRead {
+        guard coalitionErrno == ESRCH else { return .refused }
+        let read = usage()
+        if read.status == 0 {
+            return .exited(exitTime: read.exitTime == 0 ? nil : read.exitTime)
         }
-        return code == ESRCH ? .exited(exitTime: nil) : .refused
+        return read.errno == ESRCH ? .exited(exitTime: nil) : .refused
     }
 
     /// How many buffers `allProcessIDs` fills, each twice the last, before it
