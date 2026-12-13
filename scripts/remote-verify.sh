@@ -31,7 +31,8 @@
 # ticket is an flock that must be held by the process that waits out the whole
 # remote round trip, and macOS ships no `flock(1)` for a bash 3.2 shell to use.
 # It is `exec`ed for the same reason — a subshell would return early and drop
-# the ticket while its run was still burning GitHub's two-run allowance.
+# the ticket while its run was still holding one of the account's five macOS
+# slots.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The remote itself is named once, in the driver: this front-end never pushes.

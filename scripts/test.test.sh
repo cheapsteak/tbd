@@ -4,8 +4,8 @@
 # MACOS ONLY, AND LOUDLY SO. `mode_of` reads the file mode with BSD `stat -f`,
 # which GNU `stat` spells differently, so on Linux the mode comes back empty and
 # the decoy cases fail rather than passing vacuously. That is why this file runs
-# in the macOS `lint` job while the other script harnesses run on `ubuntu-latest`
-# (.github/workflows/test.yml).
+# on macOS, in the `lint-macos` job (.github/workflows/lint.yml), rather than
+# with the script harnesses that run on `ubuntu-latest`.
 #
 # AND IT MUST BE VERIFIED WITH `/bin/bash`, WHICH ON MACOS IS 3.2. A developer
 # with Homebrew's bash first on `PATH` is running 5.x, where several constructs
@@ -1681,7 +1681,7 @@ test_the_reconcilers_holder_sweep_is_load_bearing() {
 # its own.
 #
 # The window a concurrent `scripts/test.sh` could reclaim this fixture root in is
-# the ~2 s of the run below, and in the `lint` job that runs this harness no
+# the ~2 s of the run below, and in the `lint-macos` job that runs this harness no
 # suite runs at all. If it ever does flake, the concurrent run did the sweep's
 # job for it.
 test_a_real_run_reclaims_an_abandoned_sibling_root() {
@@ -1881,10 +1881,11 @@ test_the_run_root_claim_is_load_bearing() {
 # here, before the run starts, and refused with its own code and its own name.
 # ---------------------------------------------------------------------------
 
-# The spec's threshold, sized against remote capacity rather than impatience:
-# two hours of sampled contention put T=60 at ~28 trips an hour against a
-# remote that sustains ~12 runs an hour, while T=300 trips four or five times
-# and fires only on the tail the valve exists for.
+# The spec's threshold, sized against what the valve's two dispatch tickets
+# sustain rather than impatience: two hours of sampled contention put T=60 at
+# ~28 trips an hour against two tickets that sustain ~12 runs an hour, while
+# T=300 trips four or five times and fires only on the tail the valve exists
+# for.
 DEFAULT_YIELD_SECONDS=300
 
 # A fixture repository, so the wrapper's own relative `scripts/remote-verify.sh`

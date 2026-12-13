@@ -136,6 +136,6 @@ Exit 2 means the check could not run. It stops rather than judge references it m
 - **`python3 scripts/lint-daemon-layers.py`** checks the tree.
 - **`bash scripts/lint-daemon-layers.test.sh`** runs the check's harness on sample trees.
 
-CI runs the check in the Lint job and the harness in the Script harnesses job. The Lint job runs the check under macOS's own `/usr/bin/python3`, Python 3.9, which is the `python3` the pre-push hook finds on a Mac without Homebrew; so the check must not use newer syntax.
+CI runs the check in the `Lint on Linux` job and the harness in the Script harnesses job. `Lint on Linux` runs the check under a pinned Python 3.9, because the `python3` the pre-push hook finds on a Mac without Homebrew is macOS's own `/usr/bin/python3`, Python 3.9; so the check must not use newer syntax.
 
 The pre-push hook runs the check on every push from a branch that has it, even with `TBD_SKIP_PREPUSH_TESTS=1`. It checks the working tree, not the commits being pushed, so an untracked, half-written Swift file can block a push that does not include it. `git push --no-verify` skips the hook for that push.

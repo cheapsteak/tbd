@@ -27,11 +27,12 @@
 #     fixture can execute a GitHub expression, and these are what make the
 #     gate fail closed and let it skip at all.
 #
-# RUN WITH `/bin/bash`, WHICH ON MACOS IS 3.2 — the Lint job does. Every nested
-# run of the script under test goes through `$BASH`, this harness's own
-# interpreter, so the whole run stays on whichever bash started it. The gate
-# runs on Linux under bash 5 in CI, but a developer replays it over merged PRs
-# on a Mac, so it has to work under both.
+# RUN WITH `/bin/bash`, WHICH ON MACOS IS 3.2 — `Lint macOS self-tests` does,
+# and `Lint on Linux` runs it under bash 5. Every nested run of the script under
+# test goes through `$BASH`, this harness's own interpreter, so the whole run
+# stays on whichever bash started it. The gate runs on Linux under bash 5 in
+# CI, but a developer replays it over merged PRs on a Mac, so it has to work
+# under both.
 #
 # ZERO BUILDS. The only real things read are this checkout's
 # `.github/workflows/test.yml`, `scripts/`, and the Swift files under `Sources/`

@@ -99,11 +99,12 @@ An expression written into `run:` becomes shell source. Through `env:` it stays 
 
 ### `lint-linux` – Lint on Linux
 
-It runs on `ubuntu-latest` with no `if:`, for every event. Every step after the checkout carries `if: ${{ !cancelled() }}`, so one red check never costs another its verdict. The steps:
+It runs on `ubuntu-latest` with no `if:`, for every event, with `timeout-minutes: 10`. Every step after the checkout carries `if: ${{ !cancelled() }}`, so one red check never costs another its verdict. The steps:
 - **Checkout with `fetch-depth: 0`** – the migration lint's history check needs `git merge-base origin/main HEAD`.
-- **Python 3.9** – installed with `uv` at a pinned version (see "Python 3.9").
-- **SwiftLint** – `docker run --rm -v "$PWD:$PWD" -w "$PWD" "$SWIFTLINT_IMAGE" --strict`. The workflow-level `SWIFTLINT_IMAGE` names the image by tag and digest (see "SwiftLint on Linux"), and the canary reads the same variable.
-- **The SwiftLint canary** – `bash scripts/check-swiftlint-rules-fire.sh`, which fails unless every custom rule fires on a fixture tree.
+- **Python 3.9** – installed with `uv` at a pinned version, from a release tarball that must match a sha256 written in the workflow (see "Python 3.9").
+- **SwiftLint** – `docker run --rm -v "$PWD:$PWD" -w "$PWD" "$SWIFTLINT_IMAGE" --strict`. The workflow-level `SWIFTLINT_IMAGE` names the image by tag and digest (see "SwiftLint on Linux"), and the canary and its harness read the same variable.
+- **The SwiftLint canary** – `bash scripts/check-swiftlint-rules-fire.sh`, which fails unless every rule the SwiftLint configs name fires on a fixture tree.
+- **The canary's harness** – `bash scripts/check-swiftlint-rules-fire.test.sh`. This job is the one place the canary's guards are checked against the image CI lints with.
 - **The Rust archive stamp check** – unchanged.
 - **`python3 scripts/lint-migrations.py`** – under the runner's `python3`, as on macOS.
 - **`bash scripts/lint-migrations.test.sh`** and **`bash scripts/sweep-scratchpads.test.sh`** – with their fixes (see "The two harness fixes").
@@ -112,7 +113,7 @@ It runs on `ubuntu-latest` with no `if:`, for every event. Every step after the 
 - **`bash scripts/ci/swift-suite-needed.test.sh`** – under the runner's bash. This harness holds the Swift suite gate's drift check, and a drift check must judge every pull request.
 - **`bash scripts/ci/lint-macos-needed.test.sh`** – under the runner's bash, for the same reason: it holds the Lint gate's drift check.
 
-The trial ran these steps in one job, without the canary and the Lint gate's harness, which it did not have. They took about a minute (run 49024471010).
+The trial ran these steps in one job, without the canary, the canary's harness and the Lint gate's harness, which it did not have. They took about a minute (run 49024471010).
 
 ### `lint-macos` – Lint macOS self-tests
 
@@ -140,6 +141,8 @@ It has one step per harness, so a red check names the harness that failed. Each 
 - `/bin/bash scripts/ci/watched-test-pass.test.sh` – the stall watchdog, last. Its 90 s are mostly deliberate waiting, so every cheaper verdict reports before it starts.
 
 Expect about ten minutes of macOS time, spent only on the runs that need it.
+
+Nothing reaches the job but the scripts its steps name, because those scripts are where the drift check starts (see "Keeping the list true"). The job's keys are the five above and `steps`. Its first step is the checkout. Every other step is a `name:`, `if: ${{ !cancelled() }}` and one `run:` of `bash` or `/bin/bash` followed by a script path and no argument. No step or job sets `env:`, `shell:`, `working-directory:` or `defaults:`, and no step but the checkout has `uses:`. At the top of the workflow there is no `defaults:`, and `env:` holds `SWIFTLINT_IMAGE` alone. Any of these could hand a self-test a file the drift check never reads: a `BASH_ENV`, a `shell:` that loads a file, a local action, a path passed as an argument.
 
 ### `lint` – the verdict, named `Lint`
 
@@ -198,10 +201,10 @@ A scheduled run reports `Lint` on `main`'s latest commit. When its macOS job get
 - **On `schedule` and `workflow_dispatch`** – `true`, without reading a diff. Any other event gets `true` too.
 - **`--no-renames`** – a rename lists both its paths and each is judged on its own. A harness moved out of `scripts/` therefore still runs the macOS job.
 - **What it cannot answer** – `true`, said in the step summary, when:
-  - on a pull request, the base ref does not resolve;
-  - on a push, `PUSH_BEFORE` is all zeros or does not resolve;
-  - the push is forced: `main` takes no forced push in normal work, so the gate runs the self-tests rather than reason about rewritten history;
-  - `git diff` fails;
+  - on a pull request, `BASE_REF` is empty or `origin/<base>` does not resolve;
+  - on a push, `PUSH_BEFORE` is all zeros, or either end is not a full commit name, 40 or 64 hex digits, of a commit in the clone. Nothing else reaches git, so no value from the event can be read as a ref name or an option;
+  - the push is forced: `main` takes no forced push in normal work, so the gate runs the self-tests rather than reason about rewritten history. A `PUSH_FORCED` that is neither `true` nor `false` cannot say which, and is answered the same way;
+  - `git diff` fails, or the script cannot make the scratch directory it reads the diff into;
   - the diff is empty, which cannot be told apart from a diff the script failed to read;
   - the step summary cannot be written, so no skip ever happens without a record of why.
 - **Written last** – the answer is written once, as the script's last act. A run that dies before then leaves the output empty, and `!= 'false'` reads an empty output as "run".
@@ -221,10 +224,11 @@ The rule names inputs rather than paths that are safe to skip, which is the oppo
 
 ### The input list
 
-Thirty-nine paths, in four groups:
-- **The self-test harnesses and the scripts they run** (22):
+Forty-six paths, in four groups:
+- **The self-test harnesses and what they reach** (29):
   - The seven harnesses: `scripts/test.test.sh`, `scripts/reclaim-build.test.sh`, `scripts/ci/watched-test-pass.test.sh`, `scripts/restart-environment-lib.test.sh`, `scripts/restart-bundle-lib.test.sh`, `scripts/update.test.sh` and `scripts/restart-build-lib.test.sh`.
-  - The fifteen scripts they reach: `scripts/test.sh`, `scripts/swift-safe`, `scripts/tbd-home-fingerprint.sh`, `scripts/dsym-prune-lib.sh`, `scripts/remote-verify.sh`, `scripts/reclaim-build.sh`, `scripts/install-reclaim-agent.sh`, `scripts/sweep-scratchpads.sh`, `scripts/restart.sh`, `scripts/restart-environment-lib.sh`, `scripts/restart-bundle-lib.sh`, `scripts/restart-build-lib.sh`, `scripts/update.sh`, `scripts/update-release-lib.sh` and `scripts/ci/watched-test-pass.sh`.
+  - The sixteen scripts they name or load: `scripts/test.sh`, `scripts/swift-safe`, `scripts/tbd-home-fingerprint.sh`, `scripts/dsym-prune-lib.sh`, `scripts/remote-verify.sh`, `scripts/reclaim-build.sh`, `scripts/install-reclaim-agent.sh`, `scripts/sweep-scratchpads.sh`, `scripts/restart.sh`, `scripts/restart-environment-lib.sh`, `scripts/restart-bundle-lib.sh`, `scripts/restart-build-lib.sh`, `scripts/restart-guard-lib.sh`, `scripts/update.sh`, `scripts/update-release-lib.sh` and `scripts/ci/watched-test-pass.sh`. `scripts/restart-guard-lib.sh` is one of `restart.sh`'s loads.
+  - The six files that `remote-verify.sh` reaches. It names `scripts/remote_verify.py`, which names `scripts/sweep-preflight-refs.sh`, the pre-push hook and `scripts/nightly-flake-stress.sh`. The hook names the three checks it runs, `scripts/lint-daemon-layers.py`, `scripts/lint-migrations.py` and `scripts/lint-test-leftover-tmux-probe.py`, and the layer check names its layer list, `scripts/daemon-layers.txt`. The hook is counted with the files the harnesses read as text, and `nightly-flake-stress.sh` with the bash 3.2 checks. No self-test runs the real `remote-verify.sh`, but no reading of the text can show that (see "Scripts that no self-test runs" under "Keeping the list true").
 - **Files the harnesses read as text** (6):
   - `Package.swift` – `restart-bundle-lib.test.sh` checks `RUNTIME_PRODUCTS` against its executable targets.
   - `Resources/TBDApp.Info.plist`.
@@ -235,7 +239,7 @@ Thirty-nine paths, in four groups:
 - **The bash 3.2 checks and what they check** (8 more):
   - `scripts/flake-bash32.test.sh`.
   - `.github/workflows/flake-fixer.yml`, whose macOS steps that harness extracts and runs.
-  - The scripts named in the harness's `MACOS_SCRIPTS` array: `scripts/flake-verify.sh`, `scripts/nightly-flake-stress.sh`, `scripts/nightly-quarantine-audit.sh` and `scripts/repair-spm-workspace.sh`. The other three entries, `test.sh`, `remote-verify.sh` and `tbd-home-fingerprint.sh`, are already in the first group.
+  - The scripts named in the harness's `MACOS_SCRIPTS` array: `scripts/flake-verify.sh`, `scripts/nightly-flake-stress.sh`, `scripts/nightly-quarantine-audit.sh` and `scripts/repair-spm-workspace.sh`. The other three entries, `test.sh`, `remote-verify.sh` and `tbd-home-fingerprint.sh`, are already in the first group. `remote_verify.py` names `nightly-flake-stress.sh` as well, so it would be an input without this check.
   - `scripts/ci/swift-suite-needed.sh` and `scripts/ci/swift-suite-needed.test.sh`.
 - **The workflow and the gate** (3) – `.github/workflows/lint.yml`, `scripts/ci/lint-macos-needed.sh` and `scripts/ci/lint-macos-needed.test.sh`.
 
@@ -245,25 +249,32 @@ Thirty-nine paths, in four groups:
 
 `scripts/ci/lint-macos-needed.test.sh` holds a drift check, run by `lint-linux` on every pull request. It fails when it gathers a path that is missing from the input list. It gathers this way:
 - **Roots** – each script named on a non-comment line of a `lint-macos` step, except the three steps that exist to check bash 3.2 compatibility: flake-bash32 and the two gates' harnesses. Those three have fixed inputs, listed below.
-- **Names and loads, to a fixpoint** – the Swift suite gate's rule. A script counts as named when a non-comment line holds its full `scripts/…` path, or its bare file name if that name ends in `.sh` or `.py` or is `swift-safe`. Files loaded with `source` or `.` are followed too.
-- **Two stops** – the gatherer follows what a stop loads but not what it names. Each stop's reason holds only while no `lint-macos` step runs it, so the check fails if one does.
-  - **`scripts/restart.sh`** – the reclaim and installer harnesses read it as text and never run it. For example, `reclaim-build.test.sh` asserts on its body. Following its names would add `restart-guard-lib.sh`.
-  - **`scripts/remote-verify.sh`** – the fence harness writes a stub in its place in its fixture repository. Following its names would add `remote_verify.py`, and through that the pre-push hook, the `lint-*.py` checks, `nightly-flake-stress.sh` and `sweep-preflight-refs.sh`.
-- **Repository paths written into the harnesses** – a non-comment line of a root harness that names an existing repository file through `$REPO_ROOT/…`, or through the harness's own directory (`$HERE/…`, including `$HERE/../…`). At `f5ac31b1a` this finds exactly the six text-read files. Only harnesses are read this way: a library's `$repo_root/…` names a file under whatever root its caller passes, and in a harness that root is a fixture.
+- **Names, to a fixpoint** – the Swift suite gate's rule. A script counts as named when a non-comment line holds its full `scripts/…` path, or its bare file name if that name ends in `.sh` or `.py` or is `swift-safe`. A file loaded with `source` or `.` is named on the line that loads it, so it counts the same way. Each script gathered this way has its names followed in turn.
+- **Scripts that no self-test runs** – their names are followed like any other script's. The reclaim and installer harnesses read `scripts/restart.sh` as text and never run it, and the fence harness runs `scripts/test.sh` in a fixture repository whose `scripts/remote-verify.sh` is a stub. Leaving either script's names unfollowed would be sound only while nothing runs it, and text cannot show that for `remote-verify.sh`: `test.sh` runs it as `scripts/remote-verify.sh` from the top of whatever repository `test.sh` is run in, so whether a run reaches the stub or the real script depends on the run. Following `restart.sh`'s names adds nothing that is not on the list already. Following `remote-verify.sh`'s adds the six files listed with it in "The input list".
+- **Repository paths written into the harnesses** – a non-comment line of a root harness that names an existing repository file through `$REPO_ROOT/…`, or through the harness's own directory (`$HERE/…`, including `$HERE/../…`). Either variable may be braced, and may be quoted on its own, as in `"$REPO_ROOT"/…` or `"${HERE}"/…`. With this change applied, this finds exactly the six text-read files. Only harnesses are read this way: a library's `$repo_root/…` names a file under whatever root its caller passes, and in a harness that root is a fixture.
 - **The bash 3.2 checks' fixed inputs** –
-  - `scripts/flake-bash32.test.sh`, `.github/workflows/flake-fixer.yml`, and every entry of the harness's `MACOS_SCRIPTS` array. The drift check reads the array from the harness itself, so the two lists cannot drift apart.
+  - `scripts/flake-bash32.test.sh`, `.github/workflows/flake-fixer.yml`, and every entry of the harness's `MACOS_SCRIPTS` array. The drift check reads the array from the harness itself, so the two lists cannot drift apart. It also reads flake-bash32 for repository paths, by the rule above with its own root variable, `$ROOT/…`, so a second workflow it reads or a helper it runs through `$HERE/…` is gathered. With this change applied, that finds only `flake-fixer.yml`.
   - The Swift suite gate's two files.
   - The Lint gate's two files.
-- **The workflow** – `.github/workflows/lint.yml`.
+- **The workflow** – `.github/workflows/lint.yml`. The harness pins the `lint-macos` job's shape, so nothing reaches the job but the scripts its steps name (see "`lint-macos` – Lint macOS self-tests").
 
-The check cannot see three kinds of input:
+The check cannot see these kinds of input:
 - a path a harness builds from pieces at run time;
 - a file read through a variable set somewhere the gatherer does not look;
-- a Python import.
+- a relative path read after `cd "$REPO_ROOT"`;
+- a file read from git, as in `git show HEAD:<path>`;
+- a file a glob matches;
+- a Python import;
+- a file either gate's harness reads or runs in its bash 3.2 run. Neither is read for names or paths, because each names scripts and reads workflows as data for its own drift and wiring checks: `test.yml` among them, which is no input. Each run's inputs are its gate's two files only while its harness loads nothing and runs nothing but its own gate.
 
-A hand trace of the seven harnesses at `f5ac31b1a` found no input of these kinds. The backstop for a miss of this kind is the scheduled run, which runs the macOS job whatever changed, within a day. A merge that changes a listed input also runs the self-tests on `main`, and may catch it sooner.
+With this change applied, there is no input of these kinds:
+- A hand trace of the seven harnesses found no path built from pieces, no file read through a variable set elsewhere, and no Python import.
+- A search of the seven harnesses and flake-bash32 finds no `cd` into the repository root, no `git show`, and no glob over a repository path.
+- A read of the two gates' harnesses finds that each runs only copies of its own gate, always under `$BASH`, and loads nothing. Their other `bash`, `source` and `.` lines are fixture text.
 
-The drift check fails only on missing paths. A listed path that nothing reads costs a macOS run, never a missed one.
+The backstop for a miss of this kind is the scheduled run, which runs the macOS job whatever changed, within a day. A merge that changes a listed input also runs the self-tests on `main`, and may catch it sooner.
+
+The drift check fails only on missing paths: a listed path that nothing reads costs a macOS run, never a missed one. The harness also checks that on the real tree the gathering finds exactly the input list, so a path that no self-test reads fails `lint-linux` until it leaves the list, and the list stays the self-tests' inputs and nothing else.
 
 ### SwiftLint on Linux
 
@@ -278,18 +289,24 @@ The drift check fails only on missing paths. A listed path that nothing reads co
   - **Exclusions** – the nested `only_rules` exclusions held, and near-miss comments and strings stayed quiet on both systems.
 - **The canary** – SwiftLint runs custom regex rules through SourceKit. A SwiftLint that cannot load SourceKit skips them with only a warning:
   - **Evidence** – on the planted tree, the release's `swiftlint-static` binary printed "Skipping enabled rule 'custom_rules' … because it requires SourceKit" and reported 1 violation of 26. On a clean tree that is a silent pass. Locally, `SWIFTLINT_DISABLE_SOURCEKIT=1` reproduces it: 1 violation instead of 11 on one planted file.
-  - **The check** – `scripts/check-swiftlint-rules-fire.sh` builds a scratch root that copies the repository's root and nested SwiftLint configs, then the fixture files under `scripts/swiftlint-rule-fixtures/` at the paths they mirror (`Sources/TBDApp/…`, `Tests/TBDAppTests/…`). It lints that root with the same image and fails unless:
-    - every custom rule ID in `.swiftlint.yml` and in each `Tests/*/.swiftlint.yml` fires at least once;
-    - each planted negative case stays quiet: `force_cast` and `print` in a target whose `only_rules` leaves them out, a time limit in `TBDDaemonLiveTests`, and near-miss comments and strings;
-    - SwiftLint's output carries no "Skipping enabled rule".
-  - **Why it stays honest** – the configs are copied at run time, so the canary tests each rule as written. A new custom rule without a fixture fails it.
-  - **Fixture placement** – the tree sits outside the root config's `included:` paths, so the real lint run never sees it. Its planted strings use placeholder names.
+  - **The check** – `scripts/check-swiftlint-rules-fire.sh` builds a scratch tree from every `.swiftlint.yml` in the repository, each copied unchanged to its own path, and the fixtures under `scripts/swiftlint-rule-fixtures/`. SwiftLint applies a config in any folder to the files under it, so the canary copies them all: in a checkout, the configs git tracks; under any other root, the ones a search finds, with `.build`, `.git` and `.claude` skipped. Each fixture is a `*.swift.fixture` file at the path it mirrors (`Sources/TBDApp/Canary.swift.fixture`, `Tests/TBDAppTests/CanaryTests.swift.fixture`), and the canary places it at that path with `.fixture` dropped, because the rules' `included:` patterns and the nested configs choose files by path. It lints the tree with `--strict --no-cache --reporter json`. A file is governed by the config in its nearest folder, and the canary fails, naming each miss, unless:
+    - every rule a config names – the keys of its `custom_rules` and the entries of its `only_rules` – fires at least once on a fixture that config governs;
+    - every fixture line marked `// canary: fires <rule>` fires that rule;
+    - every fixture line marked `// canary: quiet`, a negative case, fires nothing. The negative cases are an `as!` cast in the folder of every nested config, which the root config's `force_cast` flags and each nested `only_rules` leaves out, so the cast fires if its folder's config stops applying; a `print` in `TBDDaemonTests`; a time limit in `TBDDaemonLiveTests`; and near-miss comments and strings;
+    - every config governs at least one `fires` line;
+    - every config is in a form the canary reads: `custom_rules` and `only_rules` as block YAML, each key unquoted at column 0, and no `child_config` or `parent_config`, which name files the canary neither copies nor reads;
+    - SwiftLint exits 0 or 2 with a JSON report, and its log carries no "Skipping enabled rule", no "was not found. Ignoring", which SwiftLint prints for a config it could not load, and no "is not a valid rule identifier".
+  - **Which SwiftLint** – exactly one of `SWIFTLINT_IMAGE` and `SWIFTLINT_BIN` must be set. In CI the workflow sets the image, and the canary runs it as the lint step does: the tree mounted at its own path as the working directory, the image's entrypoint `swiftlint`. `SWIFTLINT_BIN` names a local binary, for a developer's Mac. `SWIFTLINT_DISABLE_SOURCEKIT`, when set, reaches SwiftLint either way.
+  - **Why it stays honest** – the configs are copied at run time, so the canary tests each rule as written. A rule added to a config with no fixture fails it, and so does a config with no planted line in its folder. So does a rule named in a nested config whose own `included:` keeps it out of that config's folder: such an entry can never fire. At `f5ac31b1a`, `Tests/TerminalCorpus/.swiftlint.yml` names two such rules, `no_raw_userdefaults_suite` and `no_sigpipe_disposition_in_tests`, whose `included:` patterns list every Swift folder under `Tests/` but that one. The change adds `TerminalCorpus` to both patterns, so every entry reaches its folder, and SwiftLint finds nothing new on the real tree.
+  - **Its harness** – `scripts/check-swiftlint-rules-fire.test.sh` changes a copy of the configs and fixtures, or the SwiftLint the canary runs, and fails unless the canary fails each time and names the miss (see "Testing"). `lint-linux` runs it with the same image.
+  - **Fixture placement** – the fixtures end in `.fixture`, so no Swift tool reads them where they live. The pre-push hook passes every changed `*.swift` file to SwiftLint by name, and naming a file skips the root config's `included:` and `excluded:` lists, so a `.swift` fixture anywhere in the tree would be linted and would block the push. The planted strings use placeholder names.
 - **Developers** – the pre-push hook keeps running the developer's Homebrew `swiftlint`. The digest in `lint.yml` states CI's version.
 
 ### Python 3.9
 
 The daemon layer check and the leftover-tmux-probe check hold their code to Python 3.9, the `python3` a Mac without Homebrew provides (Apple's 3.9.6), which the pre-push hook runs.
 - **Source** – on Linux both checks run under a 3.9 installed by `uv` at a pinned `uv` version. In the trial, `uv` 0.9.5 installed CPython 3.9.24 in 2 s, and both checks printed the same output as on macOS.
+- **The `uv` download** – the step fetches the release's `uv-x86_64-unknown-linux-gnu.tar.gz` from GitHub and runs nothing from it until `sha256sum -c` matches it against `UV_SHA256`, written in the workflow beside `UV_VERSION`. That value is the sha256 the release publishes beside the tarball, and hashing the downloaded tarball gives the same. A version bump replaces both.
 - **Fallback** – `actions/setup-python` has no 3.9 for Ubuntu 26.04. It has 3.9.25 for `ubuntu-24.04`, which gave the same output in the trial, so that pairing is the fallback if `uv` stops offering 3.9.
 - **The migration lint** – it runs under the runner's `python3`, as it does on the macOS runner.
 
@@ -300,7 +317,7 @@ The daemon layer check and the leftover-tmux-probe check hold their code to Pyth
   - macOS `/bin/bash` with BSD sed: the case it touches passes 5 of 5.
 - **`scripts/sweep-scratchpads.test.sh`** – the BSD `date -r <epoch> +%Y%m%d%H%M.%S` at line 85 becomes a `perl` POSIX `strftime` of the same instant. Both systems ship `perl`. It passes 26 of 26 on Linux and on macOS.
 
-Both harnesses run in `lint-linux`, a required job. In `script-harnesses` a red one would not block a merge, because `Script harnesses` is not a required check.
+Both harnesses run in `lint-linux`, whose failure fails the required `Lint`. In `script-harnesses` a red one would not block a merge, because `Script harnesses` is not a required check.
 
 ### Failing closed
 
@@ -313,7 +330,7 @@ Branch protection treats a skipped job as passed, and it matches the required ch
   - On a scheduled run, see "When the macOS job runs".
 - **The run is cancelled** – only a pull request's runs share a concurrency group. A newer push to the pull request cancels the older run. The verdict still runs, because of `always()`, and fails, and the newer run reports `Lint` for the new head. A waiting pull request run that a newer one replaces has started no job, so it reports no `Lint`. No other run is cancelled or replaced, because each has a group of its own.
 - **A push starts no run** – GitHub starts no push run for a commit whose message asks to skip CI. The next push's diff starts from that commit, so no push run sees what it brought. The scheduled run covers it within a day.
-- **A dependency fails** – a failed `lint-linux` or `lint-macos` fails the verdict. A skipped `lint-linux` fails it too, although nothing in its `if:` can skip it.
+- **A dependency fails** – a failed `lint-linux` or `lint-macos` fails the verdict. A skipped `lint-linux` fails it too, although `lint-linux` has no `if:` that could skip it.
 - **A step is skipped by the default `success()`** – the verdict job's checkout and verdict steps both carry `if: ${{ always() }}`. Without that, a failed checkout would skip the verdict step, and a job whose steps were all skipped reports success. In `lint-linux` and `lint-macos` the steps carry `!cancelled()` so every check reports. A step skipped there still cannot pass Lint, because its job concludes `failure` once any step failed.
 - **The workflow file does not parse** – no job runs, `Lint` never reports, and the pull request stays pending. Nothing merges past a broken `lint.yml`.
 
@@ -329,7 +346,7 @@ On a commit of `main`, the third point reads against the push that made the comm
 A `Lint` on `main` blocks nothing, because branch protection judges pull requests. A red one is a signal about `main`, read in the Actions tab.
 
 Branch protection needs no edit, for two reasons:
-- It requires a check named `Lint`, and the verdict job carries that name. The old job leaves `test.yml` in the same change.
+- It requires a check named `Lint`, and the verdict job carries that name. `test.yml`'s `lint` job is deleted in the same change, so no other job reports it.
 - A `pull_request` run takes its workflow files from the pull request's merge commit. The change's own pull request therefore runs `lint.yml` and produces `Lint` from the verdict job, and it needs no admin merge.
 
 ## Effect
@@ -337,31 +354,31 @@ Branch protection needs no edit, for two reasons:
 ### Per pull request
 
 Measured by replaying the rule over the 140 most recent merged pull requests (#1444–#1634), together with the Swift suite gate's `--classify` for the `test` job:
-- **The macOS self-test job** – runs for 29 of 140 pull requests (20.7%).
-  - Keeping the bash 3.2 checks on Apple's bash accounts for 4 of the 29: two pull requests changed `flake-fixer.yml` (one of them also changed `repair-spm-workspace.sh`), and two changed `nightly-flake-stress.sh`.
-  - Without those checks the job would run for 25.
+- **The macOS self-test job** – runs for 30 of 140 pull requests (21.4%).
+  - Keeping the bash 3.2 checks on Apple's bash accounts for 2 of the 30: the two pull requests that changed `flake-fixer.yml`, one of which also changed `repair-spm-workspace.sh`. Two more changed `nightly-flake-stress.sh`, which is an input without those checks too, because `remote_verify.py` names it.
+  - Without those checks the job would run for 28.
 - **macOS jobs per pull request:**
   - With Lint on macOS for every pull request: 8 pull requests need one and 132 need two, 272 jobs in all.
-  - With this design: 5 need none, 109 need one and 26 need two, 161 jobs in all, 41% fewer.
+  - With this design: 5 need none, 108 need one and 27 need two, 162 jobs in all, 40% fewer.
 
 ### Over all runs
 
 From 2026-11-20 to 2026-12-10, 21 days, the `Test` workflow ran 368 times: 196 runs for pull requests, 109 for pushes to `main` and 63 dispatches. With Lint in `test.yml`, every one of them included Lint's macOS job: 368.
 
-Under this design, estimated by applying the replayed share, 29 in 140, to pull request and push runs:
-- **Pull request runs** – 196 × 29 / 140 ≈ 40.6.
-- **Pushes to `main`** – 109 × 29 / 140 ≈ 22.6.
+Under this design, estimated by applying the replayed share, 30 in 140, to pull request and push runs:
+- **Pull request runs** – 196 × 30 / 140 = 42.
+- **Pushes to `main`** – 109 × 30 / 140 ≈ 23.4.
 - **Dispatches of `test.yml`** – none, because `test.yml` holds no Lint job.
 - **Scheduled runs** – one a day, 21.
-- **In all** – about 84 Lint macOS jobs instead of 368: about 284 fewer, 77%.
+- **In all** – about 86 Lint macOS jobs instead of 368: about 282 fewer, 77%.
 
 Two limits on the estimate:
 - **The share is per merged pull request, applied to runs** – a pull request that changes an input may push more or less often than one that does not.
-- **`lint.yml` also runs for pull requests based on another branch** – `test.yml` does not, so such runs are not among the 196. The stacked-PR guidance dispatches `test.yml` for them, and 62 of the 63 dispatches were on ordinary branches rather than the valve's `preflight/` refs. If each of the 62 stood for one such run, add 62 × 29 / 140 ≈ 13, about 97 in all, 74% fewer.
+- **`lint.yml` also runs for pull requests based on another branch** – `test.yml` does not, so such runs are not among the 196. The stacked-PR guidance dispatches `test.yml` for them, and 62 of the 63 dispatches were on ordinary branches rather than the valve's `preflight/` refs. If each of the 62 stood for one such run, add 62 × 30 / 140 ≈ 13.3, about 100 in all, 73% fewer.
 
 ### Elsewhere
 
-- **Linux time** – `lint-linux` takes about a minute, and the gate and the verdict well under one each.
+- **Linux time** – `lint-linux` takes an estimated two to three minutes. The trial's steps took about a minute. The canary's harness starts the image about twenty times, a few seconds each; given a local SwiftLint binary in place of the image, it takes 7 s on a Mac. The Lint gate's harness takes about 40 s on a Mac. Neither ran in the trial, so the total is an estimate. The job's `timeout-minutes: 10` is more than three times the estimate's high end: a slow image pull or a slow runner does not reach it, and a wedged job still ends within ten minutes. The gate and the verdict take well under a minute each.
 - **The remote verification valve** – it dispatches `test.yml`, so a dispatch spends one macOS job instead of two.
 
 ## Work the change carries
@@ -398,17 +415,21 @@ The edits:
   - **`scripts/lint-daemon-layers.test.sh:20`** – "CI's `lint` job holds the check to that" names the pinned 3.9 in `Lint on Linux`.
   - **`scripts/check-swiftterm-gone.test.sh:7`** – "The `lint` job runs the check" names `Lint on Linux`.
   - **`scripts/lint-migrations.py:4`** – "Runs in the build-free `lint` CI job and the pre-push hook" names `Lint on Linux`.
-  - **`scripts/remote_verify.py`** – lines 6–7 say `test.yml` "spends two per run, so roughly two runs fit". That becomes one macOS job per run. Lines 46–47 list lint among the jobs the `test` job does not wait on; lint leaves that list.
+  - **`scripts/remote_verify.py`** – lines 6–7 say `test.yml` "spends two per run, so roughly two runs fit". That becomes one macOS job per run. Lines 46–47 list lint among the jobs the `test` job does not wait on; lint leaves that list. Line 29's "two-run allowance" becomes one of the account's five macOS slots. Line 139 says the default "gets the sizing the spec measured"; it gets the two tickets the valve's spec sizes T against. Line 877 gives a SwiftLint violation as the example of a red run whose tests all passed, and the message at 827 names lint among such failures; they name a red script harness and "another job".
+  - **`scripts/test.sh:212–215`** and **`scripts/test.test.sh:1884–1887`** – T=300 is "sized against remote capacity", against "a remote that sustains ~12 runs an hour". It is the valve's two dispatch tickets that sustain about 12 runs an hour, so each comment says T is sized against what those two tickets sustain.
+  - **`scripts/remote-verify.sh:34`** and **`scripts/sweep-preflight-refs.sh:68`** – comments that count GitHub's allowance as two macOS jobs per `test.yml` run. Each names the account's five macOS slots, of which a `test.yml` run holds one.
+  - **`scripts/test-remote-verify.py:697, 1091`** – comments that give a SwiftLint violation as the example of a red `test.yml` run whose tests all passed. `test.yml` runs no SwiftLint, so the example is a red script harness.
 - **Configuration:**
   - **`.swiftlint.yml:380`** – "This rule also holds it in the lint job and the pre-push hook" names `Lint on Linux`.
-  - **`.coderabbit.yaml:71`** – "`.github/workflows/test.yml` runs `swiftlint --strict` in the `lint` job" names `lint.yml` and `Lint on Linux`.
+  - **`.coderabbit.yaml:69–74`** – "CodeRabbit skips SwiftLint when a GitHub workflow already runs it, and `.github/workflows/test.yml` runs `swiftlint --strict` in the `lint` job". Whether CodeRabbit detects a SwiftLint that a workflow runs through `docker run` is not known, so the comment claims only what is: CI owns SwiftLint, which `Lint on Linux` runs from a pinned image, and a `tools.swiftlint` block would make the review bot appear to enforce a second, differently configured lint.
 - **The stacked-PRs skill, `.claude/skills/stacked-prs/SKILL.md:68`** – "Dispatch tests for upper PRs … The resulting check runs … do satisfy main's required checks (`claude-review`, `test`, `Lint`)". A session following that text would wait for a `Lint` the dispatch never produces. It must say:
-  - a dispatch of `test.yml` produces `test` only;
+  - of main's required checks, a dispatch of `test.yml` produces only `test`;
   - `Lint` comes from `lint.yml`, which runs on every pull request whatever its base, as `phone.yml` does, so an upper pull request gets `Lint` without a dispatch;
   - dispatch `lint.yml` (`gh workflow run lint.yml --ref <branch>`) only to re-run it, and such a dispatch always runs the macOS self-tests.
 
   The root `CLAUDE.md` (line 28) only points to the skill and repeats none of this.
 - **Living docs:**
+  - **`CLAUDE.md:53`** – the valve's "300 is sized against GitHub's macOS concurrency". T is sized against what the valve's two dispatch tickets sustain, so the sentence names the valve's dispatch capacity.
   - **`CLAUDE.md:142`** – the fence harness, "wired into the `lint` CI job — edit a guard, edit its case". It runs in `Lint macOS self-tests` when a pull request or a merge changes the fence's inputs, and nightly. "Edit a guard, edit its case" stays.
   - **`CLAUDE.md:207`** – "the dedicated `lint` CI job and the pre-push git hook, both invoking a Homebrew-installed `swiftlint --strict`". CI runs the pinned image, in `Lint on Linux`, and the hook runs Homebrew's.
   - **`CLAUDE.md:219, 225`** – the `lint` job they name becomes `Lint on Linux`.
@@ -417,9 +438,18 @@ The edits:
   - **`Tests/CLAUDE.md:211–212`** – the fence harness "runs in the `lint` CI job". It runs in `lint-macos` when a pull request or a merge changes the fence's inputs, and nightly.
   - **`docs/reclaim-build.md:117`** – "Both run in the `lint` job". Reclaim runs in `lint-macos`, sweep in `lint-linux`.
 - **Specs:**
-  - **`docs/specs/2026-08-16-remote-verification-valve-design.md:62–64, 83–85`** – the capacity model counts two macOS jobs per `test.yml` run, "roughly two concurrent runs". It becomes one job per run, and the passage on consolidating the two jobs ("if the two macOS jobs per run are ever consolidated") states the one-job case as the design, citing this spec. The valve's 300 s default is a separate decision and stays.
+  - **`docs/specs/2026-08-16-remote-verification-valve-design.md`** – the capacity model counts two macOS jobs per `test.yml` run, so "roughly two concurrent runs" fit (62–64) and the valve is "sized at about two lanes" (66–67). It becomes: the account's five macOS slots are shared by all of its CI, a `test.yml` run holds one, citing this spec, and the valve's two dispatch tickets take at most two of the five, leaving three to pull-request, push and scheduled CI. The passage on consolidating the two jobs (83–85) goes, because the one-job case is the design. The sentences that derive from two runs follow:
+    - **57** – "across both of its macOS jobs" drops the count.
+    - **121** – "a queue two runs wide" names GitHub's queue, five macOS jobs wide and shared.
+    - **124–132** – the heading and body say T is sized against what two tickets sustain, about twelve runs an hour, as measured.
+    - **338** – the `TBD_REMOTE_VERIFY_SLOTS` knob says that at 2 the valve's runs hold at most two of the five slots, and that T is sized against two tickets.
+    - **466** – "the two-run ceiling" names the remote ceiling.
+
+    N=2, the 300 s default and every other knob stay as they are.
   - **`docs/specs/2026-10-25-skip-swift-suite-for-non-code-prs-design.md:121`** – the rejected alternative "Gating Lint the same way – Lint takes about 3 minutes … A docs-only Lint skip would need a second, narrower rule for little gain". It must state that Lint has its own gate rather than this rule, citing this spec. Lint's macOS part reads a different set of files: the build, install and test tooling scripts its self-tests run. This rule's skip list would run those self-tests for every Swift change and skip them for script changes they cover.
   - **`docs/specs/2026-08-19-migration-identifier-scheme-design.md:126–129`** – "That job builds nothing — it runs on `macos-26`, installs swiftlint from Homebrew, and already carries … the Rust archive staleness check". The job still builds nothing and still carries that check, but on Linux, with SwiftLint from a pinned image, citing this spec.
+  - **`docs/specs/2026-09-23-release-pipeline-design.md:388`** – the account's macOS slots are "shared with `test.yml`'s two per run". They are shared with `test.yml`'s one per run and with Lint's macOS self-tests on the runs that need them, citing this spec.
+  - **`docs/specs/2026-10-07-flake-autofix-design.md:1776`** – a flake-fix pull request's own CI "draws the same two macOS jobs as any PR's `test.yml` run". It draws the `test` job, plus Lint's macOS self-tests when the change touches what they test, citing this spec.
 - **No edit, specs** – each only names the job, and stays true of the `Lint` check:
   - **`2026-10-25-skip-swift-suite-for-non-code-prs-design.md`, lines 13, 63 and 102** – "Lint and the Linux jobs run on every PR as before", "runs in the Lint job. Lint is never skipped", "its Lint job fails". The `Lint` check runs on every pull request, and the harness line 63 names runs in `Lint on Linux`, which nothing skips.
   - **`2026-09-04-quiet-pass-stall-watchdog-design.md:228`** – "the last step of the `lint` job, on macOS because …". It stays the last step of Lint's macOS job, on macOS for the same reason.
@@ -437,7 +467,7 @@ The edits:
   - The valve dispatches `test.yml` and judges the result from the `test` job's xUnit artifacts.
   - `failed_job_names` names whatever jobs failed.
   - The tests use "Lint" only as fixture data for that function.
-  - Only the docstring changes, as listed above.
+  - Only text changes, as listed above: docstrings and one message in `remote_verify.py`, and two comments in `test-remote-verify.py`. The message keeps the words the tests assert on, "outside the test passes".
 - **`scripts/nightly-flake-stress.sh` and `scripts/nightly-flake-stress.test.sh`** – no change. They parse the `scripts/ci/watched-test-pass.sh` invocations of the `test` job. No line of the `lint` job starts with that path; its watchdog step runs `watched-test-pass.test.sh`.
 - **`scripts/ci/swift-suite-needed.test.sh`** – no logic change. Its drift and wiring checks read the `test` and `changes` jobs and `test.yml`'s top-level settings. The `lint:` jobs it mentions are inside its fixtures. Only its header comment changes, as listed above.
 - **The flake fixer** – no change.
@@ -448,9 +478,11 @@ The edits:
 
 ## Testing
 
-All in `scripts/ci/lint-macos-needed.test.sh`, in the style of `swift-suite-needed.test.sh` and `phone-parts-needed.test.sh`. It uses scratch git repositories, one case per branch, and every guard is mutation-checked: each case runs against the code and against a copy with the guard removed.
+Two harnesses, both run by `lint-linux` on every pull request, and the change's own pull request.
 
-- **The rule on a pull request, through `--classify` and scratch repositories:**
+`scripts/ci/lint-macos-needed.test.sh` holds the gate's cases, in the style of `swift-suite-needed.test.sh` and `phone-parts-needed.test.sh`. It uses scratch git repositories, one case per branch, and every guard is mutation-checked: each case runs against the code and against a copy with the guard removed, and a mutation whose text does not occur exactly once in its file fails the run. `lint-linux` runs it under bash 5, and `lint-macos` under Apple's bash 3.2.
+
+- **The rule, through `--classify`:**
   - docs only, false;
   - a Swift file under `Sources/TBDApp/`, false;
   - `.github/workflows/test.yml`, false;
@@ -459,24 +491,39 @@ All in `scripts/ci/lint-macos-needed.test.sh`, in the style of `swift-suite-need
   - a text-read file (`docs/updating.md`, `Package.swift`), true;
   - a bash 3.2 input (`.github/workflows/flake-fixer.yml`, `scripts/ci/swift-suite-needed.sh`), true;
   - `lint.yml` and the gate's own files, true;
+  - one input among paths that are none, true;
+  - an empty input or one of blank lines, true; an unterminated last entry, judged; NUL-separated input, read as NUL-separated.
+- **The rule on a pull request, in scratch repositories with rename detection on:**
+  - docs only, false; a harness change, true;
   - a rename of an input into `docs/`, true;
   - an empty diff, true;
-  - an unresolvable base, true.
+  - a `BASE_REF` that is empty or does not resolve, true;
+  - a `git diff` that prints a path that is no input and then fails, true;
+  - a change that lands on the base after the pull request forked, not counted;
+  - a stacked pull request, judged against its own base;
+  - the merge commit a `pull_request` run checks out, false for a docs-only pull request.
 - **The rule on a push, in scratch repositories with `PUSH_BEFORE`, `PUSH_AFTER` and `PUSH_FORCED` set:**
   - a push that changes an input, true;
   - a push that changes none, false;
   - a push of several commits, where only an earlier commit changes an input, true;
+  - a push that moves an input into `docs/`, true;
   - an all-zeros `PUSH_BEFORE`, true;
-  - a `PUSH_BEFORE` that does not resolve, true;
+  - a `PUSH_BEFORE` that is empty or does not resolve, true;
+  - a `PUSH_BEFORE` that is a branch name or an abbreviated commit name, true;
+  - a `PUSH_AFTER` that does not resolve, true;
   - a forced push, true, even when no input changed;
-  - an empty range, true.
+  - a `PUSH_FORCED` that is neither `true` nor `false`, true;
+  - an empty range, true;
+  - a `git diff` that prints a path that is no input and then fails, true.
 - **Every other case:**
   - a `schedule` event, true;
   - a `workflow_dispatch` event, true;
-  - an unknown event, true;
+  - an unknown, empty or unset event, true;
   - an unwritable step summary, true;
+  - no scratch directory for the paths, true;
   - the answer written once and last;
-  - an unknown argument, 64.
+  - an unknown argument, or an extra argument to any mode, 64 with nothing written;
+  - `--list-inputs` prints the list.
 - **The verdict, through `NEEDS` fixtures:**
   - Passes:
     - Linux and macOS success.
@@ -486,20 +533,26 @@ All in `scripts/ci/lint-macos-needed.test.sh`, in the style of `swift-suite-need
     - macOS skipped with an empty answer;
     - macOS skipped with `true`;
     - macOS skipped after a failed gate that answered `false`;
+    - macOS skipped on a gate answer that is not exactly the string `false`;
     - macOS cancelled;
     - macOS failed;
     - Linux failed;
     - Linux skipped;
     - a fourth job in `NEEDS`, or one of the three missing;
-    - `NEEDS` not a JSON object;
+    - `NEEDS` not one JSON object;
     - no `jq`.
+  - The step summary names the decision and each job.
 - **The drift check:**
-  - On the real tree it gathers exactly the input list.
-  - Mutations fail it:
+  - On the real tree it finds nothing missing, and gathers exactly the input list.
+  - Mutations on a copy of the tree fail it, naming the path:
     - a harness that runs a new script;
-    - a harness that reads a new repository file through `$REPO_ROOT/`;
+    - a script a harness runs that loads a new library;
+    - `restart.sh` naming a new script, and `remote-verify.sh` naming a new Python file;
+    - a harness that reads a new repository file through `$REPO_ROOT/`, `$HERE/../`, `"$REPO_ROOT"/`, `"${REPO_ROOT}"/`, `"$HERE"/../` or `"${HERE}"/../`;
     - a new entry in flake-bash32's `MACOS_SCRIPTS`;
-    - a `lint-macos` step that runs a stop.
+    - flake-bash32 reading a second workflow through `$ROOT/`, or running a new helper through `$HERE/`.
+  - Controls pass: a script named only in a comment, and a library that names a file through `$REPO_ROOT/`.
+  - The canary and its harness run in `lint-linux`, so neither is a root and neither is a macOS input.
 - **The wiring, pinned as written** – no fixture can evaluate a GitHub expression, so the harness checks the lines themselves:
   - `lint-macos`'s `needs: changes` and its exact `if:`;
   - the verdict job's `needs:` list, its `if: ${{ always() }}`, `if: ${{ always() }}` on each of its steps, and its `--verdict` command;
@@ -509,17 +562,38 @@ All in `scripts/ci/lint-macos-needed.test.sh`, in the style of `swift-suite-need
   - no `paths:` filter, and the four triggers, with `push` limited to `main`;
   - the concurrency group keyed by pull request number or else by `github.run_id`, and `cancel-in-progress` only for pull requests;
   - `!cancelled()` on every check step in the two part jobs;
-  - exactly one job across `.github/workflows/` named `Lint`, in `lint.yml`, and no other job keyed or named `lint` in any case.
-- **The SwiftLint canary:**
-  - On the fixture tree, every custom rule fires and every negative case stays quiet.
-  - Mutations fail it:
-    - a fixture removed, naming the rule;
-    - a custom rule added to a config without a fixture;
-    - the image run with `SWIFTLINT_DISABLE_SOURCEKIT=1`.
-- **The change's own pull request:**
-  - Its run must show `lint.yml`'s four jobs, the gate answering `true` (the pull request changes `lint.yml`), `lint-macos` running, and `Lint` passing.
-  - It must show `test.yml` with no `lint` job.
-  - Before it merges, the gate's `--classify` replays the 140 merged pull requests above and must pick the same 29.
+  - `lint-linux` with no `if:` and no `needs:`, running both gates' harnesses, the canary and the canary's harness, with neither canary step choosing its own SwiftLint;
+  - `lint-macos` running flake-bash32 and both gates' harnesses under `/bin/bash`;
+  - `lint-macos`'s shape, by allowlist: its keys, the checkout first, and every other step a `name:`, `if: ${{ !cancelled() }}` and one `run:` of `bash` or `/bin/bash` and a script path. Mutations fail it: a step's `env:` setting `BASH_ENV`, a step's `shell:`, a `working-directory:`, a step using a local action, an argument after the script, a multi-line `run:`, a job-level `env:` or `defaults:`, and a checkout of another ref;
+  - the workflow's top-level keys, exactly `name`, `on`, `concurrency`, `permissions`, `env` and `jobs`, with `SWIFTLINT_IMAGE` alone in `env:`. Mutations fail it: a top-level `BASH_ENV`, and a top-level `defaults:`;
+  - the `uv` step's `UV_SHA256`, 64 hex digits written in the workflow, and its `sha256sum -c` before the first line that unpacks or runs the download, with nothing piped into a shell. Mutations fail it: the check removed, the tarball unpacked before the check, the sha256 read from a variable outside the workflow, and an install script piped into `sh`;
+  - SwiftLint run with `--strict` from an image pinned by tag and digest;
+  - a `timeout-minutes` on every job, and no `continue-on-error` anywhere;
+  - exactly one job across `.github/workflows/` named `Lint`, in `lint.yml`, and no other job keyed or named `lint` in any case. Every file in the directory is read, at any indentation, quoted or not, in block or flow style, and the only lines allowed are `lint.yml`'s own `name: Lint`, the verdict's key and the verdict's name. An unchanged copy of the directory passes, as does a new workflow with a step named `Lint SQL migrations` and a job keyed `lint-extra`. A new workflow added to the copy fails it when it has a job named `Lint` at four-space indentation, under a quoted `"name"` key, or in a flow mapping; a job keyed `lint` with no name, or keyed `LINT` in a flow mapping; or a job named `'lint'`, quoted. So does the verdict renamed.
+
+`scripts/check-swiftlint-rules-fire.test.sh` holds the canary's cases. It runs the canary under the bash that runs the harness, so `/bin/bash` tests it under bash 3.2, and with whichever SwiftLint it is given: `lint-linux` gives it the workflow's image, and with neither variable set it takes the `swiftlint` on `PATH`. A case that changes the canary's inputs changes a copy of the configs and fixtures and passes it with `--repo-root`. The canary searches a copy for configs, except in the one case that makes the copy a git repository.
+- **Passes** – the checkout's configs and fixtures, listed as the configs git tracks; an unchanged copy, listed by a search; and that copy with configs under `.build` and `.claude`, which the search skips.
+- **Fails, naming the miss:**
+  - a fixture removed, naming its rule;
+  - a nested target's fixture removed, naming its config;
+  - a config in `Sources/TBDDaemon` that disables the custom rules, naming the planted line it silences;
+  - in a git repository, a tracked config in a folder below a test target with no fixture, naming it, while an untracked config there is left out;
+  - a root `child_config` and a nested `parent_config`, naming the key, and for the first quoting SwiftLint's "was not found. Ignoring";
+  - a custom rule added to the root config with no fixture;
+  - an unknown rule added to a nested config's `only_rules`, quoting SwiftLint's "is not a valid rule identifier";
+  - a rule added to a nested config's `only_rules` whose own `included:` keeps it out of that folder;
+  - a planted line that stops firing while its rule fires elsewhere;
+  - a nested config removed, naming the cast in its folder, and every nested config removed, naming the cast in each folder;
+  - a near-miss comment turned into code;
+  - SwiftLint run with `SWIFTLINT_DISABLE_SOURCEKIT=1`, quoting the skip;
+  - a SwiftLint that exits 1 with no report;
+  - config forms the canary does not read: a flow-style `only_rules`, a quoted `only_rules` key, and a config indented as a whole.
+- **Exits 2** – neither variable set, both set, a `SWIFTLINT_BIN` that does not exist, an unknown argument, and a `--repo-root` with no `.swiftlint.yml`.
+
+The change's own pull request:
+- Its run must show `lint.yml`'s four jobs, the gate answering `true` (the pull request changes `lint.yml`), `lint-macos` running, and `Lint` passing.
+- It must show `test.yml` with no `lint` job.
+- Before it merges, the gate's `--classify` replays the 140 merged pull requests above and must pick the same 30.
 
 ## Rollout
 
@@ -536,8 +610,9 @@ What to watch after the merge:
 
 ## Risks
 
-- **A SwiftLint without SourceKit passes a clean tree** – the canary fails unless every custom rule fires, and the digest pin keeps the image from changing under the check.
+- **A SwiftLint without SourceKit passes a clean tree** – the canary fails unless every rule fires under every config that names it, and the digest pin keeps the image from changing under the check.
 - **SourceKit on Linux classifies some future construct differently from Xcode's** – the custom rules' `match_kinds` would then differ. Parity rests on 26 planted cases and 2425 clean files. The canary catches a change in its planted cases. A difference in real code shows as a disagreement between CI and a developer's pre-push run.
+- **A rule's path patterns stop matching the real tree** – the canary checks each rule only at its fixtures' paths, at least one under each config that names it. It proves that SwiftLint's rule engine runs the custom rules and that each config's rules are wired to its folder, not that each rule's `included:` and `excluded:` patterns still match the real tree. An `included:` narrowed so that it misses a real target, or an `excluded:` that matches only the CI checkout's absolute path, passes the canary and silences the rule. Only review of the config change catches it.
 - **The image goes away or fails to pull** – `Lint` goes red, never green, and a re-run retries.
 - **`uv` stops offering 3.9, which is past end of life** – the install step fails red. Fall back to `ubuntu-24.04` with `actions/setup-python` 3.9.
 - **`ubuntu-latest` moves** – Ubuntu 26.04 brought uutils coreutils and sudo-rs. Every portable step passed on it. A later image that breaks a step turns `Lint` red on the next pull request, or on the scheduled run.
@@ -547,6 +622,8 @@ What to watch after the merge:
 - **A merge's self-test run goes red or gets no runner, and later merges change no input** – those merges show a green `Lint` on `main` while the self-tests' standing result there is red or missing. The red run stays visible on its own commit and in the Actions tab, and the scheduled run shows the result again within a day.
 - **The scheduled run gets no runner, or GitHub drops it** – what only that run can see goes unseen for another day. It shows as a failed or missing run under the `schedule` event, and the run after it tries again.
 - **A pull request that needs `lint-macos` still depends on a macOS runner** – this design cuts how often Lint needs one, not what happens when none comes.
+- **Changing a pull request's base does not re-run `Lint`** – with no `types:` given, a `pull_request` workflow runs on `opened`, `synchronize` and `reopened`. A change of base is an `edited` event, so a retargeted pull request keeps a verdict judged against its old base until its next push. The push rule on `main` judges every merge again, by what it brought. `phone.yml` has the same property.
+- **A branch cut before `lint.yml` existed** – a run uses the workflow files at its event's commit, and for `pull_request` that is the merge commit of the head into the base. A pull request based on `main` therefore runs `lint.yml` from its next push or reopening, even when its head predates the file. A stacked pull request whose base branch also predates it has no `lint.yml` in that merge commit, so it gets no `Lint` until it is restacked onto a base that has one. Retargeting it to `main` is an `edited` event and starts nothing, so until its next push it shows `Lint` as expected and never reported.
 
 ## Not verified in the trial
 
@@ -554,19 +631,19 @@ What to watch after the merge:
 - **The planted-tree comparison was local.** It used SwiftLint 0.65.1 on a Mac, not on the `macos-26` runner image.
 - **`SWIFTLINT_DISABLE_SOURCEKIT` was tested locally only.** It ran with the macOS binary on one planted file, not in the image.
 - **The migration-harness fix was checked on macOS only on fixture cases** (106 of 106). Three cases read the real tree and need a git checkout with `origin/main`; they pass on Linux.
-- **New pieces were not run.** The gate, the verdict, the drift check with its path-literal rule, the canary and `lint.yml` itself are designs. The trial ran the steps they wrap.
-- **The 29-of-140 share is a replay.** It replays merged pull requests' file lists, not runs. The run-mix figure of about 84 applies that share to runs, and it leaves out pull requests based on another branch.
+- **The trial did not run the new pieces.** It ran the steps they wrap, not the gate, the verdict, the drift check with its path-literal rule, the canary, the two new harnesses or `lint.yml` itself. The harnesses run the new pieces against fixtures, and the change's own pull request is the first run of any of them on a runner, so `lint-linux`'s time is an estimate (see "Elsewhere").
+- **The 30-of-140 share is a replay.** It replays merged pull requests' file lists, not runs. The run-mix figure of about 86 applies that share to runs, and it leaves out pull requests based on another branch.
 - **GitHub behaviour is as documented, not observed.** This covers:
   - a waiting run replaced by a newer one in its concurrency group;
   - the failure notification for a scheduled run going to whoever last changed the cron line;
   - delayed and dropped scheduled runs;
   - skip-CI instructions in a commit message starting no push run.
 - **Runner supply at 09:30 UTC is unknown.** From 2026-11-20 to 2026-12-10 every `Test` job that got no runner queued between 14:00 and 05:00 UTC. The repository queued almost no macOS jobs between 06:00 and 14:00 UTC, so the data cannot say whether a runner is easier to get at 09:30.
-- **CodeRabbit's SwiftLint detection.** `.coderabbit.yaml` relies on CodeRabbit skipping SwiftLint when a workflow already runs it. Whether it recognises a SwiftLint run through `docker run` is not known. If CodeRabbit starts posting SwiftLint findings, that comment's premise needs revisiting.
+- **Whether CodeRabbit runs SwiftLint itself.** `.coderabbit.yaml` has no `tools.swiftlint` block, and its comment claims only that CI owns SwiftLint. Whether CodeRabbit runs its own SwiftLint when a workflow runs SwiftLint through `docker run` is not known. Any SwiftLint findings it posts come from its own run, and `Lint` stays the check that blocks a merge.
 
 ## Rejected alternatives
 
-- **The four jobs inside `test.yml`** – the macOS job would run for 32 of the 140 pull requests instead of 29, because every edit to `test.yml` changes the file that defines the job. A remote verification dispatch of `test.yml` would spend two macOS jobs. And `test.yml` cancels in-progress runs on `main` too, so an `always()` verdict would turn every superseded `main` run's `Lint` red, and the push that run was judging would be judged by nobody.
+- **The four jobs inside `test.yml`** – the macOS job would run for 33 of the 140 pull requests instead of 30, because every edit to `test.yml` changes the file that defines the job. A remote verification dispatch of `test.yml` would spend two macOS jobs. And `test.yml` cancels in-progress runs on `main` too, so an `always()` verdict would turn every superseded `main` run's `Lint` red, and the push that run was judging would be judged by nobody.
 - **Bash 3.2 built on Linux** – a trial built GNU bash 3.2.57 on the runner and bound it over `/bin/bash`. It passed 34 of 34 flake-bash32 checks and 139 of 139 suite-gate cases, and it is still the weaker proof:
   - **It needs root** – binding over `/bin/bash` needs a private mount namespace (`sudo unshare --mount`). The flake fixer's steps re-exec `/bin/bash` by absolute path, so pointing `FLAKE_BASH32` at the built binary leaves one mutation case running under bash 5 (33 of 34).
   - **sudo-rs ignores `-E`** – Ubuntu 26.04's `sudo` is sudo-rs, which drops the environment, so every input has to be passed as an argument.
@@ -576,10 +653,10 @@ What to watch after the merge:
 - **SwiftLint's standalone Linux binaries** – the release's `swiftlint-static` skips the custom rules and `statement_position`: 1 violation of 26 on the planted tree, and a pass on a clean one. In SwiftSyntax mode it crashes ("SourceKit is disabled by configuration"). The release's dynamic binary needs `libxml2.so.2`, which Ubuntu 26.04 does not ship.
 - **The macOS self-tests on every push to `main`** – the gate would answer `true` for a push without reading its diff, as the two existing gates do.
   - **What it would add** – an input the drift check cannot see, or a runner-image change, would show red at the merge that meets it, instead of at the scheduled run within a day.
-  - **What it would cost** – a macOS job on every merge. Over the 368 runs above, every one of the 109 pushes would run the self-tests instead of about 23, so Lint would spend about 171 macOS jobs (40.6 + 109 + 21) instead of about 84. A push whose job gets no runner leaves a red `Lint` on `main` that nothing requires anyone to re-run.
+  - **What it would cost** – a macOS job on every merge. Over the 368 runs above, every one of the 109 pushes would run the self-tests instead of about 23, so Lint would spend about 172 macOS jobs (42 + 109 + 21) instead of about 86. A push whose job gets no runner leaves a red `Lint` on `main` that nothing requires anyone to re-run.
   - **Why not** – a merge that changes no input cannot change the self-tests' result. Most of those runs would repeat a known answer, to catch sooner what the scheduled run catches within a day.
 - **The macOS self-tests only nightly** – a pull request that breaks an installer or the test fence would merge green, and `main` would learn a day later, after the author had moved on. The self-tests exist to stop that at review.
 - **A skip list for the gate** – it would have to name every path the self-tests do not read, which is nearly the whole repository, and it would run the macOS job for every new top-level file. The self-tests' inputs are a small, gatherable set, and the drift check keeps an input list complete.
-- **One gated macOS job per harness group** – a pull request touching two groups would take two macOS runners. The installer harnesses dominate both the time (416 of about 600 s) and the share: 22 of the 25 pull requests that change a self-test input change an installer input. Splitting saves little.
+- **One gated macOS job per harness group** – a pull request touching two groups would take two macOS runners. The installer harnesses dominate both the time (416 of about 600 s) and the share: 26 of the 28 pull requests that change a self-test input change an installer input. Splitting saves little.
 - **One gate for Lint and the Swift suite** – the two read different files. A single rule would either run Lint's macOS self-tests for every Swift change or skip them for the script changes they cover.
 - **Moving the Swift suite to Linux** – out of scope. The suite exercises AppKit and Darwin APIs, and where it runs is a separate decision.

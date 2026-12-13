@@ -377,7 +377,9 @@ custom_rules:
     name: "No TBDDaemonLib import in TBDAppTests or TestSupport"
     # SwiftPM's import check in CI's build step holds this boundary for both
     # targets too, but only best-effort: it can skip a target without a
-    # message. This rule also holds it in the lint job and the pre-push hook.
+    # message. This rule also holds it in CI, where the `Lint` workflow's
+    # `Lint on Linux` job runs the pinned SwiftLint image, and in the pre-push
+    # hook, which runs the developer's Homebrew `swiftlint`.
     # included/excluded HERE take REGEX (not glob), matched against file path.
     included:
       - "Tests/(TBDAppTests|TestSupport)/.*\\.swift"
@@ -408,7 +410,7 @@ custom_rules:
     # .swiftlint.yml run this rule only because their `only_rules:` names it,
     # so a new target needs that entry too.
     included:
-      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport)/.*\\.swift"
+      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport|TerminalCorpus)/.*\\.swift"
     excluded:
       # THE HELPER: the one file that mints, clears and unlinks a suite.
       - "/Tests/TestSupport/UserDefaultsTestSupport\\.swift"
@@ -463,7 +465,7 @@ custom_rules:
     # nested .swiftlint.yml run this rule only because their `only_rules:`
     # names it, so a new target needs that entry too.
     included:
-      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport)/.*\\.swift"
+      - "/Tests/(?:TBD\\w*Tests|TestSupport|DaemonTestSupport|TerminalCorpus)/.*\\.swift"
     # The test host catches SIGPIPE with a handler installed when the bundle
     # loads (Tests/TestProcessDefaults/SIGPIPEHandler.c). A test that sets the
     # disposition replaces that handler for every suite in the process, and

@@ -82,7 +82,8 @@ test_dry_run_removes_nothing() {
 test_days_override_widens_keep_window() {
   local base; base="$(mktmpd)"
   mkdir -p "$base/-agedays"; : > "$base/-agedays/f"
-  touch -t "$(date -r "$(( $(date +%s) - 5*86400 ))" +%Y%m%d%H%M.%S)" "$base/-agedays/f"   # ~5 days old
+  # ~5 days old. perl formats the instant because `date -r <epoch>` is BSD-only.
+  touch -t "$(perl -MPOSIX -e 'print strftime("%Y%m%d%H%M.%S", localtime($ARGV[0]))' "$(( $(date +%s) - 5*86400 ))")" "$base/-agedays/f"
   local kept; kept="$(SWEEP_BASE="$base" SWEEP_LSOF_CMD="$LSOF_NO_MATCH" SWEEP_DAYS=7 bash "$HERE/sweep-scratchpads.sh" --dry-run 2>&1)"
   assert_contains "5-day file kept when window is 7 days" "$kept" "KEEP recent -agedays"
   local swept; swept="$(SWEEP_BASE="$base" SWEEP_LSOF_CMD="$LSOF_NO_MATCH" SWEEP_DAYS=3 bash "$HERE/sweep-scratchpads.sh" --dry-run 2>&1)"

@@ -1,0 +1,19 @@
+// SwiftLint canary fixture, never compiled: it breaks lint rules on purpose,
+// and its .fixture suffix keeps every Swift tool in this repository away from
+// it. scripts/check-swiftlint-rules-fire.sh lints it as
+// Tests/TestSupport/CanaryTests.swift, under that folder's nested config.
+import Foundation
+import TBDDaemonLib // canary: fires no_daemon_import_in_app_tests
+import Testing
+
+func canary() {
+    _ = TestClock() // canary: fires no_polling_test_clock
+    _ = UserDefaults(suiteName: "canary") // canary: fires no_raw_userdefaults_suite
+    signal(SIGPIPE, SIG_IGN) // canary: fires no_sigpipe_disposition_in_tests
+    // The root config runs force_cast and this folder's only_rules leaves it
+    // out, so the cast stays quiet only while this folder's config applies.
+    let value: Any = 1
+    _ = value as! Int // canary: quiet
+}
+
+@Test(.timeLimit(.minutes(1))) func canaryTimeLimit() {} // canary: fires no_literal_time_limit_in_fast_pass

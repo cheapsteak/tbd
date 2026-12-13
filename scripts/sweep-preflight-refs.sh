@@ -64,10 +64,11 @@
 #
 # HOW WIDE THAT WINDOW REALLY IS. Not seconds. Runner pickup measured at 3s at
 # p90 on an idle account, but the valve fires precisely when the local machine is
-# at capacity, and past roughly two concurrent runs everything queues on GitHub's
-# side — five concurrent macOS jobs per account, two per `test.yml` run. The
-# realistic dispatch → checkout window is minutes, which is why "the age guard
-# plus a short grace period" was not a sufficient bound on its own.
+# at capacity, and once the account's five concurrent macOS jobs are taken — one
+# per `test.yml` run, shared with all of the account's other CI — everything
+# queues on GitHub's side. The realistic dispatch → checkout window is minutes,
+# which is why "the age guard plus a short grace period" was not a sufficient
+# bound on its own.
 #
 # WHAT A DELETED-TOO-EARLY REF ACTUALLY COSTS. The run fails at
 # `actions/checkout`, produces no results artifact, and the driver treats a

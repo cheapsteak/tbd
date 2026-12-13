@@ -209,10 +209,11 @@
 # `scripts/swift-safe` to give up its place in the queue after
 # `TBD_REMOTE_VERIFY_YIELD_SECONDS` (default 300) and answer 76. The threshold
 # measures QUEUE time, never run time, so a yield discards nothing — a wait that
-# never acquired the slot has compiled nothing. 300 is sized against remote
-# capacity rather than impatience: two hours of sampled contention put T=60 at
-# ~28 trips an hour against a remote that sustains ~12 runs an hour, while T=300
-# fires four or five times, on the tail this valve exists for.
+# never acquired the slot has compiled nothing. 300 is sized against what the
+# valve's two dispatch tickets sustain rather than impatience: two hours of
+# sampled contention put T=60 at ~28 trips an hour against two tickets that
+# sustain ~12 runs an hour, while T=300 fires four or five times, on the tail
+# this valve exists for.
 #
 # OFF, THE BOUND IS CLEARED RATHER THAN LEFT ALONE, and that is what makes
 # "off" mean the pre-valve behavior exactly. `TBD_SWIFT_QUEUE_YIELD_SECONDS` is

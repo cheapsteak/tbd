@@ -385,9 +385,11 @@ would not have been retried until the next push.
   "built by `release.yml` in this repository". An `--auto` run requires it;
   a manual run without `gh` settles for the checksum and says so.
 - **macOS runner capacity.** GitHub allows five concurrent macOS jobs per
-  account, shared with `test.yml`'s two per run and with the remote
-  verification valve. The release job adds one per commit that passes on
-  `main`. Minutes are free on a public repository.
+  account, shared with `test.yml`'s one per run, with Lint's macOS
+  self-tests on the runs that need them
+  ([`2026-12-12-lint-off-macos-design.md`](2026-12-12-lint-off-macos-design.md)),
+  and with the remote verification valve. The release job adds one per
+  commit that passes on `main`. Minutes are free on a public repository.
 - **Latency.** A download is available only after `Test` passes and
   `release-build` finishes. A cold release build on the runner is
   unmeasured. With the release source, the check compares against the

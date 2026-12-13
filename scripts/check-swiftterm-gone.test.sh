@@ -4,7 +4,7 @@
 # ZERO BUILDS, AND IT NEVER READS THE REAL TREE. Every case makes a small git
 # repository under one scratch directory, writes a few files into it, stages
 # them (git grep searches tracked files only) and runs the check against it
-# with `--repo-root`. The `lint` job runs the check on the real tree.
+# with `--repo-root`. `Lint on Linux` runs the check on the real tree.
 #
 # EVERY ALLOWLIST ENTRY HAS A NEAR MISS. Each entry is shown to pass, and then
 # one or more lines or paths a character or a word away from it are shown to

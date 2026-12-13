@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# The SwiftLint canary: it fails unless every custom SwiftLint rule fires.
+# Design: docs/specs/2026-12-12-lint-off-macos-design.md, "SwiftLint on Linux".
+#
+# WHY IT EXISTS. SwiftLint runs this repository's custom regex rules through
+# SourceKit. A SwiftLint that cannot load SourceKit skips all of them with a
+# warning and lints on, so a clean tree passes. The canary lints a tree in
+# which every custom rule has something to find, and fails unless each finds it.
+#
+# WHAT IT LINTS. A scratch tree, built at run time from:
+#   - every .swiftlint.yml in the repository, copied unchanged to its own path,
+#     because SwiftLint applies a config in any folder to the files under it.
+#     A checkout lists its tracked configs; any other root is searched, with
+#     .build, .git and .claude skipped. Each rule is tested as written, and a
+#     rule or a config added with no fixture fails here;
+#   - every *.swift.fixture under scripts/swiftlint-rule-fixtures/, placed at
+#     the path it mirrors with `.fixture` dropped (Sources/TBDApp/Canary.swift,
+#     Tests/TBDDaemonTests/CanaryTests.swift, …), because the rules' `included:`
+#     patterns and the nested configs choose files by path.
+# The fixtures end in `.fixture` so that no Swift tool reads them where they
+# live: not SwiftPM, not the root lint, and not the pre-push hook, which lints
+# every changed `.swift` file by name and so ignores the root config's scope.
+#
+# WHAT MUST HOLD. A file is governed by the config in its nearest folder. It
+# exits 1, naming each miss, unless:
+#   - every rule a config names fires on a fixture that config governs. A
+#     config names the keys of its `custom_rules` and the entries of its
+#     `only_rules`;
+#   - every fixture line marked `canary: fires <rule>` fires that rule;
+#   - every fixture line marked `canary: quiet`, a negative case, fires nothing.
+#     Every nested fixture holds an `as!` cast marked quiet: the root config
+#     runs force_cast and each nested `only_rules` leaves it out, so the cast
+#     fires if its folder's config stops applying;
+#   - every config governs at least one `fires` line;
+#   - every config is one this reader understands: `custom_rules` and
+#     `only_rules` written as block YAML, unquoted at column 0, and no
+#     `child_config` or `parent_config`, which name files the canary neither
+#     copies nor reads;
+#   - SwiftLint exits 0 or 2 (2 is "serious violations found") with a JSON
+#     report, and its log carries no "Skipping enabled rule", no "was not
+#     found. Ignoring" (a config it could not load) and no "is not a valid rule
+#     identifier".
+#
+# WHAT IT DOES NOT PROVE. It checks each rule at one path per config. It shows
+# that SwiftLint's rule engine runs the custom rules and that every config's
+# rules are wired to its folder, not that each rule's `included:` and
+# `excluded:` patterns still match the real tree: a narrowed `included:` that
+# misses a real target, or an `excluded:` that matches only the CI checkout's
+# absolute path, passes here.
+#
+# WHICH SWIFTLINT. Exactly one of these must be set:
+#   - SWIFTLINT_IMAGE – an image reference with tag and digest. CI sets it, and
+#     the canary runs the image as the lint step does: the tree mounted at its
+#     own path and used as the working directory, the image's entrypoint
+#     `swiftlint`.
+#   - SWIFTLINT_BIN – a local swiftlint, for a developer's Mac:
+#       SWIFTLINT_BIN="$(command -v swiftlint)" bash scripts/check-swiftlint-rules-fire.sh
+# Both get the same arguments: --strict, --no-cache so that SwiftLint writes
+# nothing outside the scratch tree, and --reporter json. SWIFTLINT_DISABLE_SOURCEKIT,
+# when set, reaches SwiftLint either way; the harness sets it to show the
+# canary failing.
+#
+# Usage: scripts/check-swiftlint-rules-fire.sh [--repo-root DIR]
+# --repo-root reads the configs and fixtures under DIR instead of this
+# checkout. Exit 0 when everything holds, 1 when anything does not, 2 when the
+# arguments or the environment are wrong. Needs bash 3.2 or later, python3 3.9
+# or later, and docker or a local swiftlint. Harness:
+# scripts/check-swiftlint-rules-fire.test.sh.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$HERE/.."
+
+die() {
+  echo "check-swiftlint-rules-fire: $*" >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo-root)
+      [ $# -ge 2 ] || die "--repo-root needs a directory"
+      REPO="$2"
+      shift 2
+      ;;
+    *)
+      die "unknown argument: $1 (usage: scripts/check-swiftlint-rules-fire.sh [--repo-root DIR])"
+      ;;
+  esac
+done
+
+FIXTURES="$REPO/scripts/swiftlint-rule-fixtures"
+[ -f "$REPO/.swiftlint.yml" ] || die "no .swiftlint.yml in $REPO"
+[ -d "$FIXTURES" ] || die "no fixture tree at $FIXTURES"
+command -v python3 >/dev/null 2>&1 || die "python3 is not on PATH"
+
+bin="${SWIFTLINT_BIN:-}"
+image="${SWIFTLINT_IMAGE:-}"
+if [ -n "$bin" ] && [ -n "$image" ]; then
+  die "SWIFTLINT_BIN and SWIFTLINT_IMAGE are both set; set one"
+elif [ -n "$bin" ]; then
+  # Absolute, because SwiftLint runs from inside the scratch tree.
+  case "$bin" in
+    /*) ;;
+    */*) bin="$PWD/$bin" ;;
+    *) bin="$(command -v "$bin")" || die "SWIFTLINT_BIN=$SWIFTLINT_BIN is not on PATH" ;;
+  esac
+  [ -x "$bin" ] || die "SWIFTLINT_BIN=$SWIFTLINT_BIN is not an executable"
+  echo "SwiftLint: $bin"
+elif [ -n "$image" ]; then
+  command -v docker >/dev/null 2>&1 || die "SWIFTLINT_IMAGE is set but docker is not on PATH"
+  echo "SwiftLint: docker image $image"
+else
+  die "set SWIFTLINT_IMAGE to run the pinned image (CI), or SWIFTLINT_BIN to a local swiftlint, e.g. SWIFTLINT_BIN=\"\$(command -v swiftlint)\""
+fi
+
+tmp="${TMPDIR:-/tmp}"
+WORK="$(mktemp -d "${tmp%/}/swiftlint-canary.XXXXXX")" || die "cannot make a scratch directory under $tmp"
+trap 'rm -rf "$WORK"' EXIT
+# The lint root. SwiftLint's report and log are written beside it, not in it.
+TREE="$WORK/tree"
+mkdir "$TREE" || die "cannot make $TREE"
+
+# Every SwiftLint config under $REPO, one relative path per line. A checkout
+# lists its tracked configs, so a dependency checkout or an agent's worktree
+# inside it is never read; any other root is searched, skipping the same.
+if top="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" &&
+  [ "$(cd "$top" && pwd -P)" = "$(cd "$REPO" && pwd -P)" ]; then
+  configs="$(git -C "$REPO" ls-files -- ':(glob)**/.swiftlint.yml')" || die "git cannot list the configs in $REPO"
+  listed="tracked in the checkout"
+else
+  configs="$(cd "$REPO" && find . \( -name .build -o -name .git -o -name .claude \) -prune -o -type f -name .swiftlint.yml -print)" ||
+    die "cannot search $REPO for configs"
+  listed="found by searching $REPO"
+fi
+count=0
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  rel="${rel#./}"
+  mkdir -p "$TREE/$(dirname "$rel")" || die "cannot copy $rel"
+  cp "$REPO/$rel" "$TREE/$rel" || die "cannot copy $rel"
+  count=$((count + 1))
+done <<< "$configs"
+echo "SwiftLint configs: $count, $listed"
+while IFS= read -r fixture; do
+  rel="${fixture#"$FIXTURES"/}"
+  rel="${rel%.fixture}"
+  mkdir -p "$TREE/$(dirname "$rel")" || die "cannot place $rel"
+  cp "$fixture" "$TREE/$rel" || die "cannot place $rel"
+done < <(find "$FIXTURES" -type f -name '*.swift.fixture')
+# Readable by whichever user the image runs SwiftLint as.
+chmod -R a+rX "$WORK" || die "cannot open $WORK to the container"
+
+args=(--strict --no-cache --reporter json)
+rc=0
+if [ -n "$bin" ]; then
+  (cd "$TREE" && "$bin" "${args[@]}") > "$WORK/report.json" 2> "$WORK/swiftlint.log" || rc=$?
+else
+  # `-e NAME` with no value passes NAME only when it is set here.
+  docker run --rm -v "$TREE:$TREE" -w "$TREE" -e SWIFTLINT_DISABLE_SOURCEKIT \
+    "$image" "${args[@]}" > "$WORK/report.json" 2> "$WORK/swiftlint.log" || rc=$?
+fi
+
+python3 - "$TREE" "$WORK/report.json" "$WORK/swiftlint.log" "$rc" <<'PY'
+import json
+import os
+import re
+import sys
+
+tree, report_path, log_path, rc = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+real_tree = os.path.realpath(tree)
+failures = []
+
+
+def relative(path):
+    if not os.path.isabs(path):
+        path = os.path.join(tree, path)
+    return os.path.relpath(os.path.realpath(path), real_tree)
+
+
+def fixture_name(path):
+    return "scripts/swiftlint-rule-fixtures/" + path + ".fixture"
+
+
+def config_name(directory):
+    return os.path.join(directory, ".swiftlint.yml")
+
+
+# The two keys a config names rules under, read line by line: SwiftLint's
+# configs here are plain block YAML. A form this reader does not know fails
+# the run rather than reading as "no rules", and so does a key that names
+# another config file, which the canary neither copies nor reads.
+SECTIONS = ("custom_rules", "only_rules")
+UNFOLLOWED = ("child_config", "parent_config")
+TOP = re.compile(r"([A-Za-z_][\w-]*)\s*:(.*)$")
+KEY = re.compile(r"""(['"]?)([A-Za-z_]\w*)\1\s*:\s*(#.*)?$""")
+ITEM = re.compile(r"""-\s+(['"]?)([A-Za-z_]\w*)\1\s*(#.*)?$""")
+# Any use of those names as a key: quoted or not, indented or not, or inside a
+# flow mapping.
+KEY_USE = re.compile(r"""(?:^|[{,])\s*(['"]?)(%s)\1\s*:""" % "|".join(SECTIONS + UNFOLLOWED))
+
+
+def named_rules(path):
+    names, section, entry_indent = [], None, None
+    rel_path = relative(path)
+    with open(path, encoding="utf-8") as config:
+        for number, raw in enumerate(config, 1):
+            text = raw.rstrip("\n")
+            body = text.strip()
+            if not body or body.startswith("#") or body == "---":
+                continue
+            where = "%s:%d" % (rel_path, number)
+            indent = len(text) - len(text.lstrip(" "))
+            use = KEY_USE.search(text)
+            if use and use.group(2) in UNFOLLOWED:
+                failures.append("%s: %s names a config file this canary neither copies nor reads; "
+                                "teach the canary to follow it first" % (where, use.group(2)))
+            # The one form read: the key unquoted at column 0, opening a block.
+            top = TOP.match(text)
+            if top and top.group(1) in SECTIONS:
+                section, entry_indent = None, None
+                value = top.group(2).strip()
+                if value and not value.startswith("#"):
+                    failures.append("%s: %s is read as a block, and this canary cannot read %r"
+                                    % (where, top.group(1), value))
+                else:
+                    section = top.group(1)
+                continue
+            if use and use.group(2) in SECTIONS:
+                failures.append("%s: %s is written in a form this canary does not read: %r; "
+                                "write it unquoted at column 0" % (where, use.group(2), body))
+                continue
+            # Any other top-level key closes the section. YAML lets a block
+            # sequence sit at its key's own indent, so a `-` line at column 0
+            # under only_rules is an entry, not a key.
+            if indent == 0 and not (section == "only_rules" and body.startswith("-")):
+                section, entry_indent = None, None
+                continue
+            if section is None:
+                continue
+            # An entry sits at the indent of the section's first line; deeper
+            # lines are a custom rule's own settings.
+            if entry_indent is None:
+                entry_indent = indent
+            if indent != entry_indent:
+                continue
+            entry = (KEY if section == "custom_rules" else ITEM).match(body)
+            if entry:
+                names.append(entry.group(2))
+            else:
+                failures.append("%s: cannot read %r as a %s entry" % (where, body, section))
+    return names
+
+
+configs = {}
+fixtures = []
+for directory, subdirectories, files in os.walk(tree):
+    subdirectories.sort()
+    where = os.path.relpath(directory, tree)
+    where = "" if where == "." else where
+    if ".swiftlint.yml" in files:
+        configs[where] = named_rules(os.path.join(directory, ".swiftlint.yml"))
+    fixtures += sorted(os.path.join(where, f) for f in files if f.endswith(".swift"))
+if not configs.get(""):
+    failures.append(".swiftlint.yml names no custom rule, so there is nothing to check")
+
+
+def governing(path):
+    """The config SwiftLint applies to a file: the one in its nearest folder."""
+    return max((d for d in configs if d == "" or path.startswith(d + "/")), key=len)
+
+
+# How SwiftLint ran: its log, shown less its line per linted file and the
+# list of every rule identifier it prints after an unknown one, its exit
+# status and its report.
+with open(log_path, encoding="utf-8", errors="replace") as log:
+    log_lines = log.read().splitlines()
+with open(report_path, encoding="utf-8", errors="replace") as report:
+    report_text = report.read()
+listing = False
+for line in log_lines:
+    if line.startswith("Linting '") or (listing and re.match(r"\w+$", line)):
+        continue
+    listing = line.startswith("Valid rule identifiers:")
+    print("  swiftlint: " + line)
+if rc not in (0, 2):
+    failures.append("SwiftLint exited %d; 0 is a clean lint and 2 a lint with violations" % rc)
+try:
+    violations = json.loads(report_text)
+    if not isinstance(violations, list):
+        raise ValueError("not a list")
+except ValueError as error:
+    failures.append("SwiftLint's JSON report cannot be read (%s): %r" % (error, report_text[:200]))
+    violations = []
+# A skipped rule, a config SwiftLint could not load, and a rule name it does
+# not know each leave a lint that runs less than the configs say.
+WARNINGS = ("Skipping enabled rule", "was not found. Ignoring", "is not a valid rule identifier")
+for line in log_lines + report_text.splitlines():
+    if any(warning in line for warning in WARNINGS):
+        failures.append("SwiftLint warned: " + line.strip())
+
+# What SwiftLint found: the rules fired on each (fixture, line), and the
+# fixture of every firing of each rule.
+hits, fired = {}, {}
+for violation in violations:
+    if violation.get("file"):
+        path, rule = relative(violation["file"]), violation.get("rule_id")
+        hits.setdefault((path, violation.get("line")), []).append(rule)
+        fired.setdefault(rule, []).append(path)
+
+# The marked lines.
+MARK = re.compile(r"canary:\s*(?:fires\s+(\w+)|(quiet)\b)")
+planted, quiet = [], []
+for path in fixtures:
+    with open(os.path.join(tree, path), encoding="utf-8") as source:
+        for number, text in enumerate(source, 1):
+            mark = MARK.search(text)
+            if mark and mark.group(1):
+                planted.append((path, number, mark.group(1)))
+            elif mark:
+                quiet.append((path, number))
+
+# Each config's rules, with how often each fired under that config and in all.
+# A rule must fire under every config that names it.
+for directory in sorted(configs):
+    print(config_name(directory))
+    for rule in configs[directory]:
+        paths = fired.get(rule, [])
+        here = sum(1 for p in paths if governing(p) == directory)
+        print("  %-36s %2d here, %2d in all" % (rule, here, len(paths)))
+        if not here:
+            failures.append("%s fired on no fixture that %s governs" % (rule, config_name(directory)))
+for path, number, rule in planted:
+    if rule not in hits.get((path, number), []):
+        failures.append("%s:%d plants %s, which did not fire there" % (fixture_name(path), number, rule))
+for path, number in quiet:
+    rules = hits.get((path, number))
+    if rules:
+        failures.append("%s:%d is a negative case, and fired %s"
+                        % (fixture_name(path), number, ", ".join(sorted(rules))))
+for directory in sorted(configs):
+    if not any(governing(path) == directory for path, _, _ in planted):
+        failures.append("%s governs no `canary: fires` line; add a fixture under scripts/swiftlint-rule-fixtures/%s"
+                        % (config_name(directory), directory + "/" if directory else ""))
+
+if failures:
+    print("SwiftLint canary FAILED:")
+    for failure in failures:
+        print("  - " + failure)
+    sys.exit(1)
+rule_count = len({rule for names in configs.values() for rule in names})
+print("SwiftLint canary passed: %d configs naming %d rules, each rule fired under every config naming it, "
+      "%d planted lines fired, %d negative cases stayed quiet."
+      % (len(configs), rule_count, len(planted), len(quiet)))
+PY

@@ -54,18 +54,22 @@ have left and the one real build would have started immediately.
 ## Capacity, and why the valve is deliberately narrow
 
 GitHub bills nothing for standard runners on a public repository. A recent
-`test.yml` run reports `MACOS: total_ms: 0` across both of its macOS jobs, so
-minutes are not the constraint.
+`test.yml` run reports `MACOS: total_ms: 0`, so minutes are not the
+constraint.
 
 Concurrency is. GitHub caps **five concurrent macOS jobs** per account on the
-Free, Pro and Team plans — only Enterprise raises it, and the cap is shared
-across every repository the account owns. `test.yml` spends two macOS jobs per
-run, so the account sustains roughly **two concurrent runs** before everything
-else queues on GitHub's side.
+Free, Pro and Team plans — only Enterprise raises it, and the cap is shared by
+all of the account's CI, across every repository it owns. A `test.yml` run
+holds one of the five, its `test` job; Lint's macOS self-tests run in a
+workflow of their own, `lint.yml`, and only when a change touches what they
+test ([`2026-12-12-lint-off-macos-design.md`](2026-12-12-lint-off-macos-design.md)).
+Past five, every macOS job queues on GitHub's side.
 
-That ceiling decides the shape of this design. The valve is a pressure release
-sized at about two lanes, not a new home for the fleet. Most verification stays
-local, and the local queue keeps mattering.
+That shared ceiling is why the valve is a pressure release, not a new home for
+the fleet. It holds **two dispatch tickets**, so its runs take at most two of
+the five slots, and the other three stay with the account's pull-request, push
+and scheduled CI. Most verification stays local, and the local queue keeps
+mattering.
 
 Observed round-trip, measured across `test.yml` runs and their macOS jobs:
 
@@ -79,10 +83,6 @@ local run beats it easily. The trade is not speed but a ceiling: local is fast
 when uncontended and unbounded when it is not, with 30-minute lock timeouts and,
 in one measured session, a lane that waited over two hours across five attempts.
 Remote's worst observed run is 32 minutes.
-
-If the two macOS jobs per run are ever consolidated into one, the same account
-allowance sustains five concurrent runs instead of two. That is the cheapest
-capacity available and it is independent of everything else here.
 
 ## The mechanism
 
@@ -118,19 +118,20 @@ its value:
   that could not tell them apart would dispatch for a lane that has gone away.
 
 Because forty lanes run one uniform rule, the second pool is what prevents a
-stampede. Without it, every queued lane would dispatch at once into a queue two
-runs wide that TBD cannot observe, prioritize, or abandon.
+stampede. Without it, every queued lane would dispatch at once into GitHub's
+queue, five macOS jobs wide and shared with the account's other CI, which TBD
+cannot observe, prioritize, or abandon.
 
-**T is sized against remote capacity, not against impatience.** Sampling the
-lock every two seconds for two hours of ordinary fleet activity recorded 110
-queueing episodes with a peak wait of 84s at the median, 268s at p90, and 1790s
-at the maximum — a lane riding the lock's own timeout out. Remote sustains
-roughly two concurrent runs of about ten minutes, so about twelve runs an hour.
-Trip rates follow from the episode distribution: T=60 trips 28 times an hour and
-oversubscribes the valve more than twofold, T=180 trips 14, and T=300 trips
-between four and five. A lane that trips, finds no ticket, and returns to the
-local queue has spent its trip for nothing, so a threshold below capacity buys
-churn rather than relief. T=300 also selects the right episodes: it ignores the
+**T is sized against what two tickets sustain, not against impatience.**
+Sampling the lock every two seconds for two hours of ordinary fleet activity
+recorded 110 queueing episodes with a peak wait of 84s at the median, 268s at
+p90, and 1790s at the maximum — a lane riding the lock's own timeout out. Two
+tickets sustain two concurrent runs of about ten minutes, so about twelve runs
+an hour. Trip rates follow from the episode distribution: T=60 trips 28 times an
+hour and oversubscribes the valve more than twofold, T=180 trips 14, and T=300
+trips between four and five. A lane that trips, finds no ticket, and returns to
+the local queue has spent its trip for nothing, so a threshold that trips more
+often than two tickets can serve buys churn rather than relief. T=300 also selects the right episodes: it ignores the
 median wait entirely and fires on the tail this valve exists for.
 
 ## Returning the verdict
@@ -340,10 +341,12 @@ shipped default:
 
 - `TBD_REMOTE_VERIFY_YIELD_SECONDS` (300) — T, the queue time after which a lane
   stops waiting.
-- `TBD_REMOTE_VERIFY_SLOTS` (2) — the dispatch ticket count, sized to the macOS
-  job cap. Values above 5 are refused by name rather than clamped, because
-  silently sizing the pool differently from what an operator asked for is the
-  failure this bound exists to make visible.
+- `TBD_REMOTE_VERIFY_SLOTS` (2) — the dispatch ticket count. At 2 the valve's
+  runs hold at most two of the account's five macOS slots, and T is sized
+  against what two tickets sustain. Values above 5, the macOS job cap, are
+  refused by name rather than clamped, because silently sizing the pool
+  differently from what an operator asked for is the failure this bound exists
+  to make visible.
 - `TBD_REMOTE_VERIFY_CORRELATE_SECONDS` (180) — how long to wait for a dispatched
   run to become visible.
 - `TBD_REMOTE_VERIFY_RUN_SECONDS` (2700) — the ceiling on the run itself.
@@ -468,7 +471,7 @@ itself; and the flag off leaves every path identical to today.
   real compile work. Thresholding queue time instead achieves the intent with
   neither cost.
 - **Route on local occupancy alone.** "The slot is busy, so go remote" ignores
-  the two-run ceiling and stampedes. Remote congestion is real and independent:
+  the remote ceiling and stampedes. Remote congestion is real and independent:
   at one measured moment the local queue held one waiter while GitHub held three
   queued runs and one running.
 - **Priority classes for interactive work.** Which worktree is interactive

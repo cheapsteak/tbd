@@ -694,7 +694,7 @@ class ResultsVerdictTests(unittest.TestCase):
 
     `test.yml` holds jobs the test job does not wait on, and cache bookkeeping
     steps that can fail without stopping the tests, so the run goes red for a
-    SwiftLint violation or a committed plan file while every test passed — none
+    red script harness or a committed plan file while every test passed — none
     of which `scripts/test.sh` runs locally.
     """
 
@@ -1088,8 +1088,8 @@ class DriverTests(unittest.TestCase):
 
     def test_a_red_run_whose_tests_all_passed_is_no_verdict(self):
         # THE TEST JOB DOES NOT WAIT ON `test.yml`'S OTHER JOBS, and its cache
-        # bookkeeping can fail without stopping the tests — so a SwiftLint
-        # violation or a committed plan file turns the run red while every test
+        # bookkeeping can fail without stopping the tests — so a red script
+        # harness or a committed plan file turns the run red while every test
         # passed.
         # `scripts/test.sh` runs none of that locally, so adopting 1 here would
         # report a red suite for something the local suite cannot even see.

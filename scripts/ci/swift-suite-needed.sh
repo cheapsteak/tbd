@@ -79,9 +79,10 @@ set -uo pipefail
 #     loads, and `swift-safe` names `restart-build-lib.sh`.
 #
 # Entries are `case` patterns, in which `*` also matches `/`. The drift check in
-# `scripts/ci/swift-suite-needed.test.sh`, run by the Lint job, gathers every
-# script the suite can reach and fails when one of them is missing here — so a
-# PR that makes the suite depend on a new script cannot land without adding it.
+# `scripts/ci/swift-suite-needed.test.sh`, run by `Lint on Linux`, and under
+# bash 3.2 by `Lint macOS self-tests`, gathers every script the suite can reach
+# and fails when one of them is missing here — so a PR that makes the suite
+# depend on a new script cannot land without adding it.
 SUITE_SCRIPTS=(
   'scripts/test.sh'
   'scripts/swift-safe'
