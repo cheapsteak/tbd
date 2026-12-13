@@ -156,16 +156,26 @@ jobs:
       # 3.9 in about 2 s. `actions/setup-python` has no 3.9 for this Ubuntu;
       # it has one for `ubuntu-24.04`, the fallback should `uv` stop offering
       # 3.9.
+      #
+      # `uv` comes from the release's Linux tarball on GitHub, and nothing in
+      # it runs until the tarball matches UV_SHA256, the sha256 the release
+      # publishes beside it. Bumping UV_VERSION means replacing UV_SHA256 with
+      # the new release's. The Lint gate's harness pins that the check comes
+      # first.
       - name: Install Python 3.9
         if: ${{ !cancelled() }}
         env:
           UV_VERSION: 0.9.5
+          UV_SHA256: 2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66
         run: |
           set -euo pipefail
-          curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" -o "$RUNNER_TEMP/uv-install.sh"
-          UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh "$RUNNER_TEMP/uv-install.sh"
-          "$RUNNER_TEMP/uv/uv" python install 3.9
-          py="$("$RUNNER_TEMP/uv/uv" python find 3.9)"
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
+          printf '%s  uv.tar.gz\n' "$UV_SHA256" | sha256sum -c -
+          tar -xzf uv.tar.gz
+          uv="$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv"
+          "$uv" python install 3.9
+          py="$("$uv" python find 3.9)"
           "$py" -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version; print(sys.version)'
           echo "PY39=$py" >> "$GITHUB_ENV"
 
@@ -344,6 +354,15 @@ jobs:
   # harness keeps its shell, and the bash 3.2 runs name `/bin/bash`, which on
   # macOS is Apple's bash 3.2: a plain `bash` can resolve to a Homebrew bash 5
   # on the runner.
+  #
+  # The drift check reads this job's inputs from the scripts its steps name,
+  # so nothing may reach the job another way. Its keys are the six below, its
+  # first step is the checkout, and every other step is a `name:`, the
+  # `!cancelled()` `if:` and one `run:` of `bash` or `/bin/bash` and a script
+  # path, with no argument: no `env:`, `shell:`, `working-directory:`,
+  # `defaults:` or other `uses:`. The top of this file has no `defaults:`,
+  # and its `env:` holds the SwiftLint image alone. The Lint gate's harness
+  # pins all of it.
   lint-macos:
     name: Lint macOS self-tests
     needs: changes

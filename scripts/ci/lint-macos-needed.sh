@@ -114,9 +114,8 @@ set -uo pipefail
 # gives a self-test a new input cannot land without adding it. A path listed
 # here that nothing reads costs a macOS run, never a missed one.
 INPUTS=(
-  # The self-test harnesses, then the scripts they run, name or load, and
-  # what those load in turn. `restart.sh` is read as text and never run, so
-  # only what it loads is followed: `restart-guard-lib.sh` is here for that.
+  # The self-test harnesses, then every script they name or load, and what
+  # those name or load in turn.
   scripts/test.test.sh
   scripts/reclaim-build.test.sh
   scripts/ci/watched-test-pass.test.sh
@@ -140,6 +139,16 @@ INPUTS=(
   scripts/update.sh
   scripts/update-release-lib.sh
   scripts/ci/watched-test-pass.sh
+  # What `remote-verify.sh` names, and what those name in turn. The fence
+  # harness stubs it, but whether `test.sh` reaches the stub or the real
+  # script depends on the repository it runs in, which the text cannot show,
+  # so its names count like any other script's.
+  scripts/remote_verify.py
+  scripts/sweep-preflight-refs.sh
+  scripts/lint-daemon-layers.py
+  scripts/lint-migrations.py
+  scripts/lint-test-leftover-tmux-probe.py
+  scripts/daemon-layers.txt
   # Files the harnesses read as text, through `$REPO_ROOT/…` or `$HERE/…`.
   Package.swift
   Resources/TBDApp.Info.plist

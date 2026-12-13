@@ -23,13 +23,16 @@
 #     job's self-tests run, load or read — gathered from its steps the way the
 #     Swift suite gate's drift check gathers, plus the files its harnesses
 #     name through `$REPO_ROOT/…` or `$HERE/…`, plus the bash 3.2 checks'
-#     fixed inputs — must be on the gate's input list, and on this checkout
-#     the gathering finds exactly that list. Mutations on a copy of the tree
+#     fixed inputs and what flake-bash32 names through `$ROOT/…` or
+#     `$HERE/…` — must be on the gate's input list, and on this checkout the
+#     gathering finds exactly that list. Mutations on a copy of the tree
 #     prove each leg.
 #   - THE WIRING, read from this checkout's `.github/workflows/`: no fixture
 #     can evaluate a GitHub expression, and the lines that make the gate fail
 #     closed and the verdict see every result are what make the skip safe, so
-#     they are pinned as written.
+#     they are pinned as written. So is the shape of the `lint-macos` job,
+#     whose steps the drift check reads its roots from: nothing may reach
+#     the job but the scripts those steps name.
 #
 # EVERY GUARD IS MUTATION-CHECKED: a case runs against the file it guards —
 # the gate, `lint.yml`, or a copy of this checkout's tree — where it must pass,
@@ -394,20 +397,25 @@ case_pr_unresolvable_base() {
     run_gate "$1" "$d" EVENT_NAME=pull_request BASE_REF= &&
     want "an empty BASE_REF" macos=true "$OUT"
 }
-# Unrelated histories have no merge base, so the three-dot diff fails.
+# Writes DIR/bin/git: a `git` that, asked for a diff, prints a path that is no
+# input and then fails, and hands everything else to the real one. First on
+# PATH, it lets both ends resolve and only the diff fail, so a gate that read
+# on past the failure would answer `false` from what the diff printed.
+failing_git() {
+  local real; real="$(command -v git)"
+  mkdir -p "$1/bin"
+  cat > "$1/bin/git" <<EOF
+#!/bin/sh
+if [ "\$1" = diff ]; then printf 'docs/a.md\\000'; exit 128; fi
+exec "$real" "\$@"
+EOF
+  chmod +x "$1/bin/git"
+}
 case_pr_failing_diff() {
   local d; d="$(mkrepo)"
-  (
-    cd "$d/repo" || exit 1
-    git checkout -q --orphan unrelated
-    git rm -q -r --cached .
-    rm -rf docs Sources scripts README.md
-    mkdir docs
-    echo "# b" > docs/b.md
-    git add -A
-    git commit -q -m "unrelated history"
-  )
-  run_gate "$1" "$d" EVENT_NAME=pull_request BASE_REF=main
+  commit_change "$d" docs/a.md
+  failing_git "$d"
+  run_gate "$1" "$d" "PATH=$d/bin:$PATH" EVENT_NAME=pull_request BASE_REF=main
   want "a failing git diff" macos=true "$OUT" &&
     want_in "the summary says the diff failed" "$SUMMARY" "against \`origin/main\` failed"
 }
@@ -624,15 +632,10 @@ case_push_empty_range() {
   run_push "$1" "$d" after after false
   want "an empty range" macos=true "$OUT" && want_in "the summary says why" "$SUMMARY" "The diff is empty"
 }
-# A `git` first on PATH that fails `diff` and passes everything else to the
-# real one, so both ends resolve and only the diff fails.
 case_push_failing_diff() {
-  local d real; d="$(mkpush)"
+  local d; d="$(mkpush)"
   push_commits "$d" docs/a.md
-  real="$(command -v git)"
-  mkdir -p "$d/bin"
-  printf '#!/bin/sh\n[ "$1" = diff ] && exit 128\nexec "%s" "$@"\n' "$real" > "$d/bin/git"
-  chmod +x "$d/bin/git"
+  failing_git "$d"
   run_gate "$1" "$d" "PATH=$d/bin:$PATH" EVENT_NAME=push "PUSH_BEFORE=$(push_end "$d" before)" \
     "PUSH_AFTER=$(push_end "$d" after)" PUSH_FORCED=false
   want "a push whose git diff fails" macos=true "$OUT" &&
@@ -983,13 +986,10 @@ steps_lacking() {
 # that `names_in` matches bare file names against.
 script_index() { ( cd "$1" && find scripts -type f ) 2>/dev/null; }
 
-# A line that loads a file into the running shell: `source` or `.` at the
-# start of a command.
-LOAD_LINE='(^|;|&&|\|\||[[:space:]]then|[[:space:]]do|[[:space:]]else)[[:space:]]*(source|\.)[[:space:]]+[^[:space:]]'
-
 # The three `lint-macos` steps that exist to check bash 3.2 compatibility.
 # Their inputs are fixed, recorded by `gather_inputs` below, and the scripts
-# they run are not roots.
+# they run are not roots: the two gates' harnesses name scripts and read
+# workflows as data for their own drift and wiring checks.
 BASH32_CHECKS='scripts/flake-bash32.test.sh scripts/ci/swift-suite-needed.test.sh scripts/ci/lint-macos-needed.test.sh'
 is_bash32_check() {
   case " $BASH32_CHECKS " in
@@ -998,30 +998,11 @@ is_bash32_check() {
   return 1
 }
 
-# The stops: gathered scripts whose names are NOT followed, because no
-# self-test runs them. What they load is still followed, and a file reached
-# only through a stop's loads is part of that stop — its loads are followed,
-# its names are not. Each entry is here for a reason that holds only while no
-# `lint-macos` step runs it, and `stop_breaches` fails the check when one
-# does:
-#
-#   - scripts/restart.sh: the reclaim and installer harnesses read it as text
-#     and never run it; `reclaim-build.test.sh` asserts on its body. Its
-#     loads, `restart-guard-lib.sh` among them, are inputs.
-#   - scripts/remote-verify.sh: the fence harness writes a stub in its place
-#     in its fixture repository. Following its names would add
-#     `remote_verify.py`, and through that the pre-push hook's checks.
-is_name_stop() {
-  case "$1" in
-    scripts/restart.sh|scripts/remote-verify.sh) return 0 ;;
-  esac
-  return 1
-}
-
 # The scripts named on the lines read from stdin: a full `scripts/…` path that
 # exists under ROOT, or the bare file name — ending in `.sh` or `.py`, or
 # `swift-safe` — of a file under ROOT/scripts (INDEX lists them, one
-# repo-relative path per line).
+# repo-relative path per line). A file loaded with `source` or `.` is named on
+# the line that loads it, so it counts the same way.
 names_in() {
   local root="$1" index="$2" text tok
   text="$(cat)"
@@ -1046,19 +1027,6 @@ record_found() {
   printf '%s\t%s\n' "$2" "$3" >> "$1"
 }
 
-# Record PATH, found by ORIGIN, in WORK and queue it if it is new: for names
-# and loads (WORK/run.next) unless MODE is `read` or PATH is a stop, in which
-# case for loads only (WORK/read.next).
-gather_one() {
-  local work="$1" path="$2" origin="$3" mode="$4"
-  record_found "$work/found" "$path" "$origin" || return 0
-  if [ "$mode" = read ] || is_name_stop "$path"; then
-    echo "$path" >> "$work/read.next"
-  else
-    echo "$path" >> "$work/run.next"
-  fi
-}
-
 # The code lines of the `lint-macos` job in the tree at ROOT.
 macos_job_code() { job_lines "$1/.github/workflows/lint.yml" lint-macos; }
 
@@ -1072,20 +1040,25 @@ macos_roots() {
 }
 
 # The repository files that the code lines of harness HARNESS, a path relative
-# to ROOT, name through `$REPO_ROOT/…` or through its own directory,
-# `$HERE/…` (`$HERE/../…` included), one repo-relative path per line. Only a
-# harness is read this way: a library's `$repo_root/…` names a file under
-# whatever root its caller passes, and in a harness that root is a fixture.
+# to ROOT, name through the variable that holds the repository root — VAR,
+# `REPO_ROOT` unless given — or through its own directory, `HERE` (`$HERE/../…`
+# included), one repo-relative path per line. Each variable may be braced and
+# may be quoted on its own: `$HERE/…`, `${HERE}/…`, `"$HERE"/…`, `"${HERE}"/…`.
+# Only a harness is read this way: a library's `$repo_root/…` names a file
+# under whatever root its caller passes, and in a harness that root is a
+# fixture.
 path_literals_in() {
-  local root="$1" harness="$2" real tok rest file dir rel
+  local root="$1" harness="$2" var="${3:-REPO_ROOT}" real tok rest file dir rel
   real="$(cd "$root" && pwd -P)"
-  code_lines "$root/$harness" | grep -oE '\$(REPO_ROOT|\{REPO_ROOT\}|HERE|\{HERE\})/[A-Za-z0-9_./-]+' | sort -u |
+  code_lines "$root/$harness" |
+    grep -oE "\\\$($var|\\{$var\\}|HERE|\\{HERE\\})\"?/\"?[A-Za-z0-9_./-]+" | sort -u |
     while IFS= read -r tok; do
+      tok="${tok//\"/}"
       while [ "${tok%.}" != "$tok" ]; do tok="${tok%.}"; done
       rest="${tok#*/}"
       case "$tok" in
-        *REPO_ROOT*) file="$root/$rest" ;;
-        *) file="$root/$(dirname "$harness")/$rest" ;;
+        '$HERE/'*|'${HERE}/'*) file="$root/$(dirname "$harness")/$rest" ;;
+        *) file="$root/$rest" ;;
       esac
       [ -f "$file" ] || continue
       dir="$(cd "$(dirname "$file")" 2>/dev/null && pwd -P)" || continue
@@ -1113,53 +1086,33 @@ macos_scripts_of() {
 # One `<path><TAB><where it was found>` line per input of the `lint-macos`
 # job in the tree at ROOT.
 #
-# The roots, then their names and loads to a fixpoint, the Swift suite gate's
-# rule. Two phases, in this order: the first follows names and loads from
-# every gathered script but the stops; only then does the second follow
-# loads alone, from the stops and from what they load. The order is what lets
-# a script that a stop loads and a followed script names be followed as the
-# second, rather than recorded first as part of the stop. Then the files the
-# roots name through `$REPO_ROOT/…` or `$HERE/…`, which are recorded and not
-# followed; then the bash 3.2 checks' fixed inputs and the workflow.
+# The roots, then every script they name, and every script those name, to a
+# fixpoint: the Swift suite gate's rule. Then the files the roots name through
+# `$REPO_ROOT/…` or `$HERE/…`, which are recorded and not followed; then the
+# bash 3.2 checks' fixed inputs, the files flake-bash32 names through its own
+# `$ROOT/…` or `$HERE/…`, and the workflow.
 gather_inputs() {
   local root="$1" work index path file
   work="$(scratch)"
   index="$work/index"
   script_index "$root" > "$index"
   : > "$work/found"
-  : > "$work/run.next"
-  : > "$work/read.next"
+  : > "$work/next"
 
   macos_roots "$root" "$index" > "$work/roots"
   while IFS= read -r path; do
-    gather_one "$work" "$path" "run by a lint-macos step" run
+    record_found "$work/found" "$path" "run by a lint-macos step" && echo "$path" >> "$work/next"
   done < "$work/roots"
 
-  # Loads before names within each file, so a loaded file's origin says so.
-  while [ -s "$work/run.next" ]; do
-    mv "$work/run.next" "$work/run.now"
-    : > "$work/run.next"
+  while [ -s "$work/next" ]; do
+    mv "$work/next" "$work/now"
+    : > "$work/next"
     while IFS= read -r file; do
-      code_lines "$root/$file" | grep -E "$LOAD_LINE" | names_in "$root" "$index" |
-        while IFS= read -r path; do
-          gather_one "$work" "$path" "loaded by $file" run
-        done
       code_lines "$root/$file" | names_in "$root" "$index" |
         while IFS= read -r path; do
-          gather_one "$work" "$path" "named by $file" run
+          record_found "$work/found" "$path" "named by $file" && echo "$path" >> "$work/next"
         done
-    done < "$work/run.now"
-  done
-
-  while [ -s "$work/read.next" ]; do
-    mv "$work/read.next" "$work/read.now"
-    : > "$work/read.next"
-    while IFS= read -r file; do
-      code_lines "$root/$file" | grep -E "$LOAD_LINE" | names_in "$root" "$index" |
-        while IFS= read -r path; do
-          gather_one "$work" "$path" "loaded by $file" read
-        done
-    done < "$work/read.now"
+    done < "$work/now"
   done
 
   while IFS= read -r file; do
@@ -1174,6 +1127,9 @@ gather_inputs() {
   macos_scripts_of "$root" | while IFS= read -r path; do
     record_found "$work/found" "$path" "in flake-bash32.test.sh's MACOS_SCRIPTS"
   done
+  path_literals_in "$root" scripts/flake-bash32.test.sh ROOT | while IFS= read -r path; do
+    record_found "$work/found" "$path" "read or run by scripts/flake-bash32.test.sh"
+  done
   for path in scripts/ci/swift-suite-needed.sh scripts/ci/swift-suite-needed.test.sh; do
     record_found "$work/found" "$path" "checked by the Swift suite gate's bash 3.2 step"
   done
@@ -1184,16 +1140,10 @@ gather_inputs() {
   cat "$work/found"
 }
 
-# Code lines of the `lint-macos` job in the tree at ROOT that name a stop: the
-# job would then run it, and that stop's reason above would be false.
-stop_breaches() {
-  macos_job_code "$1" | grep -E '(^|[^A-Za-z0-9_.-])(restart|remote-verify)\.sh([^A-Za-z0-9_.-]|$)'
-}
-
 # THE DRIFT CHECK on the tree at ROOT, against the input list in LIST, one
 # path per line. Prints what it finds wrong, and fails when anything is.
 drift_check() {
-  local root="$1" list="$2" bad=0 index gathered missing breaches
+  local root="$1" list="$2" bad=0 index gathered missing
   if [ -z "$(macos_job_code "$root")" ]; then
     echo "found no lint-macos job in .github/workflows/lint.yml to read, so nothing would be gathered"
     return 1
@@ -1206,13 +1156,6 @@ drift_check() {
   fi
   if [ -z "$(macos_scripts_of "$root")" ]; then
     echo "found no MACOS_SCRIPTS array in scripts/flake-bash32.test.sh to read"
-    bad=1
-  fi
-  breaches="$(stop_breaches "$root")"
-  if [ -n "$breaches" ]; then
-    echo "the lint-macos job runs what a stop hides, so that stop's reason in this harness is false:"
-    printf '%s\n' "$breaches" | sed 's/^/  /'
-    echo "Drop the stop in is_name_stop, or keep the job from running it."
     bad=1
   fi
   gathered="$(gather_inputs "$root")"
@@ -1336,14 +1279,11 @@ edit_append() {
 edit_macos_scripts() {
   perl -0777 -i -pe 's/^MACOS_SCRIPTS=\(\n/MACOS_SCRIPTS=(\n  drift-probe-mac.sh\n/m' "$1/scripts/flake-bash32.test.sh"
 }
-edit_macos_step_runs_a_stop() {
-  perl -0777 -i -pe 's/^(      - name: Test the stall watchdog\n)/      - name: Run a stop\n        if: \$\{\{ !cancelled() \}\}\n        run: bash scripts\/restart.sh --help\n\n$1/m' \
-    "$1/.github/workflows/lint.yml"
-}
 
 DRIFT_BASE=""
 DRIFT_LIST=""
 test_6_drift_check_mutations() {
+  local form n
   DRIFT_LIST="$(input_list)" || { FAIL=1; return; }
   DRIFT_BASE="$(mkcopy)"
   drift_case "an unchanged copy of this checkout passes" pass edit_nothing
@@ -1351,18 +1291,29 @@ test_6_drift_check_mutations() {
     edit_append scripts/update.test.sh 'bash "$HERE/drift-probe-new.sh"' scripts/drift-probe-new.sh
   drift_case "a script a harness runs that loads a new library fails, naming it" fail:scripts/drift-probe-lib.sh \
     edit_append scripts/update.sh 'source "$SCRIPT_DIR/drift-probe-lib.sh"' scripts/drift-probe-lib.sh
+  drift_case "a script that restart.sh names fails, naming it: every gathered script's names are followed" \
+    fail:scripts/drift-probe-restart.sh \
+    edit_append scripts/restart.sh 'bash "$SCRIPT_DIR/drift-probe-restart.sh"' scripts/drift-probe-restart.sh
+  drift_case "a script that remote-verify.sh names fails, naming it, although the fence harness stubs it" \
+    fail:scripts/drift_probe_remote.py \
+    edit_append scripts/remote-verify.sh 'python3 "$SCRIPT_DIR/drift_probe_remote.py"' scripts/drift_probe_remote.py
   drift_case "a harness that reads a new file through \$REPO_ROOT/ fails, naming it" fail:docs/drift-probe.md \
     edit_append scripts/update.test.sh 'cat "$REPO_ROOT/docs/drift-probe.md"' docs/drift-probe.md
   drift_case "a harness that reads a new file through \$HERE/../ fails, naming it" fail:docs/drift-probe-here.md \
     edit_append scripts/test.test.sh 'cat "$HERE/../docs/drift-probe-here.md"' docs/drift-probe-here.md
+  n=0
+  for form in '"$REPO_ROOT"/' '"${REPO_ROOT}"/' '"$HERE"/../' '"${HERE}"/../'; do
+    n=$((n + 1))
+    drift_case "a harness that reads a new file through $form fails, naming it" "fail:docs/drift-probe-q$n.md" \
+      edit_append scripts/update.test.sh "cat ${form}docs/drift-probe-q$n.md" "docs/drift-probe-q$n.md"
+  done
   drift_case "a new entry in flake-bash32's MACOS_SCRIPTS fails, naming it" fail:scripts/drift-probe-mac.sh \
     edit_macos_scripts
-  drift_case "a lint-macos step that runs a stop fails" "fail:runs what a stop hides" \
-    edit_macos_step_runs_a_stop
-  drift_case "a stop that loads a new library fails: a stop's loads are followed" fail:scripts/drift-probe-stop-lib.sh \
-    edit_append scripts/restart.sh 'source "$SCRIPT_DIR/drift-probe-stop-lib.sh"' scripts/drift-probe-stop-lib.sh
-  drift_case "a stop that names a new script passes: a stop's names are not followed" pass \
-    edit_append scripts/restart.sh 'bash "$SCRIPT_DIR/drift-probe-stop-named.sh"' scripts/drift-probe-stop-named.sh
+  drift_case "flake-bash32 reading a second workflow through its \$ROOT/ fails, naming it" \
+    fail:.github/workflows/test.yml \
+    edit_append scripts/flake-bash32.test.sh 'grep -c run: "$ROOT/.github/workflows/test.yml"'
+  drift_case "flake-bash32 running a new helper through its \$HERE/ fails, naming it" fail:scripts/drift-probe-32.sh \
+    edit_append scripts/flake-bash32.test.sh '"$BASH32" "$HERE/drift-probe-32.sh"' scripts/drift-probe-32.sh
   drift_case "a script named only in a comment passes" pass \
     edit_append scripts/update.test.sh '# bash "$HERE/drift-probe-comment.sh"' scripts/drift-probe-comment.sh
   drift_case "a library that names a file through \$REPO_ROOT/ passes: only harnesses are read for paths" pass \
@@ -1489,6 +1440,86 @@ pin_no_continue_on_error() {
   want_empty "continue-on-error in lint.yml" "$(wf_code "$1" | grep -E '^[[:space:]]+(- )?continue-on-error:')"
 }
 
+# The drift check's roots are the scripts that `lint-macos`'s steps name, so
+# anything that reaches the job another way would be an input it never sees:
+# an `env:` such as `BASH_ENV`, a `shell:` or `defaults:` that sources a file,
+# a `working-directory:`, a local action, or an argument after the script. So
+# the job is held to an allowlist. Its keys are the six below. Its first step
+# is the checkout, exactly. Every other step is exactly a `name:`,
+# `if: ${{ !cancelled() }}` and one `run: bash scripts/<path>` or
+# `run: /bin/bash scripts/<path>`, with nothing after the path. Prints every
+# job key, stray line and step outside that, and `steps=<n>` when there are
+# fewer than two steps.
+macos_job_misfits() {
+  job_lines "$1" lint-macos | awk -v keys='name needs if runs-on timeout-minutes steps' '
+    BEGIN {
+      split(keys, k, " ")
+      for (i in k) allowed[k[i]] = 1
+      checkout = "        uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n"
+    }
+    function misfit() {
+      if (n == 1) return block != checkout
+      return !(names == 1 && conds == 1 && runs == 1 && others == 0)
+    }
+    function flush() {
+      if (open && misfit()) printf "%s", block
+      open = 0
+    }
+    /^    [^[:space:]]/ {
+      flush()
+      insteps = ($0 == "    steps:")
+      key = substr($0, 5); sub(/:.*/, "", key)
+      if (!(key in allowed)) print
+      next
+    }
+    !insteps { print; next }
+    /^      - / {
+      flush(); n++; open = 1; block = ""; names = conds = runs = others = 0
+      $0 = "        " substr($0, 9)
+    }
+    !open { print; next }
+    {
+      block = block $0 "\n"
+      if ($0 ~ /^        name: /) names++
+      else if ($0 == "        if: ${{ !cancelled() }}") conds++
+      else if ($0 ~ /^        run: (bash|\/bin\/bash) scripts\/[A-Za-z0-9_.\/-]+$/) runs++
+      else others++
+    }
+    END { flush(); if (n < 2) print "steps=" (n + 0) }
+  '
+}
+pin_macos_allowlist() {
+  want_empty "lint-macos lines outside its allowlist" "$(macos_job_misfits "$1")"
+}
+# A top-level `env:` or `defaults:` reaches every step of every job,
+# `lint-macos`'s included. So the top-level keys are these, the `env:` holds
+# the SwiftLint image alone, and there is no `defaults:`.
+pin_workflow_top() {
+  want "the workflow's top-level keys" "name:
+on:
+concurrency:
+permissions:
+env:
+jobs:" "$(wf_code "$1" | grep -E '^[^[:space:]]' | sed 's/:.*/:/')" &&
+    want "the workflow's env:" "  SWIFTLINT_IMAGE" "$(top_lines "$1" env | sed 's/:.*//')"
+}
+# `uv` is fetched as a release tarball and run only once it matches a sha256
+# written in the workflow: the check comes before the first line that unpacks
+# or runs what was downloaded, and nothing downloaded is piped into a shell.
+pin_uv_checksum() {
+  local step; step="$(step_lines "$1" lint-linux 'name: Install Python 3.9')"
+  [ -n "$step" ] || { echo "found no Install Python 3.9 step in lint-linux"; return 1; }
+  want "the tarball's sha256, written in the workflow" 1 \
+    "$(printf '%s\n' "$step" | grep -cE '^          UV_SHA256: [0-9a-f]{64}$')" || return 1
+  printf '%s\n' "$step" | awk '
+    /sha256sum -c/ && /\$UV_SHA256/ && !check { check = NR }
+    /(^|[^A-Za-z0-9_-])tar[[:space:]]/ && !unpack { unpack = NR }
+    /"\$uv"/ && !run { run = NR }
+    /\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)/ { piped = 1 }
+    END { exit !(check && unpack && run && check < unpack && check < run && !piped) }
+  ' || { echo "the uv step unpacks or runs its download before checking its sha256, or pipes it into a shell"; return 1; }
+}
+
 test_7_wiring_of_the_gate_and_the_macos_job() {
   verify_wf "lint-macos waits for the gate and skips only on its explicit false" pin_macos_job \
     "lint-macos does not wait for the gate" '    needs: changes' '    needs: [changes, lint-linux]' \
@@ -1609,77 +1640,200 @@ test_7_wiring_of_the_workflow() {
 '
 }
 
+test_7_nothing_reaches_lint_macos_but_its_scripts() {
+  verify_wf "lint-macos is the checkout and name/if/run steps that run one script each, with nothing else" \
+    pin_macos_allowlist \
+    "a step sets BASH_ENV" '      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+' '      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+        env:
+          BASH_ENV: scripts/drift-probe-env.sh
+' \
+    "a step picks a shell that loads a file" '      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+' '      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+        shell: bash --rcfile scripts/drift-probe-rc.sh {0}
+' \
+    "a step runs in another directory" '      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+' '      - name: Test the build reclaim
+        if: ${{ !cancelled() }}
+        working-directory: docs
+' \
+    "a step uses a local action" '      - name: Test the build reclaim
+' '      - name: Run a local action
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/drift-probe
+
+      - name: Test the build reclaim
+' \
+    "a step passes its script an argument" '        run: /bin/bash scripts/update.test.sh
+' '        run: /bin/bash scripts/update.test.sh docs/drift-probe.md
+' \
+    "a step runs a block" '        run: bash scripts/test.test.sh
+' '        run: |
+          bash scripts/test.test.sh
+          cat docs/drift-probe.md
+' \
+    "the job sets env:" '    timeout-minutes: 20
+' '    timeout-minutes: 20
+    env:
+      BASH_ENV: scripts/drift-probe-env.sh
+' \
+    "the job sets defaults:" '    timeout-minutes: 20
+' '    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: docs
+' \
+    "the checkout takes another ref" '          fetch-depth: 0
+
+      # The fence in' '          fetch-depth: 0
+          ref: main
+
+      # The fence in'
+  verify_wf "the workflow's top level is these six keys, with the SwiftLint image alone in env:" pin_workflow_top \
+    "the workflow's env: sets BASH_ENV" '  SWIFTLINT_IMAGE: ghcr.io' '  BASH_ENV: scripts/drift-probe-env.sh
+  SWIFTLINT_IMAGE: ghcr.io' \
+    "the workflow sets defaults:" '
+jobs:
+' "
+defaults:
+  run:
+    shell: bash --noprofile --norc -c '. scripts/drift-probe-rc.sh; . {0}'
+jobs:
+"
+}
+
+test_7_uv_is_checked_before_it_runs() {
+  verify_wf "uv runs only after its tarball matches a sha256 written in the workflow" pin_uv_checksum \
+    "the sha256 is not checked" "          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" '' \
+    "the tarball is unpacked before the check" "          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+          tar -xzf uv.tar.gz
+" "          tar -xzf uv.tar.gz
+          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" \
+    "the sha256 is not written in the workflow" 'UV_SHA256: 2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66' \
+    'UV_SHA256: ${{ vars.UV_SHA256 }}' \
+    "the installer script is piped into a shell" '          curl -fsSL -o uv.tar.gz' \
+    '          curl -fsSL https://astral.sh/uv/install.sh | sh
+          curl -fsSL -o uv.tar.gz'
+}
+
 # Branch protection matches a required check by job name: a job keyed `lint`
 # with no name reports as `lint`. A second job that reports as `Lint`, or one
 # keyed or named `lint` in any case, would report into the required check
-# that the verdict owns. Prints one `<file> <job id> <name>` line per such
-# job in the workflows directory DIR.
-lint_named_jobs() {
-  local dir="$1" f id name lower
-  for f in "$dir"/*.yml "$dir"/*.yaml; do
+# that the verdict owns.
+#
+# So every file in the workflows directory DIR is read, at any indentation,
+# with each key and value quoted or not, in block or flow style: one
+# `<file><TAB><line>` per code line that holds a `name:` whose whole value is
+# `lint`, or a key `lint:`, in any case. A line is matched rather than a job
+# parsed, so a workflow written in any YAML shape is seen.
+LINT_NAME_RE="(^|[{,[:space:]])[\"']?name[\"']?[[:space:]]*:[[:space:]]*[\"']?lint[\"']?[[:space:]]*(\$|[,}#])"
+LINT_KEY_RE="(^|[{,[:space:]])[\"']?lint[\"']?[[:space:]]*:([[:space:]{]|\$)"
+lint_name_lines() {
+  local f
+  for f in "$1"/*; do
     [ -f "$f" ] || continue
-    for id in $(job_ids "$f"); do
-      name="$(job_keys "$f" "$id" | awk '/^    name:/ { sub(/^    name:[[:space:]]*/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit }')"
-      lower="$(printf '%s|%s' "$id" "$name" | tr '[:upper:]' '[:lower:]')"
-      case "$lower" in
-        lint\|*|*\|lint) printf '%s %s %s\n' "$(basename "$f")" "$id" "${name:-<no name>}" ;;
-      esac
-    done
+    wf_code "$f" | grep -iE "$LINT_NAME_RE|$LINT_KEY_RE" | awk -v f="$(basename "$f")" '{ print f "\t" $0 }'
   done
 }
+# The only such lines are lint.yml's own name, the verdict's key and the
+# verdict's name.
 pin_one_lint() {
-  want "the jobs keyed or named lint, in any case" "lint.yml lint Lint" "$(lint_named_jobs "$(dirname "$1")")"
+  want "the lines that name a job, a key or a workflow lint, in any case" "lint.yml${TAB}name: Lint
+lint.yml${TAB}  lint:
+lint.yml${TAB}    name: Lint" "$(lint_name_lines "$(dirname "$1")")"
 }
-# A mutant of one workflow file, with the rest of the directory beside it.
-wf_dir_mutant() {
-  local d m; d="$(scratch)"
+# A copy of the workflows directory, with FILE added holding TEXT when FILE
+# is given. Echoes the copy's lint.yml, the path pin_one_lint takes.
+wf_dir_with() {
+  local d; d="$(scratch)"
   cp -R "$WORKFLOWS/." "$d/"
-  m="$(mutant "$WORKFLOWS/$1" "$2" "$3")"
-  cp "$m" "$d/$1"
+  [ -z "${1:-}" ] || printf '%s\n' "$2" > "$d/$1"
   echo "$d/lint.yml"
 }
-test_7_exactly_one_job_is_named_lint() {
-  local m out
-  if out="$(pin_one_lint "$LINT_YML" 2>&1)"; then
-    echo "ok   - exactly one job across .github/workflows/ is named Lint, the verdict in lint.yml"
+# one_lint_case LABEL WANT LINT_YML: pin_one_lint on LINT_YML must pass (WANT
+# `pass`) or fail (WANT `fail`).
+one_lint_case() {
+  local out got
+  if out="$(pin_one_lint "$3" 2>&1)"; then got=pass; else got=fail; fi
+  if [ "$got" = "$2" ]; then
+    echo "ok   - $1"
   else
-    echo "FAIL - $out"
+    echo "FAIL - $1"
+    printf '%s\n' "$out" | sed 's/^/       /'
     FAIL=1
   fi
-  m="$(wf_dir_mutant test.yml '
+}
+test_7_exactly_one_job_is_named_lint() {
+  local probe=zz-lint-probe.yml renamed
+  one_lint_case "exactly one job across .github/workflows/ is named Lint, the verdict in lint.yml" pass "$LINT_YML"
+  one_lint_case "an unchanged copy of the workflows directory passes" pass "$(wf_dir_with)"
+  one_lint_case "a new workflow with a step named Lint SQL migrations and a job keyed lint-extra passes" pass \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
 jobs:
-' '
-jobs:
-  lint:
-    name: Lint
+  lint-extra:
+    name: Lint extra
     runs-on: ubuntu-latest
     steps:
-      - run: true
-')"
-  if pin_one_lint "$m" >/dev/null 2>&1; then
-    echo "FAIL - mutation: a second job named Lint in test.yml passes"
-    FAIL=1
-  else
-    echo "ok   - mutation: a second job named Lint in test.yml fails"
-  fi
-  m="$(wf_dir_mutant phone.yml '    name: Phone CI harnesses' '    name: lint')"
-  if pin_one_lint "$m" >/dev/null 2>&1; then
-    echo "FAIL - mutation: a job named lint in phone.yml passes"
-    FAIL=1
-  else
-    echo "ok   - mutation: a job named lint, in lower case, in phone.yml fails"
-  fi
-  m="$(wf_dir_mutant lint.yml '
+      - name: Lint SQL migrations
+        run: "true"')"
+  one_lint_case "mutation: a new workflow with a job named Lint at four-space indentation fails" fail \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+    probe:
+        name: Lint
+        runs-on: ubuntu-latest
+        steps:
+            - run: "true"')"
+  one_lint_case "mutation: a new workflow with a job whose quoted key \"name\" is Lint fails" fail \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  probe:
+    "name": Lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  one_lint_case "mutation: a new workflow with a job named Lint in a flow mapping fails" fail \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs: {probe: {name: Lint, runs-on: ubuntu-latest, steps: [{run: "true"}]}}')"
+  one_lint_case "mutation: a new workflow with a job keyed lint and no name fails" fail \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  one_lint_case "mutation: a new workflow with a job keyed LINT in a flow mapping fails" fail \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs: {LINT: {runs-on: ubuntu-latest, steps: [{run: "true"}]}}')"
+  one_lint_case "mutation: a new workflow with a job named 'lint', quoted and in lower case, fails" fail \
+    "$(wf_dir_with "$probe" "name: Probe
+on: push
+jobs:
+  probe:
+    'name': 'lint'
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'")"
+  renamed="$(wf_dir_with)"
+  cp "$(mutant "$LINT_YML" '
     name: Lint
 ' '
     name: Lint verdict
-')"
-  if pin_one_lint "$m" >/dev/null 2>&1; then
-    echo "FAIL - mutation: no job named Lint passes"
-    FAIL=1
-  else
-    echo "ok   - mutation: the verdict renamed, so no job is named Lint, fails"
-  fi
+')" "$renamed"
+  one_lint_case "mutation: the verdict renamed, so no job is named Lint, fails" fail "$renamed"
 }
 
 # ---------------------------------------------------------------------------
