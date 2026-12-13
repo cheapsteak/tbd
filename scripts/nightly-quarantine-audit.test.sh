@@ -670,6 +670,22 @@ test_f6_matches_a_present_quarantine_and_stays_quiet() {
   rm -rf "$d"
 }
 
+test_f6_names_a_trait_the_inventory_could_not_attach() {
+  local d; d="$(printf '%s\n' "$REAL_ARTIFACT" | mk_work)"
+  printf '499\tOPEN\n' > "$d/issue-states.tsv"
+  printf 'Tests/AcmeTests/Stored.swift\t?\t1201\n' > "$d/inv.tsv"
+  analyze_in "$d" --inventory "$d/inv.tsv"; local out="$ANALYZE_OUT"
+  assert_eq "an unattached trait does not fail the audit" "0" "$ANALYZE_RC"
+  assert_contains "F6 says the trait belongs to no test it can name" "$out" \
+    "A \`.flaky(issue: 1201)\` in \`Tests/AcmeTests/Stored.swift\` belongs to no test function the inventory can name"
+  assert_lacks "F6 names no function ?" "$out" "\`?()\`"
+  # MUTATION: read the row as any other; F6 names a function `?`.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  analyze_in_mutant 's/^( *)if \[\[ "\$inv_func" == "\?" \]\]; then$/\1if false; then/' "$d" --inventory "$d/inv.tsv"
+  assert_contains "plain-row mutation -> F6 names a function ?, so this case can fail" "$ANALYZE_OUT" "\`?()\`"
+  rm -rf "$d"
+}
+
 # ---------------------------------------------------------------------------
 # A lifted quarantine: records in the window, no `.flaky` in the tree
 # ---------------------------------------------------------------------------
@@ -1028,9 +1044,9 @@ scan_tree() {
 # than listing it as `?`.
 readonly NO_QMARK='s/print "\?"; next/next/'
 
-# A tree holding each way to write the trait that `inventory` misses or that
-# varies its spelling, under issues 1001 to 1019, plus mentions that name no
-# issue. None of these Swift files is ever compiled.
+# A tree holding each layout and spelling of the trait, under issues 1001 to
+# 1019, plus mentions that name no issue. None of these Swift files is ever
+# compiled.
 # shellcheck disable=SC2016 # the backticks are Swift source, not substitutions
 mk_every_form_tree() {
   local tree t; tree="$(mktmpd)"; t="$tree/Tests/AcmeTests"
@@ -1428,25 +1444,28 @@ test_run_calls_a_quarantine_lifted_when_no_trait_names_its_issue() {
   assert_contains "list-dropped mutation -> it is F2 that fires" "$ANALYZE_OUT" "\`$LIFTED_ID\` (#1201): 6/6"
 }
 
-test_run_keeps_findings_for_every_trait_the_inventory_misses() {
-  # Each tree still quarantines the test under #1201, in a form `inventory`
-  # drops; deciding from its rows would call the quarantine lifted.
-  # MUTATION: `run` takes the list from the inventory's rows, not the scan.
+test_run_keeps_findings_for_every_trait_the_scan_reads() {
+  # Each tree still names #1201 in a `.flaky(`, so the scan keeps the
+  # quarantine in force. The inventory attaches a trait in code however it is
+  # laid out, but skips one in a comment, which the scan reads too.
+  # MUTATION: `run` takes the list from the inventory's rows, not the scan:
+  # a trait in code keeps its findings even so, and one in a comment is lifted.
   # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
   local from_inventory='s|^  trait_issues --out "\$work_dir/trait-issues.txt".*|  cut -f3 "$work_dir/inventory.tsv" > "$work_dir/trait-issues.txt"|'
-  local form body tree
-  while IFS='|' read -r form body; do
+  local form rc body tree
+  while IFS='|' read -r form rc body; do
     tree="$(mk_fixture_tree "$(printf '%b' "$body")")"
     run_in_tree "$SCRIPT" "$tree"
     assert_eq "run: trait with $form -> exit 1" "1" "$ANALYZE_RC"
     assert_contains "run: trait with $form -> F1" "$ANALYZE_OUT" "$LIFTED_F1"
     assert_contains "run: trait with $form -> F2" "$ANALYZE_OUT" "F2 — passed first-try every run in the window.** \`$LIFTED_ID\` (#1201): 6/6"
     run_in_tree "$(mk_mutant "$from_inventory")" "$tree"
-    assert_eq "from-inventory mutation: trait with $form -> lifted, so this case can fail" "0" "$ANALYZE_RC"
+    assert_eq "from-inventory mutation: trait with $form -> exit $rc" "$rc" "$ANALYZE_RC"
   done <<'FORMS'
-func on its line|struct ThemeStoreTests {\n    @Test(.flaky(issue: 1201)) func watcherReloadsOnExternalAdd() async throws {\n    }\n}
-@MainActor func last in its file|struct ThemeStoreTests {\n    @Test(.flaky(issue: 1201))\n    @MainActor func watcherReloadsOnExternalAdd() async throws {}\n}
-the trait split over lines|struct ThemeStoreTests {\n    @Test(\n        .flaky(\n            issue: 1201\n        )\n    )\n    func watcherReloadsOnExternalAdd() async throws {}\n}
+func on its line|1|struct ThemeStoreTests {\n    @Test(.flaky(issue: 1201)) func watcherReloadsOnExternalAdd() async throws {\n    }\n}
+@MainActor func last in its file|1|struct ThemeStoreTests {\n    @Test(.flaky(issue: 1201))\n    @MainActor func watcherReloadsOnExternalAdd() async throws {}\n}
+// before it|0|struct ThemeStoreTests {\n    // @Test(.flaky(issue: 1201))\n    @Test func watcherReloadsOnExternalAdd() async throws {}\n}
+the trait split over lines|1|struct ThemeStoreTests {\n    @Test(\n        .flaky(\n            issue: 1201\n        )\n    )\n    func watcherReloadsOnExternalAdd() async throws {}\n}
 FORMS
   # The split form also needs the scan to join lines.
   run_in_tree "$(mk_mutant 's/\\n\\t\\r\\v\\f/\\t\\r\\v\\f/')" "$tree"
@@ -1527,14 +1546,713 @@ JSON
 # inventory: parses the real source tree
 # ---------------------------------------------------------------------------
 
+# Runs `inventory` from $1 (the script, or a mutant of it) over tree $2. Sets
+# INV_OUT (the rows it wrote), INV_ERR (its stderr) and INV_RC.
+INV_OUT=""
+INV_ERR=""
+INV_RC=0
+inventory_of() {
+  local d; d="$(mktmpd)"
+  bash "$1" inventory --out "$d/inv.tsv" --root "$2" </dev/null >/dev/null 2>"$d/err"
+  INV_RC=$?
+  INV_OUT="$(cat "$d/inv.tsv" 2>/dev/null)"
+  INV_ERR="$(cat "$d/err")"
+}
+
+# Writes stdin to Tests/AcmeTests/$2 in tree $1. These Swift files are
+# fixtures for the scan and are never compiled.
+swift_fixture() { mkdir -p "$1/Tests/AcmeTests" && cat > "$1/Tests/AcmeTests/$2"; }
+
+# Rows as `inventory` prints them: each argument is `func|issue`, in file $1.
+rows_in() {
+  local file="$1" row; shift
+  for row in "$@"; do printf '%s\t%s\t%s\n' "$file" "${row%|*}" "${row#*|}"; done
+}
+
+# The rows of $2 that name issue $1.
+rows_for() { awk -F'\t' -v n="$1" '$3 == n' <<< "$2"; }
+
+# Runs `inventory` over tree $1, then a mutant for each `issue|sed expression`
+# line on stdin, and asserts that each mutant runs and changes that issue's
+# rows. A mutant that crashes writes no rows, so its exit status is what keeps
+# it from counting as a proof.
+assert_each_mutation_changes_its_row() {
+  local tree="$1" issue mutation real changed
+  inventory_of "$SCRIPT" "$tree"; real="$INV_OUT"
+  while IFS='|' read -r issue mutation; do
+    inventory_of "$(mk_mutant "$mutation")" "$tree"
+    assert_eq "mutation [$mutation] -> the mutant runs" "0" "$INV_RC"
+    changed=same
+    [[ "$(rows_for "$issue" "$INV_OUT")" == "$(rows_for "$issue" "$real")" ]] || changed=changed
+    assert_eq "mutation [$mutation] -> changes #$issue's row, so this case can fail" "changed" "$changed"
+  done
+}
+
+# MUTATIONS shared by cases below: read as a line-by-line reader does, taking
+# the first later line that starts with `func`, whatever stands between; and
+# read line comments as code.
+# shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
+readonly LINE_READER='s/^FUNC = re\.compile\(r.\\bfunc\\b.\)$/FUNC = re.compile(r"(?m)^[ \\t]*func\\b")/;s/elif ch in "\{\};" and depth <= 0:/elif False:/'
+readonly NO_LINE_COMMENTS='s/^(TOP|INNER)( = re\.compile\(r.)\/\/\|/\1\2/'
+
 test_inventory_finds_the_real_selftests() {
-  local out; out="$(mktmpd)/inv.tsv"
-  bash "$SCRIPT" inventory --out "$out" --root "$HERE/.." >/dev/null 2>&1
-  local content; content="$(cat "$out")"
-  assert_contains "inventory finds retriesUntilPass" "$content" "retriesUntilPass"
-  assert_contains "inventory finds alwaysFails" "$content" "alwaysFails"
-  assert_contains "inventory records the issue number" "$content" "499"
-  assert_lacks "inventory skips the trait's own definition file" "$content" "FlakyTestSupport.swift"
+  # The tree's two quarantines, byte for byte: one with `func` on the line
+  # after its attribute, one after an attribute split over lines.
+  local selftests="Tests/TBDDaemonTests/FlakyQuarantineSelfTests.swift"
+  inventory_of "$SCRIPT" "$HERE/.."
+  assert_eq "inventory on the real tree -> exit 0" "0" "$INV_RC"
+  assert_eq "inventory finds both self-tests under #499, and nothing else in their file" \
+    "$(rows_in "$selftests" 'retriesUntilPass|499' 'alwaysFails|499')" \
+    "$(grep -F "$selftests" <<< "$INV_OUT")"
+  assert_lacks "inventory skips the example in the trait's doc comment" "$INV_OUT" "FlakyTestSupport.swift"
+  # MUTATION: read line comments as code; the doc comment's example is a row.
+  inventory_of "$(mk_mutant "$NO_LINE_COMMENTS")" "$HERE/.."
+  assert_contains "comment mutation -> the doc comment's example is a row, so this case can fail" \
+    "$INV_OUT" "$(rows_in Tests/TestSupport/FlakyTestSupport.swift 'attachRacesSupersession|512')"
+}
+
+test_inventory_attaches_a_trait_that_shares_a_line_with_its_func() {
+  # The test is the first `func` after the attribute, on the attribute's own
+  # line too. A reader that looks only at later lines that start with `func`
+  # drops the first tree's row, and in the second gives #1201 to the test
+  # after it.
+  local file=Tests/AcmeTests/ThemeStoreTests.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" ThemeStoreTests.swift <<'SWIFT'
+struct ThemeStoreTests {
+    @Test(.flaky(issue: 1201)) func watcherReloadsOnExternalAdd() async throws {
+        #expect(true)
+    }
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "trait and func on one line, no func after -> its row" \
+    "$(rows_in "$file" 'watcherReloadsOnExternalAdd|1201')" "$INV_OUT"
+  assert_eq "trait and func on one line -> nothing on stderr" "" "$INV_ERR"
+  inventory_of "$(mk_mutant "$LINE_READER")" "$tree"
+  assert_eq "line-reader mutation: no func after -> the test is lost, so this case can fail" \
+    "$(rows_in "$file" '?|1201')" "$INV_OUT"
+
+  tree="$(mktmpd)"
+  swift_fixture "$tree" ThemeStoreTests.swift <<'SWIFT'
+struct ThemeStoreTests {
+    @Test(.flaky(issue: 1201)) func watcherReloadsOnExternalAdd() async throws {
+        #expect(true)
+    }
+
+    @Test
+    func loadsBuiltInThemes() {}
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "trait and func on one line, another test after -> its own row" \
+    "$(rows_in "$file" 'watcherReloadsOnExternalAdd|1201')" "$INV_OUT"
+  inventory_of "$(mk_mutant "$LINE_READER")" "$tree"
+  assert_eq "line-reader mutation: the trait goes to the next test, so this case can fail" \
+    "$(rows_in "$file" 'loadsBuiltInThemes|1201')" "$INV_OUT"
+}
+
+test_inventory_attaches_every_layout_of_a_test() {
+  local file=Tests/AcmeTests/Layouts.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Layouts.swift <<'SWIFT'
+struct Layouts {
+    @Test(.flaky(issue: 2001))
+    @MainActor func mainActor() async throws {}
+
+    @Test(.flaky(issue: 2002)) nonisolated func nonisolatedOne() {}
+
+    @Test(.flaky(issue: 2003))
+    static
+    private func modifiersOnTheirOwnLines() {}
+
+    @Test(.flaky(issue: 2004)) @available(macOS 26, *) mutating func anotherAttribute() {}
+
+    @Test(.flaky(issue: 2005)) func `default`() {}
+
+    @Test(.flaky(issue: 2006)) func `reloads after a crash`() {}
+
+    @Test("Reloads :) after func helper()", .serialized, .flaky(issue: 2007), .timeLimit(.minutes(1)))
+    func displayName() {}
+
+    @Test(
+        "Split \(label("a)")) name",
+        .flaky( issue : 2_008 ),
+        arguments: [1, 2]
+    )
+    func split(n: Int) {}
+
+    @Test(.flaky(issue:	02009)) func tabAndLeadingZero() {}
+
+    @Test(.`flaky`(
+        `issue`:
+            2010
+    ))
+    func traitOverLines() {}
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "every layout -> exit 0" "0" "$INV_RC"
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  assert_eq "every layout -> each trait on its own test" \
+    "$(rows_in "$file" 'mainActor|2001' 'nonisolatedOne|2002' 'modifiersOnTheirOwnLines|2003' \
+         'anotherAttribute|2004' 'default|2005' '`reloads after a crash`|2006' 'displayName|2007' \
+         'split|2008' 'tabAndLeadingZero|2009' 'traitOverLines|2010')" "$INV_OUT"
+  assert_eq "every layout -> nothing on stderr" "" "$INV_ERR"
+  # MUTATIONS, one per thing the attaching does: the line reader, no
+  # backticked name, backticks kept, strings read as code, no space before
+  # the colon.
+  assert_each_mutation_changes_its_row "$tree" <<< "2001|$LINE_READER"
+  # shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
+  assert_each_mutation_changes_its_row "$tree" <<'MUTATIONS'
+2006|s/(NAME = re\.compile\(r.\\s\+\()`\[\^`\\n\]\+`\|/\1/
+2005|s/if name\.startswith\("`"\) and PLAIN/if False and PLAIN/
+2007|s/^(TOP = re\.compile\(r.\/\/\|\/\\\*\|)#\*"\|/\1/
+2008|s/`\?issue`\?\\s\*:\\s\*/`?issue`?:\\s*/
+MUTATIONS
+}
+
+test_inventory_attaches_two_quarantines_in_one_file_each_to_its_own_test() {
+  local file=Tests/AcmeTests/ThemeStoreTests.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" ThemeStoreTests.swift <<'SWIFT'
+struct ThemeStoreTests {
+    @Test(.flaky(issue: 1201)) func watcherReloadsOnExternalAdd() async throws {
+    }
+
+    @Test
+    func loadsBuiltInThemes() {}
+
+    @Test(
+        .flaky(issue: 1300)
+    )
+    @MainActor
+    func watcherReloadsOnExternalRemove() async throws {}
+}
+SWIFT
+  local expected
+  expected="$(rows_in "$file" 'watcherReloadsOnExternalAdd|1201' 'watcherReloadsOnExternalRemove|1300')"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "two quarantines in one file -> each on its own test" "$expected" "$INV_OUT"
+  # MUTATION: attach each trait to the first attribute's test.
+  inventory_of "$(mk_mutant 's/if open_ < m\.start\(\) and \(close < 0 or m\.start\(\) < close\):/if True:/')" "$tree"
+  assert_eq "first-attribute mutation -> #1300 on the first test, so this case can fail" \
+    "$(rows_in "$file" 'watcherReloadsOnExternalAdd|1201' 'watcherReloadsOnExternalAdd|1300')" "$INV_OUT"
+  inventory_of "$(mk_mutant "$LINE_READER")" "$tree"
+  assert_eq "line-reader mutation -> #1201 on the next test, so this case can fail" \
+    "$(rows_in "$file" 'loadsBuiltInThemes|1201' 'watcherReloadsOnExternalRemove|1300')" "$INV_OUT"
+}
+
+test_inventory_reads_no_comment_or_string() {
+  # Each of 2101 to 2106 is a trait in a comment or a string, and makes no
+  # row; 2107 to 2109 are real traits that a misread literal before them on
+  # their line would swallow.
+  local file=Tests/AcmeTests/NotCode.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" NotCode.swift <<'SWIFT'
+struct NotCode {
+    /// ```swift
+    /// @Test(.flaky(issue: 2101))
+    /// func docExample() async { … }
+    /// ```
+    // @Test(.flaky(issue: 2102)) func commentedOut() {}
+    /* outer /* inner */ @Test(.flaky(issue: 2103)) func inANestedComment() {} */
+    let quoted = "@Test(.flaky(issue: 2104)) func inAString()"
+    let multi = """
+        @Test(.flaky(issue: 2105)) func inAMultiLineString()
+        """
+    let raw = #"say "@Test(.flaky(issue: 2106)) func inARawString()" now"#
+    let message = "failure means .flaky(issue:) did not re-run the body"
+    let interpolated = "\(value /* " */)"; @Test(.flaky(issue: 2107)) func afterAnInterpolation() {}
+    let pattern = #/"(\w+)/#; @Test(.flaky(issue: 2108)) func afterARegex() {}
+    let path = #/a\/#"b/#; @Test(.flaky(issue: 2109)) func afterAnEscapeInARegex() {}
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "comments and strings -> no row; the real traits after them -> theirs" \
+    "$(rows_in "$file" 'afterAnInterpolation|2107' 'afterARegex|2108' 'afterAnEscapeInARegex|2109')" "$INV_OUT"
+  assert_eq "comments and strings -> nothing on stderr" "" "$INV_ERR"
+  # MUTATIONS, one per kind of literal: line comments, nesting, strings,
+  # multi-line strings, raw strings, interpolations, `#/` regexes and their
+  # escapes.
+  assert_each_mutation_changes_its_row "$tree" <<< "2101|$NO_LINE_COMMENTS
+2102|$NO_LINE_COMMENTS"
+  # shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
+  assert_each_mutation_changes_its_row "$tree" <<'MUTATIONS'
+2103|s/depth \+= 1 if m\.group\(\) == "\/\*" else -1/depth = 1 if m.group() == "\/*" else 0/
+2104|s/^(TOP = re\.compile\(r.\/\/\|\/\\\*\|)#\*"\|/\1/
+2105|s/multi = text\.startswith\(.{5}, q\)/multi = False/
+2106|s/^( *close = .*) \+ hashes$/\1/
+2107|s/code_end\(i \+ 1, INNER\) if text\.startswith\("\(", i\) else i \+ 1/i + 1/
+2108|s/^(TOP = re\.compile\(r.\/\/\|\/\\\*\|#\*")\|#\+\//\1/
+2109|s/i \+= 2 if text\[i\] == "\\\\" else 1/i += 1/
+MUTATIONS
+}
+
+test_inventory_reads_a_backticked_name_as_a_name() {
+  # A raw identifier may hold a quote, a comment opener or a parenthesis.
+  # Between its backticks it is a name, and opens no literal; a backtick in
+  # a comment or a string is part of that comment or string.
+  local file=Tests/AcmeTests/RawNames.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" RawNames.swift <<'SWIFT'
+struct RawNames {
+    @Test(.flaky(issue: 2901)) func `says "hi"`() {}
+    @Test(.flaky(issue: 2902)) func `opens "quote`() {}
+    let label = "\(Self.`a "b`)"; @Test(.flaky(issue: 2903)) func afterAnInterpolation() {}
+    // a `backtick "in a comment
+    let s = "a `tick` in a string"
+    @Test(.flaky(issue: 2904)) func last() {}
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "backticked names -> exit 0" "0" "$INV_RC"
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  assert_eq "backticked names -> each trait on its own test, the name as its test ID spells it" \
+    "$(rows_in "$file" '`says "hi"`|2901' '`opens "quote`|2902' 'afterAnInterpolation|2903' 'last|2904')" \
+    "$INV_OUT"
+  assert_eq "backticked names -> nothing on stderr" "" "$INV_ERR"
+  # MUTATIONS: read a backticked name as code, at the top and in an
+  # interpolation.
+  # shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
+  local no_top='s/^(TOP = .*)\|`\[\^`\\r\\n\]\*`/\1/' no_inner='s/^(INNER = .*)\|`\[\^`\\r\\n\]\*`/\1/'
+  assert_each_mutation_changes_its_row "$tree" <<< "2901|$no_top
+2902|$no_top"
+  inventory_of "$(mk_mutant "$no_inner")" "$tree"
+  assert_lacks "interpolation mutation -> #2903 lost, so this case can fail" "$INV_OUT" \
+    "$(rows_in "$file" 'afterAnInterpolation|2903')"
+
+  tree="$(mktmpd)"
+  swift_fixture "$tree" RawNames.swift <<'SWIFT'
+@Test(.flaky(issue: 2905)) func `matches a/*b`() {}
+@Test(.flaky(issue: 2906)) func next() {}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  assert_eq "a comment opener in a backticked name -> both rows" \
+    "$(rows_in "$file" '`matches a/*b`|2905' 'next|2906')" "$INV_OUT"
+  inventory_of "$(mk_mutant "$no_top")" "$tree"
+  assert_eq "name-as-code mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+}
+
+# MUTATION shared by the cases below: read every `"""` as a multi-line opener.
+readonly NO_ONE_LINE_RAW='s/^( *multi = text\.startswith\(.{5}, q\)) and not .*$/\1/'
+
+test_inventory_reads_a_raw_string_of_quotes_as_one_line() {
+  # `#"""` opens a one-line string when a `"` and its `#` follow later on its
+  # line, as Swift reads it. Read as a multi-line opener, each of these runs
+  # to the end of its file and hides the quarantine after it.
+  local tree name
+  tree="$(mktmpd)"
+  swift_fixture "$tree" FourQuotes.swift <<'SWIFT'
+@Test func a() { #expect(x == #""""#) }
+@Test(.flaky(issue: 2501)) func b() {}
+SWIFT
+  swift_fixture "$tree" ThreeQuotes.swift <<'SWIFT'
+@Test func a() { #expect(x == #"""#) }
+@Test(.flaky(issue: 2502)) func b() {}
+SWIFT
+  swift_fixture "$tree" InAnInterpolation.swift <<'SWIFT'
+@Test func a() { #expect(x == "\(f(#"""#))") }
+@Test(.flaky(issue: 2503)) func b() {}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "one-line raw strings of quotes -> exit 0" "0" "$INV_RC"
+  assert_eq "one-line raw strings of quotes -> each trait on the test after it" \
+    "$(rows_in Tests/AcmeTests/FourQuotes.swift 'b|2501'
+       rows_in Tests/AcmeTests/InAnInterpolation.swift 'b|2503'
+       rows_in Tests/AcmeTests/ThreeQuotes.swift 'b|2502')" "$INV_OUT"
+  assert_eq "one-line raw strings of quotes -> nothing on stderr" "" "$INV_ERR"
+  inventory_of "$(mk_mutant "$NO_ONE_LINE_RAW")" "$tree"
+  assert_eq "multi-line mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+  for name in FourQuotes InAnInterpolation ThreeQuotes; do
+    assert_contains "multi-line mutation -> stderr names $name.swift:1" "$INV_ERR" \
+      "Tests/AcmeTests/$name.swift:1: the inventory reads this string as open"
+  done
+
+  # A misread that a later delimiter closes is silent, and moves the trait:
+  # the raw block's `"""#` closes the string `#""""#` opened, and #2504 goes
+  # to the `func` after both. A `"""` after `#`s and nothing more on its line
+  # stays a multi-line opener, so the block's own trait makes no row.
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Deprecated.swift <<'SWIFT'
+@Test(.flaky(issue: 2504)) @available(*, deprecated, message: #""""#) func quoted() {}
+let fixture = #"""
+    @Test(.flaky(issue: 2505)) func inARawMultiLineString() {}
+    """#
+func later() {}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "a one-line raw string in the attribute -> the trait on its own test" \
+    "$(rows_in Tests/AcmeTests/Deprecated.swift 'quoted|2504')" "$INV_OUT"
+  inventory_of "$(mk_mutant "$NO_ONE_LINE_RAW")" "$tree"
+  assert_eq "multi-line mutation -> #2504 on the func after the raw block, so this case can fail" \
+    "$(rows_in Tests/AcmeTests/Deprecated.swift 'later|2504')" "$INV_OUT"
+  # MUTATION: read every `#"""` as a one-line opener.
+  assert_each_mutation_changes_its_row "$tree" <<< '2505|s/and not \(hashes and/and not (hashes or/'
+}
+
+test_inventory_reports_a_literal_it_reads_to_the_end_of_a_file() {
+  # A bare regex holding `"""` or `/*` opens, as the scan reads it, a string
+  # or a block comment that nothing closes. Each gets a line on stderr naming
+  # where it opens. A `.flaky(` after it may be a quarantine the rows leave
+  # out, so the command fails; with none after it, the command succeeds.
+  local tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Hidden.swift <<'SWIFT'
+struct Hidden {
+    let delimiter = /"""/
+    @Test(.flaky(issue: 2701)) func afterTheRegex() {}
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "a .flaky( after an open literal -> exit 2" "2" "$INV_RC"
+  assert_eq "a .flaky( after an open literal -> one line, naming where it opens" \
+    "nightly-quarantine-audit: inventory: Tests/AcmeTests/Hidden.swift:2: the inventory reads this string as open to the end of the file, so a .flaky( after it may be a quarantine it cannot see; if the file compiles, the fix is in the inventory's reader in scripts/nightly-quarantine-audit.sh" \
+    "$INV_ERR"
+  # MUTATIONS: succeed anyway; say nothing.
+  inventory_of "$(mk_mutant 's/^    if hidden:$/    if False:/')" "$tree"
+  assert_eq "succeed mutation -> exit 0, so this case can fail" "0" "$INV_RC"
+  inventory_of "$(mk_mutant 's/^( *)if unclosed is not None:$/\1if False:/')" "$tree"
+  assert_eq "quiet mutation -> nothing on stderr, so this case can fail" "" "$INV_ERR"
+
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Benign.swift <<'SWIFT'
+struct Benign {
+    @Test(.flaky(issue: 2702)) func beforeTheRegex() {}
+    let slashes = /\/*/
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "no .flaky( after an open literal -> exit 0" "0" "$INV_RC"
+  assert_eq "no .flaky( after an open literal -> the rows before it" \
+    "$(rows_in Tests/AcmeTests/Benign.swift 'beforeTheRegex|2702')" "$INV_OUT"
+  assert_eq "no .flaky( after an open literal -> one line, naming where it opens" \
+    "nightly-quarantine-audit: inventory: Tests/AcmeTests/Benign.swift:3: the inventory reads this block comment as open to the end of the file, and no .flaky( follows it" \
+    "$INV_ERR"
+  # MUTATIONS: look for a .flaky( anywhere in the file; say nothing.
+  inventory_of "$(mk_mutant 's/FLAKY\.search\(text, start\)/FLAKY.search(text)/')" "$tree"
+  assert_eq "whole-file mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+  inventory_of "$(mk_mutant 's/^( *)if unclosed is not None:$/\1if False:/')" "$tree"
+  assert_eq "quiet mutation -> nothing on stderr, so this case can fail" "" "$INV_ERR"
+}
+
+test_inventory_reports_nothing_for_a_file_whose_literals_all_close() {
+  local file=Tests/AcmeTests/Closed.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Closed.swift <<'SWIFT'
+struct Closed {
+    /* a /* nested */ block comment */
+    let quote = #"""#
+    let quotes = #""""#
+    let doubled = ##"a "# inside"##
+    let block = #"""
+        raw "text" with \#(value) and "#
+        """#
+    let multi = """
+        "\(label("x"))" and \"""
+        """
+    let interpolated = "\(f("a)")) // not a comment"
+    let pattern = #/"[/*]"/#
+    @Test(.flaky(issue: 2703)) func afterEveryLiteral() {}
+}
+SWIFT
+  printf '// a line comment that ends the file with no line break' >> "$tree/$file"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "every literal closed -> exit 0" "0" "$INV_RC"
+  assert_eq "every literal closed -> the trait after them" \
+    "$(rows_in "$file" 'afterEveryLiteral|2703')" "$INV_OUT"
+  assert_eq "every literal closed -> nothing on stderr" "" "$INV_ERR"
+  # MUTATION: read a line comment that the end of the file ends as open.
+  inventory_of "$(mk_mutant '/^ *i = n if i < 0 else i$/d')" "$tree"
+  assert_contains "open-comment mutation -> a line on stderr, so this case can fail" "$INV_ERR" "$file:16:"
+}
+
+test_inventory_mutation_helper_fails_a_mutant_that_crashes() {
+  # A mutant that crashes writes no rows, so it changes every row. The
+  # helper must fail it on its exit status, not count it as a proof. It runs
+  # in a subshell here, so the failure it reports stays out of this run's.
+  local crash='s/^main\(sys\.argv\[1\]\)$/main(sys.argv[9])/' tree verdict
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Case.swift <<< '@Test(.flaky(issue: 2801)) func t() {}'
+  verdict="$(assert_each_mutation_changes_its_row "$tree" <<< "2801|$crash")"
+  assert_contains "a crashing mutant changes the row" "$verdict" "ok   - mutation [$crash] -> changes #2801's row"
+  assert_contains "a crashing mutant -> the helper fails it on its exit status" "$verdict" \
+    "FAIL - mutation [$crash] -> the mutant runs"
+}
+
+test_inventory_marks_what_it_cannot_attach() {
+  # Each `.flaky(` gets a row with `?` where the scan cannot say, and a line
+  # on stderr naming its place: an issue given by a constant or a hex
+  # literal, a trait stored or made outside a `@Test(` attribute, an attribute
+  # whose declaration is lost before a `func`, and one with no `func` after.
+  local file=Tests/AcmeTests/Unattached.swift tree
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Unattached.swift <<'SWIFT'
+struct Unattached {
+    static let issue = 1201
+    @Test(.flaky(issue: Self.issue)) func underAConstant() {}
+    @Test(.flaky(issue: 0x4B1)) func underAHexLiteral() {}
+    static let stored = Trait.flaky(issue: 2201)
+    static func quarantine(_ n: Int) -> FlakyTrait { .flaky(issue: n) }
+    @Test(.flaky(issue: 2202))
+    var notATest: Int { 0 }
+}
+
+struct Later {
+    func later() {}
+    @Test(.flaky(issue: 2203))
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "what cannot be attached -> exit 0" "0" "$INV_RC"
+  assert_eq "what cannot be attached -> a row each, ? where it cannot say" \
+    "$(rows_in "$file" 'underAConstant|?' 'underAHexLiteral|?' '?|2201' '?|?' '?|2202' '?|2203')" "$INV_OUT"
+  local line
+  for line in 3 4 5 6 7 13; do
+    assert_contains "what cannot be attached -> stderr names line $line" "$INV_ERR" "$file:$line: cannot read the"
+  done
+  # MUTATIONS: drop such a row silently, as a reader that requires both does;
+  # attach a trait to a `func` past its lost declaration; say nothing.
+  inventory_of "$(mk_mutant 's/^( *)rows\.append\(/\1if func != "?": rows.append(/')" "$tree"
+  assert_eq "drop-unknown-function mutation -> rows lost, so this case can fail" \
+    "$(rows_in "$file" 'underAConstant|?' 'underAHexLiteral|?')" "$INV_OUT"
+  inventory_of "$(mk_mutant 's/^( *)rows\.append\(/\1if number != "?": rows.append(/')" "$tree"
+  assert_eq "drop-unknown-issue mutation -> the mutant runs" "0" "$INV_RC"
+  assert_lacks "drop-unknown-issue mutation -> the constant's row lost, so this case can fail" "$INV_OUT" \
+    "$(rows_in "$file" 'underAConstant|?')"
+  inventory_of "$(mk_mutant 's/elif ch in "\{\};" and depth <= 0:/elif False:/')" "$tree"
+  assert_contains "no-guard mutation -> #2202 on the next struct's func, so this case can fail" "$INV_OUT" \
+    "$(rows_in "$file" 'later|2202')"
+  inventory_of "$(mk_mutant 's/^( *)if unread:$/\1if False:/')" "$tree"
+  assert_eq "quiet mutation -> nothing on stderr, so this case can fail" "" "$INV_ERR"
+}
+
+test_inventory_fails_when_it_cannot_read_the_tree() {
+  # Every caller stops on a failed inventory; a partial one would answer
+  # "not quarantined" for a test it never read.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  local swallow='s/^( *)sys\.exit\(f"nightly-quarantine-audit: inventory: \{error\}"\)$/\1pass/' tree
+  tree="$(mktmpd)"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "no Tests/ -> exit 2" "2" "$INV_RC"
+  assert_contains "no Tests/ -> its error on stderr" "$INV_ERR" "Tests"
+  inventory_of "$(mk_mutant 's/os\.walk\(tests, onerror=fail\)/os.walk(tests)/')" "$tree"
+  assert_eq "no-onerror mutation: no Tests/ -> exit 0, so this case can fail" "0" "$INV_RC"
+  inventory_of "$(mk_mutant "$swallow")" "$tree"
+  assert_eq "swallow mutation: no Tests/ -> exit 0, so this case can fail" "0" "$INV_RC"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    echo "skip - unreadable file: root reads it anyway"
+    return
+  fi
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Case.swift <<'SWIFT'
+@Test(.flaky(issue: 1201)) func t() {}
+SWIFT
+  chmod 000 "$tree/Tests/AcmeTests/Case.swift"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "an unreadable file -> exit 2" "2" "$INV_RC"
+  assert_contains "an unreadable file -> its error on stderr" "$INV_ERR" "Case.swift"
+  inventory_of "$(mk_mutant "$swallow")" "$tree"
+  assert_eq "swallow mutation: an unreadable file -> exit 0, so this case can fail" "0" "$INV_RC"
+  chmod 644 "$tree/Tests/AcmeTests/Case.swift"
+}
+
+# Copies each Swift file under $1/Tests into $2/tree, planting
+# `.flaky(issue: N)`, N unique, in the last `@Test` whose function a line rule
+# names: a line that opens with `@Test` and holds `func NAME(`, or one that
+# opens with `@Test` above a line that opens with `func NAME(`. The rule skips
+# a candidate with a `"` or `//` before its `func`, and one inside a `/* */` or
+# `"""` region, which it finds by counting `/*` and `*/` on each line and by
+# taking a line that ends with `"""` to open a string and one that starts with
+# it to close one; a file whose regions do not pair up gets no trait. Its job
+# is to be right whenever it plants, not to plant everywhere. Writes one row
+# per planted trait to $2/planted.tsv: file, function, issue, line. It shares
+# nothing with the inventory's reader.
+plant_every_test_file() {
+  python3 -I - "$1" "$2" <<'PY'
+import os, re, sys
+
+source, work = sys.argv[1], sys.argv[2]
+ATTRIBUTE = re.compile(r'\s*@Test\b')
+FUNC = re.compile(r'\bfunc\s+(`[^`]+`|[A-Za-z_]\w*)\s*[(<]')
+QUOTES = '"""'
+
+
+def last_test(lines):
+    last, depth, in_string = None, 0, False
+    for k, line in enumerate(lines):
+        if in_string:
+            if line.lstrip().startswith(QUOTES):
+                in_string = False
+                if line.rstrip().endswith(QUOTES) and line.strip() != QUOTES:
+                    return None  # a closer that opens another string
+            continue
+        if depth == 0 and ATTRIBUTE.match(line) and not any(s in line for s in ("/*", "*/", QUOTES)):
+            func = FUNC.search(line)
+            before = line[:func.start()] if func else ""
+            if func is None and k + 1 < len(lines):
+                func = FUNC.match(lines[k + 1].lstrip())
+            if func and '"' not in before and "//" not in before:
+                last = k, func.group(1)
+        depth += line.count("/*") - line.count("*/")
+        if depth < 0:
+            return None
+        in_string = depth == 0 and line.rstrip().endswith(QUOTES)
+    return None if depth or in_string else last
+
+
+issue, rows = 900000, []
+for directory, subdirectories, files in os.walk(os.path.join(source, "Tests")):
+    subdirectories.sort()
+    for name in sorted(files):
+        path = os.path.join(directory, name)
+        if not name.endswith(".swift") or os.path.islink(path) or not os.path.isfile(path):
+            continue
+        relative = os.path.relpath(path, source)
+        with open(path, "rb") as f:
+            lines = f.read().decode("utf-8", "surrogateescape").split("\n")
+        last = last_test(lines)
+        if last:
+            k, func = last
+            issue += 1
+            at = lines[k].index("@Test") + len("@Test")
+            trait = ".flaky(issue: %d)" % issue
+            if lines[k].startswith("(", at):
+                lines[k] = lines[k][:at + 1] + trait + ", " + lines[k][at + 1:]
+            else:
+                lines[k] = lines[k][:at] + "(" + trait + ")" + lines[k][at:]
+            if func.startswith("`") and re.match(r'[A-Za-z_]\w*\Z', func[1:-1]):
+                func = func[1:-1]
+            rows.append("%s\t%s\t%d\t%d\n" % (relative, func, issue, k + 1))
+        os.makedirs(os.path.join(work, "tree", os.path.dirname(relative)), exist_ok=True)
+        with open(os.path.join(work, "tree", relative), "wb") as f:
+            f.write("\n".join(lines).encode("utf-8", "surrogateescape"))
+with open(os.path.join(work, "planted.tsv"), "wb") as f:
+    f.write("".join(rows).encode("utf-8", "surrogateescape"))
+PY
+}
+
+# Runs `inventory` from $1 over the planted tree in $2 and prints what it gets
+# wrong. When the inventory fails, that is its stderr and what the failure
+# means. Otherwise it is each planted trait it does not find on its own test,
+# each row that neither a planted trait nor the unplanted tree ($2/own.tsv)
+# accounts for, and each stderr line the unplanted tree ($2/own.err) does not
+# give. Sets INV_OUT, INV_ERR and INV_RC as `inventory_of` does.
+misreads_of() {
+  inventory_of "$1" "$2/tree"
+  if [[ "$INV_RC" -ne 0 ]]; then
+    printf '%s\n' "$INV_ERR" "The inventory exits $INV_RC: its reader cannot read a test file to its end, and says where above. Nothing is lost silently, but a quarantine added after that line stops the flake tools, which treat a failed inventory as fatal, until the inventory's reader in scripts/nightly-quarantine-audit.sh is taught the form."
+    return
+  fi
+  local why="the inventory's reader in scripts/nightly-quarantine-audit.sh misreads this file, or this check's line rule (plant_every_test_file in scripts/nightly-quarantine-audit.test.sh) took a line that is not a test. If the line is a test, teach the reader the form that hides it; if it is not, teach the line rule to skip it."
+  printf '%s\n' "$INV_OUT" > "$2/rows.tsv"
+  printf '%s\n' "$INV_ERR" > "$2/err.txt"
+  {
+    awk -F'\t' -v why="$why" '
+      FILENAME == ARGV[1] { at[$1 FS $2 FS $3] = $1 ":" $4 ": #" $3 ", planted on " $2 ", is not on it in the rows: "; next }
+      FILENAME == ARGV[2] { own[$0]; next }
+      $0 == "" { next }
+      $0 in at { found[$0]++; next }
+      !($0 in own) { print $1 ": a row the planting does not account for, " $2 " #" $3 ": " why }
+      END { for (k in at) if (found[k] != 1) print at[k] why }
+    ' "$2/planted.tsv" "$2/own.tsv" "$2/rows.tsv"
+    awk -v why="$why" '
+      FILENAME == ARGV[1] { own[$0]; next }
+      $0 != "" && !($0 in own) { print "a line on stderr the unplanted tree does not give: " $0 ": " why }
+    ' "$2/own.err" "$2/err.txt"
+  } | sort
+}
+
+# Plants a trait in every test file under $1 (the repository, or a fixture
+# tree) and prints what the inventory from $2 gets wrong, as `misreads_of`
+# does, in work dir $3. Sets PLANTED to the number of traits planted.
+PLANTED=0
+planted_misreads() {
+  plant_every_test_file "$1" "$3" || return
+  PLANTED="$(wc -l < "$3/planted.tsv" | tr -d ' ')"
+  inventory_of "$SCRIPT" "$1"
+  printf '%s\n' "$INV_OUT" > "$3/own.tsv"
+  printf '%s\n' "$INV_ERR" > "$3/own.err"
+  misreads_of "$2" "$3"
+}
+
+test_inventory_finds_a_quarantine_planted_in_every_test_file() {
+  # A misread hides every quarantine after it in its file, so each test file
+  # gets one on the last test a line rule can name, and each must come back
+  # on its own test, with no other row and no stderr line that the unplanted
+  # tree does not give.
+  local d; d="$(mktmpd)"
+  planted_misreads "$HERE/.." "$SCRIPT" "$d" > "$d/report"
+  assert_eq "planting -> exit 0" "0" "$?"
+  assert_eq "planted tree -> all $PLANTED planted traits on their own tests, and nothing else" \
+    "" "$(cat "$d/report")"
+  # MUTATION: read every `"""` as a multi-line opener. The `#""""#` in
+  # SQLMigrationLoaderTests.swift then reads as open to the end of that file.
+  misreads_of "$(mk_mutant "$NO_ONE_LINE_RAW")" "$d" > "$d/report"
+  assert_eq "multi-line mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+  assert_contains "multi-line mutation -> the report names the file the reader cannot read" \
+    "$(cat "$d/report")" "Tests/TBDDaemonTests/SQLMigrationLoaderTests.swift:"
+  assert_contains "multi-line mutation -> the report says what the failure means" \
+    "$(cat "$d/report")" "Nothing is lost silently"
+  assert_lacks "multi-line mutation -> the report lists no planted trait" \
+    "$(cat "$d/report")" "planted on"
+}
+
+test_inventory_planting_skips_lines_that_are_not_tests() {
+  # A file the inventory reads right must not fail the planted-tree case:
+  # the line rule skips a `func` in a display name or a trailing comment, a
+  # test in a block comment or in a `"""` string, and the unplanted tree's
+  # own stderr line is not a misread.
+  local root d
+  root="$(mktmpd)"; d="$(mktmpd)"
+  swift_fixture "$root" BlockCommentedLast.swift <<'SWIFT'
+struct BlockCommentedLast {
+    @Test func stillRuns() {}
+    /*
+    @Test func disabledUntilFix() {}
+    */
+}
+SWIFT
+  swift_fixture "$root" DisplayNameWithFunc.swift <<'SWIFT'
+struct DisplayNameWithFunc {
+    @Test("func parse(_:) rejects empty input")
+    func rejectsEmpty() {}
+}
+SWIFT
+  swift_fixture "$root" TrailingCommentFunc.swift <<'SWIFT'
+struct TrailingCommentFunc {
+    @Test(.serialized) // renamed from func oldName()
+    func newName() {}
+}
+SWIFT
+  swift_fixture "$root" SourceFixture.swift <<'SWIFT'
+struct SourceFixture {
+    @Test func scansSource() { #expect(Self.source.contains("@Test")) }
+    static let source = """
+        @Test func fixture() {}
+        """
+}
+SWIFT
+  swift_fixture "$root" ConstantIssue.swift <<'SWIFT'
+struct ConstantIssue {
+    static let issue = 1234
+    @Test(.flaky(issue: Self.issue)) func quarantinedUnderAConstant() {}
+    @Test func other() {}
+}
+SWIFT
+  planted_misreads "$root" "$SCRIPT" "$d" > "$d/report"
+  assert_eq "fixtures -> the inventory reads each, so nothing to report" "" "$(cat "$d/report")"
+  assert_eq "fixtures -> a trait on each test the line rule can name for certain" \
+    "$(printf 'Tests/AcmeTests/BlockCommentedLast.swift\tstillRuns\t900001\t2
+Tests/AcmeTests/ConstantIssue.swift\tother\t900002\t4
+Tests/AcmeTests/SourceFixture.swift\tscansSource\t900003\t2')" "$(cat "$d/planted.tsv")"
+  # The unplanted tree's stderr is what the planted tree's is held to: held
+  # to empty, the constant's line reads as a misread.
+  : > "$d/own.err"
+  misreads_of "$SCRIPT" "$d" > "$d/report"
+  assert_contains "empty-baseline variant -> the constant's stderr line reported, so this case can fail" \
+    "$(cat "$d/report")" "a line on stderr the unplanted tree does not give"
 }
 
 # ---------------------------------------------------------------------------

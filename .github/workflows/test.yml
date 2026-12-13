@@ -109,14 +109,14 @@ jobs:
     # `remote-verify.test.sh` and the two sweep harnesses take 5 to 6 s each,
     # `lint-daemon-layers.test.sh` about 15 s on a heavily loaded Mac, and every other
     # step under 2 s. Two harnesses that run did not include take, on a Mac
-    # (three runs each), 4 to 5 s for `nightly-quarantine-audit.test.sh` and
+    # (three runs each), 28 to 29 s for `nightly-quarantine-audit.test.sh` and
     # under 1 s for `nightly-report.test.sh`. With the arm's cases,
     # `nightly-flake-stress.test.sh` takes 80 to 81 s on a Mac (three runs).
-    # None of the three has a CI figure yet. Were the stress harness to take
-    # that long here, about 55 s more than in that run, the bound would still
-    # leave room for a runner several times slower than that one; an unbounded
-    # wedge would occupy a Linux runner for six hours and leave this check
-    # unreported for the whole of it.
+    # None of the three has a CI figure yet. Were the stress and audit
+    # harnesses to take that long here, about 85 s more than in that run, the
+    # bound would still leave room for a runner more than three times slower
+    # than that one; an unbounded wedge would occupy a Linux runner for six
+    # hours and leave this check unreported for the whole of it.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
