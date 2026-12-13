@@ -22,9 +22,12 @@ import TestSupport
 /// boots out the test label. It runs even when an assertion throws.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TBD_LIVE_LAUNCHD"] == "1"))
 struct LaunchdLiveTests {
-    /// How long a test waits for launchd to settle a state it is about to
-    /// assert on, such as the job's process exiting.
-    static let settleWait: Duration = .seconds(5)
+    /// Every wait for a state a test is about to assert on, such as the job's
+    /// process exiting, is bounded by `TestDeadlines.saturatedPass`. These
+    /// two are observation windows instead: how long a test watches for
+    /// something that must not happen, which is the assertion itself.
+    static let survivalWindow: Duration = .seconds(2)
+    static let restartWindow: Duration = .seconds(3)
     static let pollInterval: Duration = .milliseconds(50)
 
     // MARK: - Tests
@@ -60,8 +63,7 @@ struct LaunchdLiveTests {
             _ = try await fixture.launch()
             let label = try await fixture.label()
 
-            let listed = await fixture.waitForListedPid(of: label) { $0 == "-" }
-            #expect(listed == "-", "launchctl list pid column for \(label): \(listed ?? "<not listed>")")
+            try await fixture.waitForListedPid(of: label, toShow: "-")
 
             let print = await fixture.launchctl.run(["print", fixture.serviceTarget(label)])
             #expect(LaunchCommand.jobHasFinished(print), "launchctl print \(label): \(print)")
@@ -78,9 +80,8 @@ struct LaunchdLiveTests {
             let calls = await fixture.launchctl.calls
             #expect(listed == nil, "\(label) is still in launchctl list (pid column \(listed ?? "")); calls: \(calls)")
 
-            try await Task.sleep(for: .seconds(2))
-            #expect(signalZero(launched.standIn.pid) == 0, "the stand-in \(launched.standIn.pid) is gone")
-            #expect(signalZero(serve.pid) == 0, "--serve \(serve.pid) is gone")
+            try await requireRunning(["the stand-in": launched.standIn, "--serve": serve],
+                                     throughout: Self.survivalWindow, after: "the bootout")
         }
     }
 
@@ -90,18 +91,16 @@ struct LaunchdLiveTests {
             let label = try await fixture.label()
             let directory = try #require(await fixture.launchctl.launchDirectory)
             let pidFile = directory.appendingPathComponent(HelperLaunchJob.pidFileName)
-            try #require(await fixture.waitForListedPid(of: label) { $0 == "-" } == "-",
-                         "the job was still running before the stand-in was killed")
+            // The job must have finished before the stand-in is killed.
+            try await fixture.waitForListedPid(of: label, toShow: "-")
 
             #expect(kill(launched.standIn.pid, SIGTERM) == 0)
-            try await Task.sleep(for: .seconds(3))
+            try await requireGone(launched.standIn, named: "the stand-in")
 
             // `--launch` removed the launch directory once it had the pid, so a
             // restarted `--serve` would find it gone and write nothing; the pid
             // file and the listing are corroboration.
-            #expect(!FileManager.default.fileExists(atPath: pidFile.path), "a new pid file appeared at \(pidFile.path)")
-            let listed = await fixture.listedPid(of: label)
-            #expect(listed == "-", "launchctl list pid column for \(label): \(listed ?? "<not listed>")")
+            try await fixture.requireNoRestart(of: label, pidFile: pidFile, throughout: Self.restartWindow)
             // The direct evidence: launchd counts every run of a job.
             let print = await fixture.launchctl.run(["print", fixture.serviceTarget(label)])
             #expect(Self.runs(in: print.output) == 1, "launchctl print \(label): \(print)")
@@ -114,22 +113,16 @@ struct LaunchdLiveTests {
             let serve = try #require(launched.serve, "no --serve found as the stand-in's parent")
             let label = try await fixture.label()
             let target = fixture.serviceTarget(label)
-            try #require(await fixture.waitForJobToFinish(target: target),
-                         "the job was still running; booting it out would not test a finished job")
+            // Booting out a job still running would not test a finished one.
+            try await fixture.waitForJobToFinish(target: target)
             let printBefore = await fixture.launchctl.run(["print", target])
 
             let bootout = await fixture.launchctl.run(["bootout", target])
             #expect(bootout.status == 0, "launchctl bootout \(target): \(bootout)")
 
-            try await Task.sleep(for: .seconds(2))
-            #expect(signalZero(launched.standIn.pid) == 0, """
-                the stand-in \(launched.standIn.pid) is gone; \
-                launchctl print before the bootout: \(printBefore.output)
-                """)
-            #expect(signalZero(serve.pid) == 0, """
-                --serve \(serve.pid) is gone; \
-                launchctl print before the bootout: \(printBefore.output)
-                """)
+            try await requireRunning(["the stand-in": launched.standIn, "--serve": serve],
+                                     throughout: Self.survivalWindow,
+                                     after: "the bootout; launchctl print before it: \(printBefore.output)")
         }
     }
 
@@ -141,10 +134,7 @@ struct LaunchdLiveTests {
             #expect(kill(launched.standIn.pid, SIGTERM) == 0)
 
             // `--serve` lists its coalition every 30 seconds.
-            let outcome = await pollUntilTrue(timeout: .seconds(45), pollInterval: .milliseconds(250)) {
-                !serve.isRunning
-            }
-            #expect(outcome != .timedOut, "--serve \(serve.pid) was still running 45 s after the stand-in exited")
+            try await requireGone(serve, named: "--serve", pollInterval: .milliseconds(250))
         }
     }
 
@@ -342,23 +332,70 @@ struct LaunchdLiveTests {
             return nil
         }
 
-        /// Polls `launchctl list` until `accept` takes the pid column, or the
-        /// settle wait passes; returns the last pid column read.
-        func waitForListedPid(of label: String, until accept: (String?) -> Bool) async -> String? {
+        /// Polls `launchctl list` until it shows `expected` in the pid column
+        /// for `label`. Throws `LiveWaitTimedOut`, with the column the last
+        /// probe read, when the shared deadline passes, and
+        /// `CancellationError` when the test is cancelled.
+        func waitForListedPid(of label: String, toShow expected: String) async throws {
             var last: String?
-            _ = await pollUntilTrue(timeout: LaunchdLiveTests.settleWait, pollInterval: LaunchdLiveTests.pollInterval) {
+            let start = ContinuousClock.now
+            switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass,
+                                       pollInterval: LaunchdLiveTests.pollInterval, {
                 last = await self.listedPid(of: label)
-                return accept(last)
+                return last == expected
+            }) {
+            case .satisfied: return
+            case .cancelled: throw CancellationError()
+            case .timedOut:
+                throw LiveWaitTimedOut(what: "launchctl list showing pid column \(expected) for \(label)",
+                                       observed: "pid column \(last ?? "<not listed>")",
+                                       elapsed: ContinuousClock.now - start)
             }
-            return last
         }
 
         /// Polls `launchctl print` until it says the job has no running process,
-        /// by the rule `--launch` waits on.
-        func waitForJobToFinish(target: String) async -> Bool {
-            await pollUntilTrue(timeout: LaunchdLiveTests.settleWait, pollInterval: LaunchdLiveTests.pollInterval) {
-                LaunchCommand.jobHasFinished(await self.launchctl.run(["print", target]))
-            } == .satisfied
+        /// by the rule `--launch` waits on. Throws as `waitForListedPid` does,
+        /// with the last print's output.
+        func waitForJobToFinish(target: String) async throws {
+            var last: LaunchctlResult?
+            let start = ContinuousClock.now
+            switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass,
+                                       pollInterval: LaunchdLiveTests.pollInterval, {
+                let print = await self.launchctl.run(["print", target])
+                last = print
+                return LaunchCommand.jobHasFinished(print)
+            }) {
+            case .satisfied: return
+            case .cancelled: throw CancellationError()
+            case .timedOut:
+                throw LiveWaitTimedOut(what: "launchctl print reporting \(target) finished",
+                                       observed: last.map { "\($0)" } ?? "no print",
+                                       elapsed: ContinuousClock.now - start)
+            }
+        }
+
+        /// Watches for `window` that launchd does not start the job again: no
+        /// new pid file, and no pid in the listing's pid column. Throws
+        /// `ObservedTooEarly`, naming what it saw and when, and
+        /// `CancellationError` when the test is cancelled.
+        func requireNoRestart(of label: String, pidFile: URL, throughout window: Duration) async throws {
+            var listed: String?
+            var pidFileExists = false
+            let start = ContinuousClock.now
+            switch await pollUntilTrue(timeout: window, pollInterval: .milliseconds(250), {
+                pidFileExists = FileManager.default.fileExists(atPath: pidFile.path)
+                listed = await self.listedPid(of: label)
+                return pidFileExists || listed.flatMap { Int32($0) } != nil
+            }) {
+            case .timedOut: return
+            case .cancelled: throw CancellationError()
+            case .satisfied:
+                throw ObservedTooEarly(
+                    what: "no restart of \(label) within \(window)",
+                    observed: "pid file at \(pidFile.path) \(pidFileExists ? "exists" : "absent"), "
+                        + "pid column \(listed ?? "<not listed>")",
+                    elapsed: ContinuousClock.now - start)
+            }
         }
 
         /// Kills each captured process that is still the one captured, boots
@@ -376,6 +413,63 @@ struct LaunchdLiveTests {
 
     struct LiveLaunchFailure: Error, CustomStringConvertible {
         let description: String
+    }
+
+    /// A bounded wait for a state that did not arrive.
+    struct LiveWaitTimedOut: Error, CustomStringConvertible {
+        let what: String
+        /// What the last probe saw.
+        let observed: String
+        let elapsed: Duration
+        var description: String {
+            "no \(what) within \(TestDeadlines.saturatedPass): the last probe saw \(observed), after \(elapsed)"
+        }
+    }
+
+    /// An observation window that saw what must not happen in it.
+    struct ObservedTooEarly: Error, CustomStringConvertible {
+        let what: String
+        let observed: String
+        let elapsed: Duration
+        var description: String { "expected \(what), but saw \(observed) after \(elapsed)" }
+    }
+
+    /// Waits, bounded by the shared deadline, until `process` is no longer
+    /// the process captured.
+    private func requireGone(_ process: CapturedProcess, named name: String,
+                             pollInterval: Duration = LaunchdLiveTests.pollInterval) async throws {
+        let start = ContinuousClock.now
+        switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, pollInterval: pollInterval, {
+            !process.isRunning
+        }) {
+        case .satisfied: return
+        case .cancelled: throw CancellationError()
+        case .timedOut:
+            throw LiveWaitTimedOut(what: "exit of \(name) \(process.pid)",
+                                   observed: "it running, kill(0) \(signalZero(process.pid))",
+                                   elapsed: ContinuousClock.now - start)
+        }
+    }
+
+    /// Watches `processes` for `window` and throws, naming each one gone and
+    /// when, if any stops being the process captured.
+    private func requireRunning(_ processes: [String: CapturedProcess], throughout window: Duration,
+                                after context: String) async throws {
+        var gone: [String] = []
+        let start = ContinuousClock.now
+        switch await pollUntilTrue(timeout: window, pollInterval: LaunchdLiveTests.pollInterval, {
+            gone = processes.filter { !$0.value.isRunning }
+                .map { "\($0.key) \($0.value.pid) (kill(0) \(signalZero($0.value.pid)))" }
+                .sorted()
+            return !gone.isEmpty
+        }) {
+        case .timedOut: return
+        case .cancelled: throw CancellationError()
+        case .satisfied:
+            throw ObservedTooEarly(what: "every process still running \(window) after \(context)",
+                                   observed: "gone: \(gone.joined(separator: ", "))",
+                                   elapsed: ContinuousClock.now - start)
+        }
     }
 
     /// Runs `body` with a fresh fixture and tears it down whether or not
