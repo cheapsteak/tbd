@@ -24,23 +24,50 @@ public enum ProcessCoalition {
         return buffer[0]
     }
 
-    /// Every pid the kernel lists, or nil when the listing fails.
+    /// How many buffers `allProcessIDs` fills, each twice the last, before it
+    /// gives up on a listing that fills every one.
+    static let listingAttempts = 4
+
+    /// Every pid the kernel lists, or nil when the listing fails or cannot be
+    /// shown to be complete.
     public static func allProcessIDs() -> [pid_t]? {
+        allProcessIDs { buffer, bytes in proc_listallpids(buffer, bytes) }
+    }
+
+    /// `allProcessIDs` over `list`, which behaves as `proc_listallpids` does:
+    /// given no buffer it returns how many pids to make room for, and given a
+    /// buffer of `bytes` bytes it fills it and returns how many pids it wrote,
+    /// stopping when the buffer is full.
+    ///
+    /// So a listing that fills its buffer exactly may have been cut short:
+    /// processes can start between the sizing call and the filling one, and a
+    /// pid the kernel never wrote is one nobody can tell is missing. Such a
+    /// listing is taken again into a buffer twice the size, and after
+    /// `listingAttempts` full buffers the answer is nil, never a list that may
+    /// leave a live process out.
+    static func allProcessIDs(list: (UnsafeMutableRawPointer?, Int32) -> Int32) -> [pid_t]? {
         // libproc's wrapper takes a buffer size in bytes but returns a count of pids.
-        let counted = proc_listallpids(nil, 0)
+        let counted = list(nil, 0)
         guard counted > 0 else { return nil }
         // Headroom: processes may start between the sizing and filling calls.
-        let capacity = Int(counted) + 64
-        var pids = [pid_t](repeating: 0, count: capacity)
-        let filled = pids.withUnsafeMutableBytes { raw in
-            proc_listallpids(raw.baseAddress, Int32(capacity * MemoryLayout<pid_t>.size))
+        var capacity = Int(counted) + 64
+        for _ in 0..<listingAttempts {
+            var pids = [pid_t](repeating: 0, count: capacity)
+            let filled = pids.withUnsafeMutableBytes { raw in
+                list(raw.baseAddress, Int32(capacity * MemoryLayout<pid_t>.size))
+            }
+            guard filled > 0 else { return nil }
+            if Int(filled) < capacity {
+                return pids.prefix(Int(filled)).filter { $0 > 0 }
+            }
+            capacity *= 2
         }
-        guard filled > 0 else { return nil }
-        return pids.prefix(min(Int(filled), capacity)).filter { $0 > 0 }
+        return nil
     }
 
     /// Pids other than `pid` in `pid`'s resource coalition; nil when `pid`'s own
-    /// read or the listing fails. A member whose own read fails is skipped.
+    /// read fails, or the listing fails or cannot be shown complete. A member
+    /// whose own read fails is skipped.
     public static func otherMembers(ofCoalitionOf pid: pid_t) -> [pid_t]? {
         guard let own = resourceCoalitionID(of: pid), let all = allProcessIDs() else { return nil }
         return all.filter { $0 != pid && resourceCoalitionID(of: $0) == own }
