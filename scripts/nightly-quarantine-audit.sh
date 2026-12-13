@@ -8,6 +8,18 @@
 # passed first-try every run since someone quietly fixed it. Neither is visible
 # from a green CI badge. This reads the ledger and says so.
 #
+# Those two findings, F1 and F2, are about quarantines still in the tree. The
+# ledger keeps the records of every run in the window, so a test whose
+# `.flaky(issue: N)` has been removed still has records from the runs made
+# while it carried the trait, until they age out of the window.
+# `trait-issues` lists every issue number that a `.flaky(` in a Swift file
+# under Tests/ names, and `analyze` calls a test's quarantine LIFTED when none
+# of the issues its records carry is on that list. A lifted quarantine is
+# reported as informational, with when its records leave the window, never as
+# F1 or F2. A list that is missing, unreadable or empty, or that holds a `?`
+# for something the scan could not read for certain, lifts nothing: an audit
+# that cannot see the tree reports rather than going quiet.
+#
 # THE INPUT IS THE LEDGER, NEVER A LOG. Every `.flaky` execution — including
 # clean first-try passes, which are what prove a flake is fixed — appends one
 # JSONL record to `$TBD_RETRY_METRICS_PATH`, uploaded as the `retry-metrics`
@@ -19,9 +31,11 @@
 #   scripts/nightly-quarantine-audit.sh run                      # CI: fetch + analyze
 #   scripts/nightly-quarantine-audit.sh fetch     --out-dir DIR [--days N]
 #   scripts/nightly-quarantine-audit.sh states    --ledger-dir DIR --out FILE
-#   scripts/nightly-quarantine-audit.sh inventory --out FILE
+#   scripts/nightly-quarantine-audit.sh inventory    --out FILE [--root DIR]
+#   scripts/nightly-quarantine-audit.sh trait-issues --out FILE [--root DIR]
 #   scripts/nightly-quarantine-audit.sh analyze   --ledger-dir DIR --runs-file F \
-#                                                 --issue-states F [--inventory F]
+#                                                 --issue-states F [--inventory F] \
+#                                                 [--trait-issues F]
 #
 # The split exists so `analyze` is a PURE FUNCTION of its input files and can be
 # proven against known-positive fixtures with no network — see
@@ -224,11 +238,16 @@ distinct_issues() {
 }
 
 # `cat` over the ledger dir that tolerates an empty/absent dir (jq -s [] is the
-# correct answer for "no records", and must not be an error).
+# correct answer for "no records", and must not be an error). Files are read in
+# name order, which is run order: `fetch` names each file after its run, run
+# IDs grow with time, and the IDs in one window have the same number of digits.
+# So a test's last record is its newest, whatever order `find` lists files in.
 ledger_cat() {
-  local dir="$1"
+  local dir="$1" f
   [[ -d "$dir" ]] || return 0
-  find "$dir" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null
+  find "$dir" -name '*.jsonl' -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+    cat -- "$f"
+  done
 }
 
 # --- inventory: source-tree `.flaky(issue:)` sites ----------------------------
@@ -261,19 +280,84 @@ inventory() {
       done
 }
 
+# --- trait-issues: every issue a `.flaky(` in the tree names ------------------
+
+# Emits one line per distinct issue number that a `.flaky(` in a Swift file
+# under Tests/ names, and a `?` line when the tree may quarantine an issue the
+# scan cannot read. `analyze` decides a lifted quarantine from this list, so a
+# trait it misses silences F1 and F2 for a quarantine still in force. It is
+# therefore looser than `inventory`, which keeps a trait only when a later line
+# starts with `func`.
+#
+# The scan reads the tree as one line of bytes, so a trait split over lines
+# matches, and takes the text from each `.flaky(` to the next `)` or `,`
+# (`flaky` may be backticked, and whitespace may sit before the `(`):
+#   - `issue:` and a decimal literal give that number. Whitespace may sit
+#     between the parts, `issue` may be backticked, and `1_201` and `01201`
+#     read as 1201.
+#   - `issue:` and nothing more is the function's name, `.flaky(issue:)`, as
+#     prose and messages write it. It is skipped, so a trait made through a
+#     stored reference to the function is the one form the scan cannot see.
+#   - Anything else gives `?`: a constant, an expression, a hex literal, a
+#     comment between the parts. That trait could be quarantining any issue.
+# FlakyTrait's initializer is internal, so outside TestSupport, short of a
+# `@testable import`, `.flaky(` is how the trait is made. Comments and strings
+# are read like code: one naming a trait holds its issue as quarantined, which
+# errs toward reporting.
+#
+# The list also gets a `?` when a stage of the scan fails, as on a file or
+# directory it cannot read or a missing Tests/ (the error stays on stderr), and
+# when Tests/ holds a symbolic link, which `find` does not follow.
+trait_issues() {
+  local out="" root="."
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out)  out="${2:-}"; shift 2 ;;
+      --root) root="${2:-}"; shift 2 ;;
+      *) die "trait-issues: unknown argument $1" ;;
+    esac
+  done
+  [[ -n "$out" ]] || die "trait-issues: --out is required"
+  : > "$out" || die "trait-issues: cannot write $out"
+
+  # Bytes, not characters: in a UTF-8 locale BSD `tr` stops at the first byte
+  # that is not UTF-8, such as a Latin-1 `é` in a comment.
+  local -x LC_ALL=C
+  local -a status
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  find "$root/Tests" -name '*.swift' -type f -exec cat {} + \
+    | tr '\n\t\r\v\f' '     ' \
+    | grep -aoE '\.`?flaky`? *\([^),]*' \
+    | awk '
+        { sub(/^[^(]*\( */, ""); sub(/ +$/, ""); sub(/^`?issue`? *: */, "") }
+        $0 == ""             { next }
+        !/^[0-9][0-9_]*$/    { print "?"; next }
+        { gsub(/_/, ""); while (/^0[0-9]/) sub(/^0/, ""); print }' \
+    | sort -u > "$out"
+  status=("${PIPESTATUS[@]}")
+  [[ "${status[2]}" -eq 1 ]] && status[2]=0  # `grep` found no `.flaky(` at all
+  if [[ "${status[*]}" != "0 0 0 0 0" ]] || [[ -n "$(find "$root/Tests" -type l)" ]]; then  # non-empty: a status per stage
+    printf '?\n' >> "$out"
+  fi
+}
+
 # --- analyze: pure function of its input files --------------------------------
 
 # One aggregate object per testID, in exactly slice E's verified shape:
 #   jq -s 'group_by(.testID)[] | {testID, issue, records, outcomes}'
+# `group_by` keeps a test's records in ledger order, oldest first, so the last
+# is its newest: its issue and file label the test, and `issues` lists every
+# issue its records carry, newest first.
 aggregate() {
   ledger_cat "$1" | jq -s -c '
     map(select(.testID != null))
     | group_by(.testID)[]
     | {
         testID:   .[0].testID,
-        issue:    .[0].issue,
-        file:     .[0].file,
-        line:     .[0].line,
+        issue:    .[-1].issue,
+        issues:   (reduce (reverse[] | .issue) as $i ([]; if any(.[]; . == $i) then . else . + [$i] end)),
+        file:     .[-1].file,
+        line:     .[-1].line,
         records:  length,
         outcomes: (group_by(.outcome) | map({key: (.[0].outcome // "null"), value: length}) | from_entries),
         schemas:  (map(.schema) | unique)
@@ -295,8 +379,26 @@ issue_state() {
   [[ -n "$row" ]] && printf '%s' "${row#*	}" || printf 'UNKNOWN'
 }
 
+# Prints the minute after which test $3's records have all left a window of $4
+# days: the createdAt of the newest run whose ledger holds one of them, plus
+# the window. `fetch` names each ledger file after its run, and runs file $2
+# maps a run to its createdAt. Prints nothing when no run time is known.
+window_exit_time() {
+  local ledger_dir="$1" runs_file="$2" test_id="$3" days="$4" run_ids newest
+  [[ -n "$runs_file" && -f "$runs_file" ]] || return 0
+  run_ids="$(find "$ledger_dir" -name '*.jsonl' -type f -exec jq -R -r --arg t "$test_id" \
+               'fromjson? | select(.testID == $t) | input_filename | sub(".*/"; "") | sub("[.]jsonl$"; "")' \
+               {} + 2>/dev/null | tr '\n' ' ')"
+  [[ -n "$run_ids" ]] || return 0
+  newest="$(awk -F'\t' -v ids=" $run_ids" 'index(ids, " " $1 " ") { print $2 }' "$runs_file" \
+              | LC_ALL=C sort | tail -n 1)"
+  [[ -n "$newest" ]] || return 0
+  jq -rn --arg at "$newest" --argjson days "$days" \
+    '$at | fromdateiso8601 + $days * 86400 | strftime("%Y-%m-%dT%H:%MZ")' 2>/dev/null
+}
+
 analyze() {
-  local ledger_dir="" runs_file="" issue_states="" inventory_file=""
+  local ledger_dir="" runs_file="" issue_states="" inventory_file="" trait_issues_file=""
   local window_days="$DEFAULT_WINDOW_DAYS" min_runs="$DEFAULT_MIN_RUNS"
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -304,6 +406,7 @@ analyze() {
       --runs-file)    runs_file="${2:-}"; shift 2 ;;
       --issue-states) issue_states="${2:-}"; shift 2 ;;
       --inventory)    inventory_file="${2:-}"; shift 2 ;;
+      --trait-issues) trait_issues_file="${2:-}"; shift 2 ;;
       --window-days)  window_days="${2:-}"; shift 2 ;;
       --min-runs)     min_runs="${2:-}"; shift 2 ;;
       *) die "analyze: unknown argument $1" ;;
@@ -312,15 +415,29 @@ analyze() {
   [[ -n "$ledger_dir" ]]   || die "analyze: --ledger-dir is required"
   [[ -n "$issue_states" ]] || die "analyze: --issue-states is required"
 
+  # The issue numbers that some `.flaky(` in the tree names (`trait-issues`).
+  # Left empty, so that no quarantine reads as lifted, unless the list is
+  # readable, has rows, and every row is a literal number: a `?` row stands for
+  # a trait or a file the scan could not read, which could name any issue.
+  local tree_issues=""
+  if [[ -n "$trait_issues_file" && -f "$trait_issues_file" && -r "$trait_issues_file" ]] \
+     && ! grep -qvE '^[0-9]+$' "$trait_issues_file"; then
+    tree_issues="$(cat "$trait_issues_file")"
+  fi
+
   local findings=() informational=() excluded_note=""
+  if [[ -n "$trait_issues_file" && -z "$tree_issues" ]]; then
+    informational+=("The tree's trait list (\`trait-issues\`) is missing or empty, or holds a row that is not a literal number, such as the \`?\` for something the scan could not read, so no quarantine was called lifted.")
+  fi
   local agg total_records=0 test_count=0
   agg="$(aggregate "$ledger_dir")"
 
-  local line test_id issue records outcomes schemas first_try file
+  local line test_id issue issues records outcomes schemas first_try file
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     test_id="$(printf '%s' "$line"  | jq -r '.testID')"
     issue="$(printf '%s' "$line"    | jq -r '.issue // "null"')"
+    issues="$(printf '%s' "$line"   | jq -r '.issues | map(tostring) | join(" ")')"
     records="$(printf '%s' "$line"  | jq -r '.records')"
     outcomes="$(printf '%s' "$line" | jq -r '.outcomes | to_entries | map("\(.key)=\(.value)") | join(", ")')"
     schemas="$(printf '%s' "$line"  | jq -r '.schemas | join(",")')"
@@ -347,6 +464,36 @@ analyze() {
     if [[ "$test_id" == "$EXCLUDED_TEST_ID" ]]; then
       excluded_note="\`$test_id\` — permanent fixture for the quarantine mechanism itself (#499, kept open by design). $records record(s): $outcomes. Excluded from F1/F2 by contract; this is the only excluded entry."
       continue
+    fi
+
+    # Which of the issues this test's records carry the tree still names. When
+    # it names none, and every one is a literal number, the quarantine is
+    # lifted: the records come from runs made before its trait was removed,
+    # and F1 and F2 would tell the reader to remove a trait already gone.
+    # Otherwise the test is quarantined under the newest record's issue that
+    # the tree names, since a test's trait is the one its latest run recorded;
+    # F1 and F2 are about that issue, whatever older records carry. The list
+    # says which issues the tree names, not which test names them, so an issue
+    # that another test still carries keeps this one's findings too.
+    if [[ -n "$tree_issues" ]]; then
+      local i live="" unreadable=0 refs="" traits=""
+      for i in $issues; do
+        refs="${refs:+$refs, }#$i"
+        traits="${traits:+$traits or }\`.flaky(issue: $i)\`"
+        if [[ ! "$i" =~ ^[0-9]+$ ]]; then
+          unreadable=1
+        elif grep -qxF -- "$i" <<< "$tree_issues"; then
+          live="$i"
+          break
+        fi
+      done
+      if [[ -z "$live" && "$unreadable" -eq 0 ]]; then
+        local leaves_after
+        leaves_after="$(window_exit_time "$ledger_dir" "$runs_file" "$test_id" "$window_days")"
+        informational+=("\`$test_id\` ($refs) has records in the window but no $traits in the tree: its quarantine is lifted.${leaves_after:+ Its records leave the window after $leaves_after.}")
+        continue
+      fi
+      if [[ -n "$live" ]]; then issue="$live"; fi
     fi
 
     # F1 — quarantine outliving its issue.
@@ -476,17 +623,19 @@ run() {
   done
   [[ -n "$work_dir" ]] || work_dir="$(mktemp -d "${TMPDIR:-/tmp}/quarantine-audit.XXXXXX")"
   mkdir -p "$work_dir"
-  # Inventory reads the source tree, so anchor it to the repo rather than to
-  # whatever cwd the caller happens to have.
+  # Inventory and trait-issues read the source tree, so anchor them to the repo
+  # rather than to whatever cwd the caller happens to have.
   local repo_root; repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
   fetch --out-dir "$work_dir" --days "$days" || return 2
   states --ledger-dir "$work_dir/ledger" --out "$work_dir/issue-states.tsv" || return 2
   inventory --out "$work_dir/inventory.tsv" --root "$repo_root" || return 2
+  trait_issues --out "$work_dir/trait-issues.txt" --root "$repo_root" || return 2
   analyze --ledger-dir "$work_dir/ledger" \
           --runs-file "$work_dir/runs.tsv" \
           --issue-states "$work_dir/issue-states.tsv" \
           --inventory "$work_dir/inventory.tsv" \
+          --trait-issues "$work_dir/trait-issues.txt" \
           --window-days "$days"
 }
 
@@ -498,8 +647,9 @@ main() {
     fetch)     fetch "$@" ;;
     states)    states "$@" ;;
     inventory) inventory "$@" ;;
+    trait-issues) trait_issues "$@" ;;
     analyze)   analyze "$@" ;;
-    *) die "usage: $0 {run|fetch|states|inventory|analyze} [...]" ;;
+    *) die "usage: $0 {run|fetch|states|inventory|trait-issues|analyze} [...]" ;;
   esac
 }
 

@@ -23,9 +23,11 @@ FAIL=0
 assert_eq()       { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; else echo "FAIL - $1: expected [$2] got [$3]"; FAIL=1; fi; }
 assert_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output lacks [$3]"; FAIL=1; fi; }
 assert_lacks()    { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output unexpectedly contains [$3]"; FAIL=1; fi; }
-# Every temp dir lives under one root, removed when the harness exits.
+# Every temp dir lives under one root, removed when the harness exits. Cases
+# that make a file or directory unreadable restore it themselves; the `chmod`
+# here covers a run that stops before they do.
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/audit-test.XXXXXX")"
-trap 'rm -rf "$SCRATCH"' EXIT
+trap 'chmod -R u+rwx "$SCRATCH" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
 mktmpd()          { mktemp -d "$SCRATCH/d.XXXXXX"; }
 
 # Build a work dir: $1 = ledger JSONL on stdin, plus default runs/states files.
@@ -42,12 +44,13 @@ mk_work() {
 # rather than echoing the report: `out="$(analyze_in ...)"` would run the whole
 # function in a command-substitution SUBSHELL, so the exit code it recorded would
 # be discarded and every rc assertion would read a stale value. That is the same
-# family of defect as a check that cannot fail.
+# family of defect as a check that cannot fail. AUDIT_UNDER_TEST, when set,
+# names a script to run in place of the real one (a mutant).
 ANALYZE_OUT=""
 ANALYZE_RC=0
 analyze_in() {
   local d="$1"; shift
-  ANALYZE_OUT="$(AUDIT_TODAY=2026-07-27 bash "$SCRIPT" analyze \
+  ANALYZE_OUT="$(AUDIT_TODAY=2026-07-27 bash "${AUDIT_UNDER_TEST:-$SCRIPT}" analyze \
           --ledger-dir "$d/ledger" --runs-file "$d/runs.tsv" \
           --issue-states "$d/issue-states.tsv" "$@" 2>&1)"
   ANALYZE_RC=$?
@@ -62,6 +65,12 @@ analyze_mutated() {
     --ledger-dir "$d/ledger" --runs-file "$d/runs.tsv" \
     --issue-states "$d/issue-states.tsv" "$@" >/dev/null 2>&1
   echo $?
+}
+
+# Like analyze_in, against a MUTATED copy of the script (`sed -E "$1"`).
+analyze_in_mutant() {
+  local sed_expr="$1"; shift
+  AUDIT_UNDER_TEST="$(mk_mutant "$sed_expr")" analyze_in "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -345,7 +354,8 @@ test_f5_unreadable_artifact_is_informational_not_a_finding() {
 #   no-test-job  a jobs list that has no `test` job at all
 #
 # The stub sends a call the way gh does: `-f` fields without `-X GET` make it
-# a POST, which these read-only endpoints refuse.
+# a POST, which these read-only endpoints refuse. `issue view N` answers with
+# N's state from the fixture's issue-states.tsv.
 
 mk_gh_stub() {
   local dir; dir="$(mktmpd)"
@@ -354,9 +364,10 @@ mk_gh_stub() {
 set -uo pipefail
 fix="$STUB_FIX"
 printf '%s\n' "$*" >> "$fix/calls.log"
-jq_expr="." path="" method="" default_method=GET sub="$1"; shift
+jq_expr="." path="" method="" default_method=GET num="" sub="$1"; shift
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    view) num="$2"; shift 2 ;;
     --jq) jq_expr="$2"; shift 2 ;;
     -X) method="$2"; shift 2 ;;
     -f) default_method=POST; shift 2 ;;
@@ -381,6 +392,9 @@ case "$sub:$path" in
   api:*/actions/artifacts/*/zip)
     id="${path%/zip}"; id="${id##*/}"
     exec cat "$fix/artifact-$id.zip" ;;
+  issue:)
+    [[ -f "$fix/issue-states.tsv" ]] || { echo "HTTP 502" >&2; exit 1; }
+    exec awk -F'\t' -v n="$num" '$1 == n { print $2 }' "$fix/issue-states.tsv" ;;
 esac
 echo "gh stub: unhandled call: $sub $path" >&2
 exit 1
@@ -654,6 +668,675 @@ test_f6_matches_a_present_quarantine_and_stays_quiet() {
   assert_eq "a quarantine WITH records -> exit 0" "0" "$ANALYZE_RC"
   assert_lacks "no spurious F6 for a test that did run" "$out" "has NO records in the window"
   rm -rf "$d"
+}
+
+# ---------------------------------------------------------------------------
+# A lifted quarantine: records in the window, no `.flaky` in the tree
+# ---------------------------------------------------------------------------
+
+# Modelled on the nightly of 2026-12-13 (run 49056519584): `.flaky(issue: 1201)`
+# had been removed from ThemeStoreTests and #1201 closed, but the window still
+# held first-try passes from runs made under the trait, and the audit raised F1
+# and F2 telling the reader to remove it. The run IDs and times are invented:
+# ten runs hold the lifted test's record, and one later run, made after the
+# lift, holds only the self-test's. Each run's ledger file is named after the
+# run, as `fetch` writes it, and runs are listed newest first, as `gh run list`
+# returns them.
+readonly LIFTED_ID="TBDAppTests.ThemeStoreTests/watcherReloadsOnExternalAdd()"
+readonly LIFTED_RUN_TIMES="2026-12-12T16:00:00Z 2026-12-12T07:00:00Z 2026-12-11T07:00:00Z
+  2026-12-10T19:00:00Z 2026-12-10T07:00:00Z 2026-12-09T07:00:00Z 2026-12-08T15:00:00Z
+  2026-12-08T07:00:00Z 2026-12-07T07:00:00Z 2026-12-06T07:00:00Z"
+
+# One ledger record: a first-try pass of test $1 under issue $2 (a number, or
+# null), in the file its ID names.
+first_try_record() {
+  local class="${1%%/*}"
+  printf '{"attempts":1,"file":"Tests/%s/%s.swift","issue":%s,"line":96,"outcome":"passedFirstTry","schema":1,"testID":"%s"}\n' \
+    "${class%%.*}" "${class#*.}" "$2" "$1"
+}
+
+# The work dir of such a night. $d/traits.txt is the tree's trait list as
+# `trait-issues` prints it on the real tree: the self-tests' #499 and the #512
+# in the trait's own doc comment.
+mk_lifted_work() {
+  local d run=49000 at; d="$(mktmpd)"
+  mkdir -p "$d/ledger"
+  printf '49100\t2026-12-13T07:00:00Z\tyes\n' > "$d/runs.tsv"
+  printf '%s\n' "$REAL_ARTIFACT" > "$d/ledger/49100.jsonl"
+  for at in $LIFTED_RUN_TIMES; do
+    run=$((run + 1))
+    { printf '%s\n' "$REAL_ARTIFACT"; first_try_record "$LIFTED_ID" 1201; } > "$d/ledger/$run.jsonl"
+    printf '%s\t%s\tyes\n' "$run" "$at" >> "$d/runs.tsv"
+  done
+  printf '499\tOPEN\n1201\tCLOSED\n' > "$d/issue-states.tsv"
+  printf '499\n512\n' > "$d/traits.txt"
+  printf '%s' "$d"
+}
+
+readonly LIFTED_LINE="\`$LIFTED_ID\` (#1201) has records in the window but no \`.flaky(issue: 1201)\` in the tree: its quarantine is lifted."
+readonly LIFTED_F1="F1 — quarantine references a CLOSED issue.** \`$LIFTED_ID\`"
+readonly LIFTED_F2="F2 — passed first-try every run in the window.** \`$LIFTED_ID\` (#1201): 10/10"
+readonly UNTRUSTED_LIST="no quarantine was called lifted"
+
+test_lifted_quarantine_is_informational_not_a_finding() {
+  local d; d="$(mk_lifted_work)"
+  analyze_in "$d" --trait-issues "$d/traits.txt"; local out="$ANALYZE_OUT"
+  assert_eq "lifted quarantine of a CLOSED issue -> exit 0" "0" "$ANALYZE_RC"
+  assert_contains "lifted quarantine -> no findings" "$out" "### No findings"
+  assert_lacks "lifted quarantine -> no F1" "$out" "F1 —"
+  assert_lacks "lifted quarantine -> no F2" "$out" "F2 —"
+  assert_contains "lifted quarantine -> an informational section" "$out" "### Informational"
+  assert_contains "lifted quarantine -> named, with its issue, as informational" \
+    "${out#*### Informational}" "$LIFTED_LINE"
+  assert_contains "its records leave the window after its newest run plus the window" "$out" \
+    "$LIFTED_LINE Its records leave the window after 2026-12-19T16:00Z."
+  # MUTATION: remove the guard; the same input must raise F1 and F2 again.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  assert_eq "lifted mutation: guard removed -> F1 and F2 fire again" "1" \
+    "$(analyze_mutated 's/if \[\[ -z "\$live" && "\$unreadable" -eq 0 \]\]/if false/' "$d" --trait-issues "$d/traits.txt")"
+  # The time comes from the newest run holding one of THIS test's records: not
+  # the oldest such run, and not run 49100, made after the lift.
+  analyze_in_mutant 's/LC_ALL=C sort \| tail -n 1\)/LC_ALL=C sort | head -n 1)/' "$d" --trait-issues "$d/traits.txt"
+  assert_contains "oldest-run mutation -> the time moves, so this case can fail" "$ANALYZE_OUT" \
+    "leave the window after 2026-12-13T07:00Z."
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  analyze_in_mutant 's/index\(ids, " " \$1 " "\)/1/' "$d" --trait-issues "$d/traits.txt"
+  assert_contains "every-run mutation -> the time moves, so this case can fail" "$ANALYZE_OUT" \
+    "leave the window after 2026-12-20T07:00Z."
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  analyze_in_mutant 's/select\(\.testID == \$t\) \| //' "$d" --trait-issues "$d/traits.txt"
+  assert_contains "every-test mutation -> the time moves, so this case can fail" "$ANALYZE_OUT" \
+    "leave the window after 2026-12-20T07:00Z."
+  rm -rf "$d"
+}
+
+test_lifted_control_quarantine_still_in_the_tree_keeps_f1_and_f2() {
+  local d; d="$(mk_lifted_work)"
+  printf '1201\n' >> "$d/traits.txt"
+  analyze_in "$d" --trait-issues "$d/traits.txt"; local out="$ANALYZE_OUT"
+  assert_eq "quarantine still in the tree, issue CLOSED -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "quarantine still in the tree -> F1" "$out" "$LIFTED_F1"
+  assert_contains "quarantine still in the tree -> F2" "$out" "$LIFTED_F2"
+  assert_lacks "quarantine still in the tree -> not called lifted" "$out" "its quarantine is lifted"
+  # MUTATION: invert the tree lookup; every quarantine then reads as lifted.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  assert_eq "inverted-lookup mutation -> a live quarantine goes quiet, so this case can fail" "0" \
+    "$(analyze_mutated 's/elif grep -qxF -- "\$i"/elif ! grep -qxF -- "$i"/' "$d" --trait-issues "$d/traits.txt")"
+  rm -rf "$d"
+}
+
+test_lifted_needs_a_trait_list_it_can_trust() {
+  # An audit that cannot see the tree must not go quiet: with no trait list, an
+  # empty one, a directory in its place, one holding a `?`, or one with a row
+  # that is not just a number, every quarantine is reported as if it were
+  # still in the tree.
+  local d list out; d="$(mk_lifted_work)"
+  : > "$d/empty.txt"
+  printf '499\n512\n?\n' > "$d/qmark.txt"
+  printf '499\n 1201\n' > "$d/leading-space.txt"
+  printf '499\n1201\r\n' > "$d/trailing-cr.txt"
+  mkdir "$d/directory.txt"
+  for list in missing empty qmark leading-space trailing-cr directory; do
+    analyze_in "$d" --trait-issues "$d/$list.txt"; out="$ANALYZE_OUT"
+    assert_eq "trait list $list -> exit 1" "1" "$ANALYZE_RC"
+    assert_contains "trait list $list -> F1" "$out" "$LIFTED_F1"
+    assert_contains "trait list $list -> F2" "$out" "$LIFTED_F2"
+    assert_contains "trait list $list -> the report says why nothing was lifted" "$out" "$UNTRUSTED_LIST"
+  done
+  # MUTATION: drop the check that the list has rows; a tree the audit cannot
+  # see then reads as one with no quarantines, and everything is lifted.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  for list in missing empty; do
+    assert_eq "no-rows mutation: trait list $list -> silenced, so this case can fail" "0" \
+      "$(analyze_mutated 's/if \[\[ -n "\$tree_issues" \]\]; then/if true; then/' "$d" --trait-issues "$d/$list.txt")"
+  done
+  # MUTATION: drop the check that every row is a number; the `?` row is then
+  # read as an issue no record carries, and everything is lifted.
+  assert_eq "literal-number mutation: a ? row -> silenced, so this case can fail" "0" \
+    "$(analyze_mutated 's/! grep -qvE /true || grep -qvE /' "$d" --trait-issues "$d/qmark.txt")"
+  # MUTATIONS: drop either anchor of that check; a padded row then passes it,
+  # names no issue exactly, and everything is lifted.
+  assert_eq "start-anchor mutation: a row ' 1201' -> silenced, so this case can fail" "0" \
+    "$(analyze_mutated "s/grep -qvE '\\^\\[0-9\\]\\+\\\$'/grep -qvE '[0-9]+\$'/" "$d" --trait-issues "$d/leading-space.txt")"
+  assert_eq "end-anchor mutation: a row '1201\\r' -> silenced, so this case can fail" "0" \
+    "$(analyze_mutated "s/grep -qvE '\\^\\[0-9\\]\\+\\\$'/grep -qvE '^[0-9]+'/" "$d" --trait-issues "$d/trailing-cr.txt")"
+  # A list the audit cannot read is reported in the note alone, with no error
+  # from the tools that would have read it ahead of the report.
+  local header="## Quarantine audit — 2026-07-27"
+  analyze_in "$d" --trait-issues "$d/directory.txt"
+  assert_eq "a directory for a list -> the report is all there is" "$header" "${ANALYZE_OUT%%$'\n'*}"
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  analyze_in_mutant 's/ && -f "\$trait_issues_file"//' "$d" --trait-issues "$d/directory.txt"
+  assert_lacks "not-a-file mutation -> an error ahead of the report, so this case can fail" \
+    "${ANALYZE_OUT%%$'\n'*}" "## Quarantine audit"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    echo "skip - unreadable trait list: root reads it anyway"
+  else
+    printf '499\n512\n' > "$d/unreadable.txt"; chmod 000 "$d/unreadable.txt"
+    analyze_in "$d" --trait-issues "$d/unreadable.txt"
+    assert_eq "an unreadable list -> exit 1" "1" "$ANALYZE_RC"
+    assert_contains "an unreadable list -> the report says why nothing was lifted" "$ANALYZE_OUT" "$UNTRUSTED_LIST"
+    assert_eq "an unreadable list -> the report is all there is" "$header" "${ANALYZE_OUT%%$'\n'*}"
+    # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+    analyze_in_mutant 's/ && -r "\$trait_issues_file"//' "$d" --trait-issues "$d/unreadable.txt"
+    assert_lacks "not-readable mutation -> an error ahead of the report, so this case can fail" \
+      "${ANALYZE_OUT%%$'\n'*}" "## Quarantine audit"
+    chmod 644 "$d/unreadable.txt"
+  fi
+  # A list that was never supplied changes nothing and says nothing.
+  analyze_in "$d"
+  assert_lacks "no trait list supplied -> no note about it" "$ANALYZE_OUT" "$UNTRUSTED_LIST"
+  rm -rf "$d"
+}
+
+test_lifted_matches_whole_rows_of_the_trait_list() {
+  # #1201 sits inside 12010 and holds 120, but neither row names it.
+  local d; d="$(mk_lifted_work)"
+  printf '120\n499\n12010\n' > "$d/traits.txt"
+  analyze_in "$d" --trait-issues "$d/traits.txt"
+  assert_eq "rows 120 and 12010 -> #1201 is still lifted, exit 0" "0" "$ANALYZE_RC"
+  assert_contains "rows 120 and 12010 -> the lifted line" "$ANALYZE_OUT" "$LIFTED_LINE"
+  # MUTATION: match a row that merely contains the issue.
+  assert_eq "whole-row mutation -> 12010 reads as #1201, so this case can fail" "1" \
+    "$(analyze_mutated 's/grep -qxF -- /grep -qF -- /' "$d" --trait-issues "$d/traits.txt")"
+  rm -rf "$d"
+}
+
+test_lifted_record_without_an_issue_number_is_never_lifted() {
+  # A record whose issue is not a number cannot be matched to any trait, so
+  # its test is reported as if still quarantined.
+  local id="TBDDaemonTests.AcmeTests/noIssue()" d
+  d="$(for i in 1 2 3 4 5 6; do first_try_record "$id" null; done | mk_work)"
+  printf '499\n512\n' > "$d/traits.txt"
+  analyze_in "$d" --trait-issues "$d/traits.txt"; local out="$ANALYZE_OUT"
+  assert_eq "records with no issue number -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "records with no issue number -> F2" "$out" "F2 — passed first-try every run in the window.** \`$id\`"
+  assert_lacks "records with no issue number -> not called lifted" "$out" "its quarantine is lifted"
+  # MUTATION: treat a non-numeric issue like any other number.
+  assert_eq "non-numeric mutation -> the test reads as lifted, so this case can fail" "0" \
+    "$(analyze_mutated 's/^( *)unreadable=1$/\1:/' "$d" --trait-issues "$d/traits.txt")"
+  rm -rf "$d"
+}
+
+# A test whose quarantine moved from one issue to another: runs 300 to 302
+# recorded it under issue $1 in AcmeTests.swift, the newer runs 303 to 305
+# under issue $2 in AcmeMovedTests.swift. Unless a case says otherwise, #1201
+# is CLOSED, #1300 OPEN, and the tree names #1300 and not #1201.
+readonly MOVED_ID="TBDDaemonTests.AcmeTests/movedOn()"
+mk_moved_work() {
+  local d n; d="$(mktmpd)"; mkdir -p "$d/ledger"
+  for n in 300 301 302; do first_try_record "$MOVED_ID" "$1" > "$d/ledger/$n.jsonl"; done
+  for n in 303 304 305; do
+    first_try_record "$MOVED_ID" "$2" | sed 's/AcmeTests\.swift/AcmeMovedTests.swift/' > "$d/ledger/$n.jsonl"
+  done
+  printf '300\t2026-12-06T07:00:00Z\tyes\n' > "$d/runs.tsv"
+  printf '1201\tCLOSED\n1300\tOPEN\n' > "$d/issue-states.tsv"
+  printf '499\n512\n1300\n' > "$d/traits.txt"
+  printf '%s' "$d"
+}
+readonly MOVED_F1_1201="F1 — quarantine references a CLOSED issue.** \`$MOVED_ID\` is \`.flaky(issue: 1201)\`"
+readonly MOVED_F1_1300="F1 — quarantine references a CLOSED issue.** \`$MOVED_ID\` is \`.flaky(issue: 1300)\`"
+readonly MOVED_F2_1300="\`$MOVED_ID\` (#1300): 6/6"
+readonly MOVED_FILE="Tests/TBDDaemonTests/AcmeMovedTests.swift)"
+# MUTATIONS shared by the cases below: list a test's issues oldest record
+# first, and label it with its oldest record's issue or file.
+readonly OLDEST_FIRST='s/reverse\[\] \| \.issue/.[] | .issue/'
+readonly OLDEST_LABEL='s/issue: +\.\[-1\]\.issue/issue: .[0].issue/'
+readonly OLDEST_FILE='s/file: +\.\[-1\]\.file/file: .[0].file/'
+
+test_lifted_a_moved_quarantine_keeps_its_findings_under_the_issue_in_the_tree() {
+  local d order
+  for order in "1201 1300" "1300 1201"; do
+    # shellcheck disable=SC2086 # $order is the two issues, split on purpose
+    d="$(mk_moved_work $order)"
+    analyze_in "$d" --trait-issues "$d/traits.txt"
+    assert_eq "moved quarantine, runs under [$order] -> exit 1" "1" "$ANALYZE_RC"
+    assert_contains "moved quarantine [$order] -> F2, about the issue in the tree" "$ANALYZE_OUT" "$MOVED_F2_1300"
+    assert_lacks "moved quarantine [$order] -> no F1 for the issue it left" "$ANALYZE_OUT" "F1 —"
+    assert_lacks "moved quarantine [$order] -> not called lifted" "$ANALYZE_OUT" "its quarantine is lifted"
+  done
+  # The two mutations need the issue the tree no longer names in the newest
+  # record.
+  d="$(mk_moved_work 1300 1201)"
+  # MUTATION: decide from the newest record's issue alone.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  assert_eq "newest-issue-only mutation -> the moved test reads as lifted, so this case can fail" "0" \
+    "$(analyze_mutated 's/for i in \$issues; do/for i in $issue; do/' "$d" --trait-issues "$d/traits.txt")"
+  # MUTATION: label F1 and F2 with the newest record's issue, not the one the
+  # tree names.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  analyze_in_mutant 's/then issue="\$live"; fi/then :; fi/' "$d" --trait-issues "$d/traits.txt"
+  assert_contains "newest-label mutation -> F1 for the issue it left, so this case can fail" "$ANALYZE_OUT" \
+    "$MOVED_F1_1201"
+  rm -rf "$d"
+}
+
+test_lifted_a_test_under_two_named_issues_is_judged_by_its_newest() {
+  # The tree names both issues, as when another test still carries the older
+  # one. This test carries the issue its newest records hold.
+  local d; d="$(mk_moved_work 1201 1300)"
+  printf '499\n1201\n1300\n' > "$d/traits.txt"
+  printf '1201\tOPEN\n1300\tCLOSED\n' > "$d/issue-states.tsv"
+  analyze_in "$d" --trait-issues "$d/traits.txt"
+  assert_eq "both named, the newer CLOSED -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "both named, the newer CLOSED -> F1 for it" "$ANALYZE_OUT" "$MOVED_F1_1300"
+  assert_contains "both named -> the newest record's file labels F1" "$ANALYZE_OUT" "$MOVED_FILE"
+  assert_contains "both named -> F2 for the newer" "$ANALYZE_OUT" "$MOVED_F2_1300"
+  # MUTATIONS: judge by the oldest record's issue the tree names, by listing
+  # the issues oldest first or by taking the last one named.
+  local last_named='s/^( *)break$/\1:/'
+  analyze_in_mutant "$OLDEST_FIRST" "$d" --trait-issues "$d/traits.txt"
+  assert_lacks "oldest-first mutation -> F1 lost, so this case can fail" "$ANALYZE_OUT" "F1 —"
+  analyze_in_mutant "$last_named" "$d" --trait-issues "$d/traits.txt"
+  assert_lacks "last-named mutation -> F1 lost, so this case can fail" "$ANALYZE_OUT" "F1 —"
+  printf '1201\tCLOSED\n1300\tOPEN\n' > "$d/issue-states.tsv"
+  analyze_in "$d" --trait-issues "$d/traits.txt"
+  assert_eq "both named, the older CLOSED -> exit 1, for F2" "1" "$ANALYZE_RC"
+  assert_lacks "both named, the older CLOSED -> no F1" "$ANALYZE_OUT" "F1 —"
+  assert_contains "both named, the older CLOSED -> F2 for the newer" "$ANALYZE_OUT" "$MOVED_F2_1300"
+  analyze_in_mutant "$OLDEST_FIRST" "$d" --trait-issues "$d/traits.txt"
+  assert_contains "oldest-first mutation -> F1 for the older, so this case can fail" "$ANALYZE_OUT" "$MOVED_F1_1201"
+  analyze_in_mutant "$last_named" "$d" --trait-issues "$d/traits.txt"
+  assert_contains "last-named mutation -> F1 for the older, so this case can fail" "$ANALYZE_OUT" "$MOVED_F1_1201"
+  rm -rf "$d"
+}
+
+test_lifted_without_a_trait_list_the_newest_record_labels_the_test() {
+  local d; d="$(mk_moved_work 1201 1300)"
+  printf '1201\tOPEN\n1300\tCLOSED\n' > "$d/issue-states.tsv"
+  analyze_in "$d"
+  assert_contains "no list, the newer CLOSED -> F1 for it" "$ANALYZE_OUT" "$MOVED_F1_1300"
+  assert_contains "no list -> the newest record's file labels F1" "$ANALYZE_OUT" "$MOVED_FILE"
+  assert_contains "no list -> F2 for the newer" "$ANALYZE_OUT" "$MOVED_F2_1300"
+  analyze_in_mutant "$OLDEST_LABEL" "$d"
+  assert_lacks "oldest-label mutation -> F1 lost, so this case can fail" "$ANALYZE_OUT" "F1 —"
+  analyze_in_mutant "$OLDEST_FILE" "$d"
+  assert_lacks "oldest-file mutation -> the older file, so this case can fail" "$ANALYZE_OUT" "$MOVED_FILE"
+  printf '1201\tCLOSED\n1300\tOPEN\n' > "$d/issue-states.tsv"
+  analyze_in "$d"
+  assert_lacks "no list, the older CLOSED -> no F1" "$ANALYZE_OUT" "F1 —"
+  assert_contains "no list, the older CLOSED -> F2 for the newer" "$ANALYZE_OUT" "$MOVED_F2_1300"
+  analyze_in_mutant "$OLDEST_LABEL" "$d"
+  assert_contains "oldest-label mutation -> F1 for the older, so this case can fail" "$ANALYZE_OUT" "$MOVED_F1_1201"
+  rm -rf "$d"
+}
+
+test_lifted_quarantine_beside_a_real_finding_still_fails_the_audit() {
+  # racesOnAttach() is still quarantined under #458, which is CLOSED, and
+  # retried once in the window: F1 only. Its ID sorts after the lifted one's.
+  local d; d="$(mk_lifted_work)"
+  printf '{"attempts":2,"file":"Tests/TBDDaemonTests/AcmeTests.swift","issue":458,"line":10,"outcome":"passedOnRetry","schema":1,"testID":"TBDDaemonTests.AcmeTests/racesOnAttach()"}\n' \
+    >> "$d/ledger/49001.jsonl"
+  printf '458\tCLOSED\n' >> "$d/issue-states.tsv"
+  printf '458\n' >> "$d/traits.txt"
+  analyze_in "$d" --trait-issues "$d/traits.txt"; local out="$ANALYZE_OUT"
+  assert_eq "a real finding beside a lifted quarantine -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "only the real finding is raised" "$out" "### Findings (1)"
+  assert_contains "the real finding is F1 for the live quarantine" "$out" \
+    "F1 — quarantine references a CLOSED issue.** \`TBDDaemonTests.AcmeTests/racesOnAttach()\`"
+  assert_contains "the lifted quarantine is still informational" "${out#*### Informational}" "$LIFTED_LINE"
+  # MUTATION: the lifted branch ends the loop rather than moving on, so the
+  # test after it is never audited.
+  assert_eq "break mutation -> the real finding is lost, so this case can fail" "0" \
+    "$(analyze_mutated '/its quarantine is lifted/,/continue/s/continue/break/' "$d" --trait-issues "$d/traits.txt")"
+  rm -rf "$d"
+}
+
+# ---------------------------------------------------------------------------
+# trait-issues: every issue a `.flaky(` in the tree names
+# ---------------------------------------------------------------------------
+
+# Runs `trait-issues` from $1 (the script, or a mutant of it) over tree $2.
+# Sets SCAN_OUT (the list it wrote), SCAN_ERR (its stderr) and SCAN_RC.
+SCAN_OUT=""
+SCAN_ERR=""
+SCAN_RC=0
+scan_tree() {
+  local d; d="$(mktmpd)"
+  bash "$1" trait-issues --out "$d/traits.txt" --root "$2" </dev/null >/dev/null 2>"$d/err"
+  SCAN_RC=$?
+  SCAN_OUT="$(cat "$d/traits.txt" 2>/dev/null)"
+  SCAN_ERR="$(cat "$d/err")"
+}
+
+# MUTATION shared by cases below: skip a trait the scan cannot read, rather
+# than listing it as `?`.
+readonly NO_QMARK='s/\{ print "\?"; next \}/{ next }/'
+
+# A tree holding each way to write the trait that `inventory` misses or that
+# varies its spelling, under issues 1001 to 1019, plus mentions that name no
+# issue. None of these Swift files is ever compiled.
+# shellcheck disable=SC2016 # the backticks are Swift source, not substitutions
+mk_every_form_tree() {
+  local tree t; tree="$(mktmpd)"; t="$tree/Tests/AcmeTests"
+  mkdir -p "$t/Nested"
+  printf '@Test(.flaky(issue: 1001)) func sameLine() async throws {\n}\n' > "$t/SameLine.swift"
+  printf 'struct A {\n    @Test(.flaky(issue: 1002))\n    @MainActor func mainActor() async throws {}\n}\n' > "$t/MainActor.swift"
+  printf 'struct B {\n    @Test(.flaky(issue: 1003))\n    nonisolated func detached() {}\n}\n' > "$t/Nonisolated.swift"
+  printf '    @Test(.flaky(issue: 1004))\n    func `a raw name`() {}\n' > "$t/Raw.swift"
+  printf '    @Test(.flaky( issue: 1005 ))\n    func padded() {}\n' > "$t/Padded.swift"
+  printf '    @Test(.flaky(issue : 1006))\n    func spacedColon() {}\n' > "$t/SpacedColon.swift"
+  printf '    @Test(.flaky(issue:\t1007))\n    func tab() {}\n' > "$t/Tab.swift"
+  printf '    @Test(.flaky(issue: 1_008))\n    func underscore() {}\n' > "$t/Underscore.swift"
+  printf '    @Test(\n        .flaky(\n            issue: 1009\n        )\n    )\n    func split() {}\n' > "$t/Split.swift"
+  printf '    @Test(.flaky(issue: 1010\r\n    ))\r\n    func crlf() {}\r\n' > "$t/Crlf.swift"
+  printf '    @Test(.flaky(issue: 01011))\n    func leadingZero() {}\n' > "$t/LeadingZero.swift"
+  printf '    // @Test(.flaky(issue: 1012)), commented out\n    @Test func commented() {}\n' > "$t/Commented.swift"
+  printf '    @Test(.flaky(issue: 1013))\n    func nested() {}\n' > "$t/Nested/Deep.swift"
+  printf '    @Test(.flaky(\vissue: 1014))\n    func verticalTab() {}\n' > "$t/VerticalTab.swift"
+  printf '    @Test(.flaky(issue:\f1015))\n    func formFeed() {}\n' > "$t/FormFeed.swift"
+  printf '    @Test(.`flaky`(issue: 1016))\n    func backtickedName() {}\n' > "$t/BacktickedName.swift"
+  printf '    @Test(.flaky(`issue`: 1017))\n    func backtickedLabel() {}\n' > "$t/BacktickedLabel.swift"
+  printf '    @Test(.flaky (issue: 1018))\n    func spaceBeforeParen() {}\n' > "$t/SpaceBeforeParen.swift"
+  printf '    @Test(.flaky(issue: 1019,))\n    func trailingComma() {}\n' > "$t/TrailingComma.swift"
+  printf '    /// failure means `.flaky(issue:)` did not re-run the body\n' > "$t/Prose.swift"
+  printf '.flaky(issue: 9999) in a file that is not Swift\n' > "$tree/Tests/README.md"
+  printf '%s' "$tree"
+}
+
+test_trait_issues_reads_every_way_to_write_the_trait() {
+  local tree; tree="$(mk_every_form_tree)"
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "trait-issues -> exit 0" "0" "$SCAN_RC"
+  assert_eq "trait-issues finds every form, comments included, and nothing else" "$(seq 1001 1019)" "$SCAN_OUT"
+  # MUTATIONS, one per thing the scan does; each must lose a form.
+  local mutation lost
+  while IFS='|' read -r lost mutation; do
+    scan_tree "$(mk_mutant "$mutation")" "$tree"
+    assert_contains "mutation [$mutation] -> the scan still runs" "$SCAN_OUT" "1001"
+    assert_lacks "mutation [$mutation] -> loses issue $lost, so this case can fail" "$SCAN_OUT" "$lost"
+  done <<'MUTATIONS'
+1009|s/\\n\\t\\r\\v\\f/\\t\\r\\v\\f/
+1007|s/\\n\\t\\r\\v\\f/\\n\\r\\v\\f/
+1010|s/\\n\\t\\r\\v\\f/\\n\\t\\v\\f/
+1014|s/\\n\\t\\r\\v\\f/\\n\\t\\r\\f/
+1015|s/\\n\\t\\r\\v\\f/\\n\\t\\r\\v/
+1005|s/\\\( \*\/, ""\)/\\(\/, "")/
+1005|s/sub\(\/ \+\$\/, ""\); //
+1006|s/issue`\? \*: \*\//issue`?: *\//
+1008|s/gsub\(\/_\/, ""\); //
+1016|s/\\\.`\?flaky`\?/\\.flaky/
+1017|s/\^`\?issue`\? \*: \*/^issue *: */
+1018|s/flaky`\? \*\\\(/flaky`?\\(/
+1019|s/\[\^\),\]\*'/[^)]*'/
+MUTATIONS
+  # A leading zero is not part of the number.
+  scan_tree "$(mk_mutant 's/while \(\/\^0\[0-9\]\/\) sub\(\/\^0\/, ""\); //')" "$tree"
+  assert_contains "leading-zero mutation -> 01011 is kept as written, so this case can fail" \
+    "$SCAN_OUT" "01011"
+  # `.flaky(issue:)`, the function's name in prose, names no issue.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  scan_tree "$(mk_mutant '/\$0 == ""/d')" "$tree"
+  assert_contains "name mutation -> the prose reads as an unreadable trait, so this case can fail" \
+    "$SCAN_OUT" "?"
+}
+
+test_trait_issues_marks_a_trait_it_cannot_read() {
+  # Each form may quarantine an issue the scan cannot read for certain, and
+  # must give `?` beside the plain trait's 1001.
+  local form body tree
+  while IFS='|' read -r form body; do
+    tree="$(mktmpd)"; mkdir -p "$tree/Tests/AcmeTests"
+    printf '    @Test(.flaky(issue: 1001))\n    func plain() {}\n' > "$tree/Tests/AcmeTests/Plain.swift"
+    printf '%b\n' "$body" > "$tree/Tests/AcmeTests/Form.swift"
+    scan_tree "$SCRIPT" "$tree"
+    assert_eq "an issue given by $form -> listed as ?" "1001
+?" "$SCAN_OUT"
+    scan_tree "$(mk_mutant "$NO_QMARK")" "$tree"
+    assert_lacks "no-? mutation: $form -> no ?, so this case can fail" "$SCAN_OUT" "?"
+  done <<'FORMS'
+a constant|    static let issue = 1201\n    @Test(.flaky(issue: Self.issue))\n    func constant() {}
+a hex literal|    @Test(.flaky(issue: 0x4B1))\n    func hex() {}
+an expression|    @Test(.flaky(issue: Int(1201)))\n    func expression() {}
+a signed literal|    @Test(.flaky(issue: +1201))\n    func signed() {}
+a helper's parameter|    static func quarantine(_ n: Int) -> FlakyTrait { .flaky(issue: n) }
+a block comment before the label|    @Test(.flaky(/* tracked */ issue: 1201))\n    func commentBeforeLabel() {}
+a block comment after the label|    @Test(.flaky(issue: /* tracked */ 1201))\n    func commentAfterLabel() {}
+a line comment before the label|    @Test(.flaky( // tracked\n        issue: 1201))\n    func lineComment() {}
+FORMS
+}
+
+test_trait_issues_on_a_tree_with_no_trait_gives_an_empty_list() {
+  local tree; tree="$(mktmpd)"; mkdir -p "$tree/Tests/AcmeTests"
+  printf '    @Test func plain() {}\n' > "$tree/Tests/AcmeTests/Plain.swift"
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "no trait in the tree -> exit 0" "0" "$SCAN_RC"
+  assert_eq "no trait in the tree -> an empty list" "" "$SCAN_OUT"
+  # MUTATION: count grep's no-match as a failure.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  scan_tree "$(mk_mutant 's/^( *)\[\[ "\$\{status\[2\]\}" -eq 1 \]\] && status\[2\]=0 .*$/\1:/')" "$tree"
+  assert_eq "no-match mutation -> ?, so this case can fail" "?" "$SCAN_OUT"
+}
+
+# A tree whose Tests/A holds the self-test (#499) and, in Case.swift, a trait
+# under #1201.
+mk_scan_tree() {
+  local tree; tree="$(mktmpd)"; mkdir -p "$tree/Tests/A"
+  printf '@Test(.flaky(issue: 499)) func retriesUntilPass() {}\n' > "$tree/Tests/A/Self.swift"
+  printf 'struct X { @Test(.flaky(issue: 1201)) func t() {} }\n' > "$tree/Tests/A/Case.swift"
+  printf '%s' "$tree"
+}
+
+# MUTATIONS shared by cases below: ignore `find`'s exit status, or every
+# stage's.
+# shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
+readonly IGNORE_FIND='s/^( *)status=\("\$\{PIPESTATUS\[@\]\}"\)$/\1status=("${PIPESTATUS[@]}"); status[0]=0/'
+# shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+readonly IGNORE_STATUS='s/^( *)status=\("\$\{PIPESTATUS\[@\]\}"\)$/\1status=(0 0 0 0 0)/'
+
+test_trait_issues_marks_what_it_could_not_read() {
+  local tree
+  if [[ "$(id -u)" -eq 0 ]]; then
+    echo "skip - unreadable file and directory: root reads them anyway"
+  else
+    tree="$(mk_scan_tree)"; chmod 000 "$tree/Tests/A/Case.swift"
+    scan_tree "$SCRIPT" "$tree"
+    assert_eq "an unreadable file -> exit 0" "0" "$SCAN_RC"
+    assert_eq "an unreadable file -> ? beside what was read" "499
+?" "$SCAN_OUT"
+    assert_contains "an unreadable file -> its error on stderr" "$SCAN_ERR" "Case.swift"
+    scan_tree "$(mk_mutant "$IGNORE_FIND")" "$tree"
+    assert_eq "ignore-find mutation: an unreadable file -> no ?, so this case can fail" "499" "$SCAN_OUT"
+    scan_tree "$(mk_mutant 's/-exec cat \{\} \+ \\$/-exec cat {} + 2>\/dev\/null \\/')" "$tree"
+    assert_eq "silenced mutation: an unreadable file -> no error, so this case can fail" "" "$SCAN_ERR"
+    chmod 644 "$tree/Tests/A/Case.swift"
+
+    tree="$(mk_scan_tree)"; mkdir "$tree/Tests/A/Sub"; mv "$tree/Tests/A/Case.swift" "$tree/Tests/A/Sub/"
+    chmod 000 "$tree/Tests/A/Sub"
+    scan_tree "$SCRIPT" "$tree"
+    assert_eq "an unreadable directory -> ? beside what was read" "499
+?" "$SCAN_OUT"
+    assert_contains "an unreadable directory -> its error on stderr" "$SCAN_ERR" "Sub"
+    scan_tree "$(mk_mutant "$IGNORE_FIND")" "$tree"
+    assert_eq "ignore-find mutation: an unreadable directory -> no ?, so this case can fail" "499" "$SCAN_OUT"
+    chmod 755 "$tree/Tests/A/Sub"
+  fi
+  tree="$(mktmpd)"
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "no Tests/ -> exit 0" "0" "$SCAN_RC"
+  assert_eq "no Tests/ -> ?" "?" "$SCAN_OUT"
+  assert_contains "no Tests/ -> its error on stderr" "$SCAN_ERR" "Tests"
+  scan_tree "$(mk_mutant "$IGNORE_FIND")" "$tree"
+  assert_eq "ignore-find mutation: no Tests/ -> an empty list, so this case can fail" "" "$SCAN_OUT"
+}
+
+# A directory holding a stand-in for tool $1 that reads its input and exits $2.
+mk_failing_tool() {
+  local stub; stub="$(mktmpd)"
+  printf '#!/bin/sh\ncat >/dev/null\nexit %s\n' "$2" > "$stub/$1"; chmod +x "$stub/$1"
+  printf '%s' "$stub"
+}
+
+test_trait_issues_marks_a_stage_that_fails() {
+  # Each stage after `find` in turn fails. `grep` exiting 1 means no match,
+  # which needs no `?` (the empty-tree case); exiting 2 is a failure.
+  local tree stub tool name; tree="$(mk_scan_tree)"
+  for tool in tr:3 grep:2 awk:3 sort:3; do
+    name="${tool%:*}"
+    stub="$(mk_failing_tool "$name" "${tool#*:}")"
+    PATH="$stub:$PATH" scan_tree "$SCRIPT" "$tree"
+    assert_eq "a failing $name -> exit 0" "0" "$SCAN_RC"
+    assert_contains "a failing $name -> ?" "$SCAN_OUT" "?"
+    PATH="$stub:$PATH" scan_tree "$(mk_mutant "$IGNORE_STATUS")" "$tree"
+    assert_lacks "ignore-status mutation: a failing $name -> no ?, so this case can fail" "$SCAN_OUT" "?"
+  done
+  # MUTATION: excuse every failure of grep, not only its no-match.
+  stub="$(mk_failing_tool grep 2)"
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  PATH="$stub:$PATH" scan_tree "$(mk_mutant 's/"\$\{status\[2\]\}" -eq 1 \]\]/"${status[2]}" -ge 1 ]]/')" "$tree"
+  assert_eq "excuse-grep mutation: grep exiting 2 -> no ?, so this case can fail" "" "$SCAN_OUT"
+}
+
+test_trait_issues_reads_bytes_whatever_the_locale() {
+  # A Latin-1 `é` in a comment is not UTF-8. The scan must read past it under
+  # a UTF-8 locale and give every trait.
+  local tree; tree="$(mk_scan_tree)"
+  printf '// caf\351\n@Test(.flaky(issue: 1300)) func u() {}\n' > "$tree/Tests/A/Latin1.swift"
+  LC_ALL=C.UTF-8 scan_tree "$SCRIPT" "$tree"
+  assert_eq "a Latin-1 byte under a UTF-8 locale -> every trait, no ?" "1201
+1300
+499" "$SCAN_OUT"
+  # MUTATION: read in the caller's locale. BSD `tr` stops at the byte; GNU
+  # `tr` reads bytes in any locale, so there the mutant reads the same.
+  if printf 'caf\351\n' | LC_ALL=C.UTF-8 tr a b >/dev/null 2>&1; then
+    echo "skip - locale mutation: this tr reads the byte under C.UTF-8, so the mutant cannot differ"
+  else
+    LC_ALL=C.UTF-8 scan_tree "$(mk_mutant '/local -x LC_ALL=C$/d')" "$tree"
+    assert_contains "locale mutation -> ?, so this case can fail" "$SCAN_OUT" "?"
+  fi
+}
+
+test_trait_issues_reads_past_a_nul_byte() {
+  local tree; tree="$(mk_scan_tree)"
+  printf '// \000\n@Test(.flaky(issue: 1300)) func u() {}\n' > "$tree/Tests/A/Nul.swift"
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "a NUL byte -> every trait, no ?" "1201
+1300
+499" "$SCAN_OUT"
+  # MUTATION: without -a, grep takes the input for binary and prints no match.
+  scan_tree "$(mk_mutant 's/grep -aoE/grep -oE/')" "$tree"
+  assert_lacks "text mutation -> the traits are lost, so this case can fail" "$SCAN_OUT" "1300"
+}
+
+test_trait_issues_marks_a_symbolic_link() {
+  # `find` does not follow a link, and the compiler reads what it points to.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  local tree no_links='s/ \|\| \[\[ -n "\$\(find "\$root\/Tests" -type l\)" \]\]//'
+  tree="$(mk_scan_tree)"; mkdir "$tree/Shared"; mv "$tree/Tests/A/Case.swift" "$tree/Shared/"
+  ln -s ../../Shared/Case.swift "$tree/Tests/A/Case.swift"
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "a linked Swift file -> ?" "499
+?" "$SCAN_OUT"
+  scan_tree "$(mk_mutant "$no_links")" "$tree"
+  assert_eq "no-link mutation: a linked Swift file -> its trait lost, so this case can fail" "499" "$SCAN_OUT"
+  tree="$(mk_scan_tree)"; mv "$tree/Tests" "$tree/Real"; ln -s Real "$tree/Tests"
+  scan_tree "$SCRIPT" "$tree"
+  assert_eq "a linked Tests/ -> ?" "?" "$SCAN_OUT"
+  scan_tree "$(mk_mutant "$no_links")" "$tree"
+  assert_eq "no-link mutation: a linked Tests/ -> an empty list, so this case can fail" "" "$SCAN_OUT"
+}
+
+# ---------------------------------------------------------------------------
+# run: the nightly's entry point, in a fixture tree
+# ---------------------------------------------------------------------------
+
+# A source tree for `run`: Tests/ holds the quarantine self-test (#499) and,
+# when $1 is given, a Fixture.swift whose body is $1. These Swift files are
+# fixtures for the scan and are never compiled.
+mk_fixture_tree() {
+  local tree; tree="$(mktmpd)"
+  mkdir -p "$tree/scripts" "$tree/Tests/TBDDaemonTests" "$tree/Tests/TBDAppTests"
+  printf 'struct FlakyQuarantineSelfTests {\n    @Test(.flaky(issue: 499))\n    func retriesUntilPass() async throws {}\n}\n' \
+    > "$tree/Tests/TBDDaemonTests/FlakyQuarantineSelfTests.swift"
+  [[ -z "${1:-}" ]] || printf '%s\n' "$1" > "$tree/Tests/TBDAppTests/Fixture.swift"
+  printf '%s' "$tree"
+}
+
+# Runs `run` from a copy of $1 (the script, or a mutant of it) placed in tree
+# $2, against a fixture world of six runs. Each run's artifact holds a
+# first-try pass of $LIFTED_ID under #1201, which is CLOSED, and record $3
+# when given. Sets ANALYZE_OUT and ANALYZE_RC.
+run_in_tree() {
+  local script="$1" tree="$2" extra="${3:-}" fix stub id
+  fix="$(mktmpd)"; stub="$(mk_gh_stub)"
+  cp "$script" "$tree/scripts/nightly-quarantine-audit.sh"
+  cat > "$fix/runs.json" <<'JSON'
+[
+  {"databaseId":201,"createdAt":"2099-01-01T00:00:00Z","conclusion":"success"},
+  {"databaseId":202,"createdAt":"2099-01-02T00:00:00Z","conclusion":"success"},
+  {"databaseId":203,"createdAt":"2099-01-03T00:00:00Z","conclusion":"success"},
+  {"databaseId":204,"createdAt":"2099-01-04T00:00:00Z","conclusion":"success"},
+  {"databaseId":205,"createdAt":"2099-01-05T00:00:00Z","conclusion":"success"},
+  {"databaseId":206,"createdAt":"2099-01-06T00:00:00Z","conclusion":"success"}
+]
+JSON
+  for id in 201 202 203 204 205 206; do
+    printf '{"total_count":1,"artifacts":[{"id":9200,"name":"retry-metrics","expired":false}]}\n' \
+      > "$fix/artifacts-$id.json"
+  done
+  printf '499\tOPEN\n1201\tCLOSED\n1300\tOPEN\n' > "$fix/issue-states.tsv"
+  { first_try_record "$LIFTED_ID" 1201; [[ -z "$extra" ]] || printf '%s\n' "$extra"; } \
+    > "$fix/retry-metrics.jsonl"
+  python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "retry-metrics.jsonl")' \
+    "$fix/artifact-9200.zip" "$fix/retry-metrics.jsonl"
+  ANALYZE_OUT="$(AUDIT_GH_CMD="$stub" STUB_FIX="$fix" AUDIT_TODAY=2026-07-27 \
+    bash "$tree/scripts/nightly-quarantine-audit.sh" run --work-dir "$fix/work" --days 7 </dev/null 2>&1)"
+  ANALYZE_RC=$?
+}
+
+test_run_calls_a_quarantine_lifted_when_no_trait_names_its_issue() {
+  # The nightly runs `run` in the checked-out tree; the lifted rule works there
+  # only if `run` scans that tree and hands the list to `analyze`.
+  local tree; tree="$(mk_fixture_tree)"
+  run_in_tree "$SCRIPT" "$tree"
+  assert_eq "run: a quarantine lifted from the tree -> exit 0" "0" "$ANALYZE_RC"
+  assert_contains "run: the lifted quarantine is named, with when its records leave" "$ANALYZE_OUT" \
+    "$LIFTED_LINE Its records leave the window after 2099-01-13T00:00Z."
+  # MUTATION: `run` stops passing the list; F1 and F2 must return.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  run_in_tree "$(mk_mutant '/--trait-issues "\$work_dir\/trait-issues.txt"/d')" "$tree"
+  assert_eq "list-dropped mutation -> F1 and F2 fire again, so this case can fail" "1" "$ANALYZE_RC"
+  assert_contains "list-dropped mutation -> it is F2 that fires" "$ANALYZE_OUT" "\`$LIFTED_ID\` (#1201): 6/6"
+}
+
+test_run_keeps_findings_for_every_trait_the_inventory_misses() {
+  # Each tree still quarantines the test under #1201, in a form `inventory`
+  # drops; deciding from its rows would call the quarantine lifted.
+  # MUTATION: `run` takes the list from the inventory's rows, not the scan.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  local from_inventory='s|^  trait_issues --out "\$work_dir/trait-issues.txt".*|  cut -f3 "$work_dir/inventory.tsv" > "$work_dir/trait-issues.txt"|'
+  local form body tree
+  while IFS='|' read -r form body; do
+    tree="$(mk_fixture_tree "$(printf '%b' "$body")")"
+    run_in_tree "$SCRIPT" "$tree"
+    assert_eq "run: trait with $form -> exit 1" "1" "$ANALYZE_RC"
+    assert_contains "run: trait with $form -> F1" "$ANALYZE_OUT" "$LIFTED_F1"
+    assert_contains "run: trait with $form -> F2" "$ANALYZE_OUT" "F2 — passed first-try every run in the window.** \`$LIFTED_ID\` (#1201): 6/6"
+    run_in_tree "$(mk_mutant "$from_inventory")" "$tree"
+    assert_eq "from-inventory mutation: trait with $form -> lifted, so this case can fail" "0" "$ANALYZE_RC"
+  done <<'FORMS'
+func on its line|struct ThemeStoreTests {\n    @Test(.flaky(issue: 1201)) func watcherReloadsOnExternalAdd() async throws {\n    }\n}
+@MainActor func last in its file|struct ThemeStoreTests {\n    @Test(.flaky(issue: 1201))\n    @MainActor func watcherReloadsOnExternalAdd() async throws {}\n}
+the trait split over lines|struct ThemeStoreTests {\n    @Test(\n        .flaky(\n            issue: 1201\n        )\n    )\n    func watcherReloadsOnExternalAdd() async throws {}\n}
+FORMS
+  # The split form also needs the scan to join lines.
+  run_in_tree "$(mk_mutant 's/\\n\\t\\r\\v\\f/\\t\\r\\v\\f/')" "$tree"
+  assert_eq "no-join mutation: trait split over lines -> lifted, so this case can fail" "0" "$ANALYZE_RC"
+}
+
+test_run_lifts_nothing_when_a_trait_names_its_issue_by_a_constant() {
+  # The constant might be 1201, so neither test can be called lifted.
+  local id="TBDDaemonTests.AcmeTests/underAConstant()" tree record
+  tree="$(mk_fixture_tree "$(printf 'struct AcmeTests {\n    static let issue = 1300\n    @Test(.flaky(issue: Self.issue))\n    func underAConstant() {}\n}')")"
+  record="$(first_try_record "$id" 1300)"
+  run_in_tree "$SCRIPT" "$tree" "$record"
+  assert_eq "run: a trait under a constant -> exit 1" "1" "$ANALYZE_RC"
+  assert_contains "run: a trait under a constant -> F1 kept for the #1201 test" "$ANALYZE_OUT" "$LIFTED_F1"
+  assert_contains "run: a trait under a constant -> F2 kept for the constant's test" "$ANALYZE_OUT" \
+    "\`$id\` (#1300): 6/6"
+  assert_lacks "run: a trait under a constant -> nothing called lifted" "$ANALYZE_OUT" "its quarantine is lifted"
+  run_in_tree "$(mk_mutant "$NO_QMARK")" "$tree" "$record"
+  assert_eq "no-? mutation: the constant is ignored -> both lifted, so this case can fail" "0" "$ANALYZE_RC"
 }
 
 # ---------------------------------------------------------------------------
