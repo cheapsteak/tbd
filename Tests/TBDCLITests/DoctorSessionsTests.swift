@@ -261,6 +261,34 @@ struct DoctorSessionsTests {
         #expect(text.contains("Local network: unknown (the default route could not be read: acme)"))
     }
 
+    /// A default route through a VPN interface cannot test Local Network
+    /// access: a connect would only reach the VPN. None is tried, and the
+    /// answer is unknown. A local interface is connected through as before.
+    @Test func aDefaultRouteThroughAVPNIsNotTested() {
+        func route(_ interface: String) -> RouteLookup {
+            .output("    gateway: 10.8.0.1\n  interface: \(interface)\n")
+        }
+        var connects: [String] = []
+        let refused: (String) -> ConnectOutcome = { gateway in
+            connects.append(gateway)
+            return .refused
+        }
+        for vpn in ["utun3", "ipsec0", "ppp0"] {
+            #expect(SystemSessionsProbes.localNetwork(route: route(vpn), connect: refused)
+                == .notLocal(gateway: "10.8.0.1", interface: vpn))
+        }
+        #expect(connects.isEmpty)
+        #expect(SystemSessionsProbes.localNetwork(route: route("en0"), connect: refused) == .allowed("10.8.0.1"))
+        #expect(connects == ["10.8.0.1"])
+
+        let text = SessionsDiagnosisReport.render(SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil, daemon: nil, holders: [],
+            responsibleProcess: nil, folders: [], localNetwork: .notLocal(gateway: "10.8.0.1", interface: "utun3"),
+            insideTBDSession: false))
+        #expect(text.contains("Local network: unknown (gateway 10.8.0.1 is on utun3, a VPN interface, "
+            + "which Local Network access does not cover)"))
+    }
+
     @Test func theGatewayIsReadFromRouteOutput() {
         let output = """
            route to: default

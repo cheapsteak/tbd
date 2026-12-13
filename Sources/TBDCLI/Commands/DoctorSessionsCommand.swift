@@ -146,13 +146,15 @@ struct FolderReach: Equatable {
 /// The answer to a TCP connect to the default gateway. `allowed`, `denied`
 /// and `unknown` carry the gateway's address. `noGateway` means the routing
 /// table has no default route; `lookupFailed` means it could not be asked,
-/// and carries why.
+/// and carries why. `notLocal` is a default route through a VPN interface,
+/// which Local Network privacy does not cover, so no connect is tried.
 enum LocalNetworkAccess: Equatable {
     case allowed(String)
     case denied(String)
     case unknown(String)
     case noGateway
     case lookupFailed(String)
+    case notLocal(gateway: String, interface: String)
 }
 
 /// What `route -n get default` answered: its output, no default route (it
@@ -479,6 +481,8 @@ enum SessionsDiagnosisReport {
         case .unknown(let gateway): return "unknown (gateway \(gateway))"
         case .noGateway: return "no default gateway"
         case .lookupFailed(let reason): return "unknown (the default route could not be read: \(reason))"
+        case .notLocal(let gateway, let interface):
+            return "unknown (gateway \(gateway) is on \(interface), a VPN interface, which Local Network access does not cover)"
         }
     }
 }
@@ -566,8 +570,10 @@ struct SystemSessionsProbes: SessionsProbing {
     }
 
     /// The answer for a route lookup, connecting to its gateway with
-    /// `connect` when it names one. A lookup that failed is not an absent
-    /// route, so it says so rather than "no default gateway".
+    /// `connect` when it names one on a local interface. A lookup that failed
+    /// is not an absent route, so it says so rather than "no default gateway".
+    /// A connect through a VPN interface would only show that TCP reached the
+    /// VPN, so none is tried.
     static func localNetwork(route: RouteLookup, connect: (String) -> ConnectOutcome) -> LocalNetworkAccess {
         switch route {
         case .failed(let reason):
@@ -575,17 +581,34 @@ struct SystemSessionsProbes: SessionsProbing {
         case .noDefaultRoute:
             return .noGateway
         case .output(let output):
-            guard let gateway = gateway(fromRouteOutput: output) else { return .noGateway }
+            guard let gateway = routeField("gateway", in: output) else { return .noGateway }
+            if let interface = routeField("interface", in: output), isVPNInterface(interface) {
+                return .notLocal(gateway: gateway, interface: interface)
+            }
             return SessionsDiagnosisReport.localNetwork(connect(gateway), gateway: gateway)
         }
     }
 
+    /// The interface name prefixes of macOS's VPN tunnels: `utun` (IKEv2,
+    /// WireGuard and Network Extension VPNs), `ipsec` and `ppp` (L2TP, PPTP).
+    static let vpnInterfacePrefixes = ["utun", "ipsec", "ppp"]
+
+    static func isVPNInterface(_ name: String) -> Bool {
+        vpnInterfacePrefixes.contains { name.hasPrefix($0) }
+    }
+
     /// The `gateway:` value of `route -n get default`'s output.
     static func gateway(fromRouteOutput output: String) -> String? {
+        routeField("gateway", in: output)
+    }
+
+    /// The value of the `<name>:` line of `route -n get default`'s output.
+    static func routeField(_ name: String, in output: String) -> String? {
+        let prefix = name + ":"
         for line in output.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("gateway:") else { continue }
-            let value = trimmed.dropFirst("gateway:".count).trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix(prefix) else { continue }
+            let value = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
             return value.isEmpty ? nil : value
         }
         return nil
