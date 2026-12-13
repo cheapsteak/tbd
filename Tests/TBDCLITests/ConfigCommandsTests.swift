@@ -227,7 +227,7 @@ struct ConfigCommandsTests {
 
     @Test func daemonLaunchHelperDescribesBothStates() {
         #expect(ConfigSet.confirmation(key: "daemon-launch-helper", value: .on) ==
-            "Set daemon-launch-helper to on. The next daemon launch goes through TBD Server, outside any app's coalition; restart the daemon (scripts/restart.sh in a checkout, or a tbd update that installs a build) to launch one now. A running daemon and its sessions keep the launch they had.")
+            "Set daemon-launch-helper to on. The next daemon launch tries TBD Server, outside any app's coalition, and starts the daemon directly if TBD Server cannot launch it; restart the daemon (scripts/restart.sh in a checkout, or a tbd update that installs a build) to launch one now. A running daemon and its sessions keep the launch they had.")
         #expect(ConfigSet.confirmation(key: "daemon-launch-helper", value: .off) ==
             "Set daemon-launch-helper to off. The next daemon launch starts the daemon directly, in the coalition of whatever starts it. A running daemon and its sessions keep the launch they had.")
     }

@@ -148,10 +148,10 @@ struct ConfigSet: AsyncParsableCommand {
             return "Set clone-checkout to off. New worktrees write every tracked file with "
                 + "git worktree add. Takes effect at the next worktree."
         case ("daemon-launch-helper", .on):
-            return "Set daemon-launch-helper to on. The next daemon launch goes through TBD Server, "
-                + "outside any app's coalition; restart the daemon (scripts/restart.sh in a checkout, "
-                + "or a tbd update that installs a build) to launch one now. A running daemon and its "
-                + "sessions keep the launch they had."
+            return "Set daemon-launch-helper to on. The next daemon launch tries TBD Server, outside "
+                + "any app's coalition, and starts the daemon directly if TBD Server cannot launch it; "
+                + "restart the daemon (scripts/restart.sh in a checkout, or a tbd update that installs "
+                + "a build) to launch one now. A running daemon and its sessions keep the launch they had."
         case ("daemon-launch-helper", .off):
             return "Set daemon-launch-helper to off. The next daemon launch starts the daemon "
                 + "directly, in the coalition of whatever starts it. A running daemon and its "
