@@ -112,7 +112,7 @@ Semantics: re-run the test body up to 2 extra times; record a pass-on-retry even
 Honesty mechanisms so quarantine cannot become a landfill:
 
 - The trait requires an issue number.
-- The nightly job audits the quarantine list: a `.flaky` referencing a **closed** issue, or one whose test passed first-try all week, is flagged for removal in the nightly report.
+- The nightly job audits the quarantine list: a `.flaky` referencing a **closed** issue, or one whose test passed first-try all week, is flagged for removal in the nightly report. Only a `.flaky` still in the tree is flagged: one whose issue number some `.flaky(` in a Swift file under `Tests/` gives as `issue:` and a decimal literal, in comments and strings as well as code. A test with records in the audit's window whose issue numbers no `.flaky(` names is a lifted quarantine, reported as information until those records leave the window; a test whose records carry more than one issue is judged by the newest record's issue that the tree names. If any `.flaky(` gives its issue another way, such as a constant, an expression or a hex literal, or the scan cannot read every file under `Tests/` or meets a symbolic link there, the audit cannot tell, and treats no quarantine as lifted.
 
 Metrics: retry events are written to a JSON artifact per CI run; the nightly job aggregates them into a single rolling tracking-issue comment. That is the entire "dashboard" — no external service.
 

@@ -807,7 +807,19 @@ known issues and the third is surfaced normally, with its real source location.
 **The issue number is required — that is the entire honesty mechanism**, and it
 is what lets the nightly audit flag a `.flaky` whose issue is closed, or one
 that passed first-try all week, for removal. Anonymous quarantine is a
-permanent blind spot.
+permanent blind spot. The audit flags only a quarantine still in the tree:
+one whose issue number some `.flaky(` in a Swift file under `Tests/` gives as
+`issue:` and a decimal literal, whitespace and line breaks allowed between
+them, in a comment or a string as well as in code. A test whose records carry
+no issue number named that way is a lifted quarantine, listed as information
+until its records leave the audit's window; a test whose records carry more
+than one is reported under the newest record's issue that the tree names. If
+any `.flaky(` gives its issue another way, such as a constant, an expression,
+a hex literal or a comment between the parts, or the scan cannot read a file
+under `Tests/` or meets a symbolic link there, the audit cannot tell, and
+treats no quarantine as lifted. `.flaky(issue:)` with nothing after the colon
+is the function's name, not a trait, so a trait made through a stored
+reference to the function goes unseen.
 
 Rules:
 
