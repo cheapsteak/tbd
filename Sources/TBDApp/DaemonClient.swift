@@ -88,15 +88,21 @@ actor DaemonClient {
     /// daemon for the same seam.
     private let rpcExecutor: (any TaskExecutor)?
 
+    /// How `connect()` starts a daemon it finds not running: directly, or
+    /// through TBD Server, as the daemon's `--launch-mode` says.
+    private let daemonLauncher: DaemonLauncher
+
     init(
         socketPath: String? = nil, vendSocketPath: String? = nil,
         rpcExecutor: (any TaskExecutor)? = nil,
+        daemonLauncher: DaemonLauncher = DaemonLauncher(),
         clock: any Clock<Duration> = ContinuousClock()
     ) {
         // See HookResolver — resolve here, not at the caller's site.
         self.socketPath = socketPath ?? TBDConstants.socketPath
         self.vendSocketPath = vendSocketPath ?? TBDConstants.vendSocketPath
         self.rpcExecutor = rpcExecutor
+        self.daemonLauncher = daemonLauncher
         self.elapsed = ClockStopwatch.start(on: clock)
     }
 
@@ -119,7 +125,7 @@ actor DaemonClient {
         daemonClientLogger.info("Daemon not running, attempting auto-start...")
         if let tbddPath = findTbddBinary() {
             daemonClientLogger.info("Found tbdd at \(tbddPath), launching...")
-            launchDaemon(at: tbddPath)
+            await launchDaemon(at: tbddPath)
 
             // Wait for daemon to start (up to 4 seconds, polling every 0.5s)
             for attempt in 1...8 {
@@ -242,14 +248,22 @@ actor DaemonClient {
         return process
     }
 
-    /// Launch the tbdd daemon as a background process.
-    private func launchDaemon(at path: String) {
-        let process = Self.makeDaemonProcess(executablePath: path)
-        do {
-            try process.run()
-            daemonClientLogger.info("Launched tbdd (pid: \(process.processIdentifier))")
-        } catch {
-            daemonClientLogger.error("Failed to launch tbdd: \(error)")
+    /// Launch the tbdd daemon as its `--launch-mode` says: as a child of the
+    /// app, or through TBD Server, falling back to a direct launch when TBD
+    /// Server cannot launch it.
+    private func launchDaemon(at path: String) async {
+        switch await daemonLauncher.launch(daemonPath: path) {
+        case .direct(let pid):
+            daemonClientLogger.info("Launched tbdd (pid: \(pid, privacy: .public))")
+        case .helper(let pid):
+            daemonClientLogger.info("Launched tbdd through TBD Server (pid: \(pid, privacy: .public))")
+        case .fallback(let pid, let reason):
+            daemonClientLogger.warning("""
+                TBD Server could not launch tbdd (\(reason, privacy: .public)); \
+                launched it directly (pid: \(pid, privacy: .public))
+                """)
+        case .failed(let message):
+            daemonClientLogger.error("Failed to launch tbdd: \(message, privacy: .public)")
         }
     }
 
