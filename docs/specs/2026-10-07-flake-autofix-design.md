@@ -1773,8 +1773,10 @@ The account allows five concurrent macOS jobs, shared by every workflow.
   minutes of fixed cost plus 2 × 24, which is 242 minutes, 5 under the
   timeout. A full run inside one allotment costs 5 + 45 × 25 s = 23.75 minutes
   at test scope, and 5 + 2.82 + 5 × 2.85 = 22.1 minutes at pass scope.
-- **The PR's own CI** draws the same two macOS jobs as any PR's `test.yml` run,
-  once per attempt and so at most once a night.
+- **The PR's own CI** draws the same macOS jobs as any PR's — the `test` job,
+  plus Lint's macOS self-tests when the change touches what they test
+  ([`2026-12-12-lint-off-macos-design.md`](2026-12-12-lint-off-macos-design.md))
+  — once per attempt and so at most once a night.
 - **The `ledger`, `publish`, and `promote` jobs** run on ubuntu and cost no
   macOS slot.
 - **Model usage** is one attempt a night, at most two sessions, on Opus,

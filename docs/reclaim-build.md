@@ -114,9 +114,11 @@ and why the scripts also resolve `lsof` from absolute locations of their own.
 both scripts, including every safety rail above. They build fixture worktrees
 and scratchpads in temp directories and drive the scripts through their `ps`,
 `lsof`, worktree-list and clock seams, so a run touches no real worktree, no
-real scratchpad and no `~/tbd`. Both run in the `lint` job of
-`.github/workflows/test.yml`, on macOS because they read BSD `stat -f` and
-`date -r`.
+real scratchpad and no `~/tbd`. Both run in `.github/workflows/lint.yml`.
+`sweep-scratchpads.test.sh` runs in `Lint on Linux`, on every run.
+`reclaim-build.test.sh` runs in `Lint macOS self-tests`, on macOS because
+`reclaim-build.sh` reads BSD `stat -f`, when a pull request or a push to
+`main` changes one of that job's inputs, and nightly.
 
 ## Manual use
 ```sh

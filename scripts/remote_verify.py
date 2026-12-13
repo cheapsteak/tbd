@@ -4,9 +4,9 @@ the machine-global build slot.
 THE TICKET POOL IS LOCAL ON PURPOSE. Every contender runs on this one laptop,
 so a local lock file can bound how many remote runs exist at once with no
 distributed consensus anywhere. GitHub caps five concurrent macOS jobs per
-account and `test.yml` spends two per run, so roughly two runs fit; without this
-bound every queued lane would dispatch at once into a queue TBD cannot observe,
-prioritise, or abandon.
+account, shared with all of the account's other CI, and a `test.yml` run spends
+one; without this bound every queued lane would dispatch at once into a queue
+TBD cannot observe, prioritise, or abandon.
 
 That bound is only as strong as the slot count every lane reads, and it is worth
 stating honestly rather than claiming the pool arbitrates capacity outright: a
@@ -25,8 +25,8 @@ That last constraint decides the whole split with `scripts/remote-verify.sh`.
 The shell front-end answers "should we, and against which ref" — preconditions
 and ref choice — and then `exec`s this module, which holds one ticket for the
 entire remote round trip: push, dispatch, correlate, wait, render. A subshell
-that returned early would drop the ticket while its run was still burning
-GitHub's two-run allowance.
+that returned early would drop the ticket while its run was still holding one
+of the account's five macOS slots.
 
 PUSHING HAPPENS HERE, AFTER THE TICKET, and not in the front-end. A ref pushed
 before a ticket was granted is a durable resource created for a run that never
@@ -44,12 +44,13 @@ the verdict a caller reads is `Test run with N tests`, and N has to come from
 somewhere that cannot make it up.
 
 A FAILED RUN IS NOT THE SAME CLAIM AS A FAILED SUITE. `test.yml` holds jobs the
-test job does not wait on — lint, the committed-plans guard, the review-script
-tests among them; it waits only on the Swift suite gate, which on a dispatched
-run always lets it run — plus cache bookkeeping steps that can fail without
-stopping the tests, and the setup and build steps ahead of the first
-`scripts/test.sh`, checkout and the build among them, any of which can stop
-the run before a test starts; and `scripts/test.sh` runs none of that locally.
+test job does not wait on — the committed-plans guard, the script harnesses,
+the review-script tests among them; it waits only on the Swift suite gate,
+which on a dispatched run always lets it run — plus cache bookkeeping steps
+that can fail without stopping the tests, and the setup and build steps ahead
+of the first `scripts/test.sh`, checkout and the build among them, any of
+which can stop the run before a test starts; and `scripts/test.sh` runs none
+of that locally.
 So a red run only becomes a red suite if its results say so:
 `verdict_from_results` decides that, on the red path, for both subcommands.
 """
@@ -824,8 +825,8 @@ def render_results(paths: Sequence[Path], *, limit: int = MAX_RENDERED_FAILURES)
     elif not unreadable:
         lines.append(
             "remote-verify: the remote run failed but published no failing tests — "
-            "the failure is outside the test passes (build, lint, or a run that "
-            "died before writing results)"
+            "the failure is outside the test passes (build, another job, or a run "
+            "that died before writing results)"
         )
     else:
         lines.append("remote-verify: the remote run failed and its results are unreadable")
@@ -874,7 +875,7 @@ def verdict_from_results(results: Report | None) -> int:
       made the run red is not a test. `test.yml` holds jobs the test job does
       not wait on, and cache bookkeeping steps that can fail without stopping
       the tests, and `scripts/test.sh` runs none of that locally — so reporting
-      red here would fail a lane for a SwiftLint violation or a committed plan
+      red here would fail a lane for a red script harness or a committed plan
       file it cannot even see, and reporting green would adopt a pass the run
       never gave. 78 sends the lane back to the local queue, where it gets an
       answer to its own question. Inventing red is precisely what `verdict_for` refuses

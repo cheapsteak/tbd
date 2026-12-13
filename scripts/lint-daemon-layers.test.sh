@@ -17,9 +17,9 @@
 # IT RUNS UNDER PYTHON 3.9 AND BASH 3.2 AND UP. CI runs it on Linux under bash
 # 5 and that runner's python3. The pre-push hook runs the check itself, not
 # this harness, under whatever `python3` the developer has, which on a Mac
-# without Homebrew is the system 3.9; CI's `lint` job holds the check to that
-# 3.9. The harness is kept bash 3.2-clean so a Mac can run it under /bin/bash
-# too, though no CI job enforces that. `PYTHON` picks the interpreter:
+# without Homebrew is the system 3.9; `Lint on Linux` holds the check to that
+# by running it under a pinned Python 3.9. The harness is kept bash 3.2-clean
+# so a Mac can run it under /bin/bash too, though no CI job enforces that. `PYTHON` picks the interpreter:
 #   PYTHON=/usr/bin/python3 /bin/bash scripts/lint-daemon-layers.test.sh
 #
 # Name cases as arguments to run only those; with none, every `test_*` runs.

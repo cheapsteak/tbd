@@ -123,10 +123,12 @@ below is what holds that property.
 
 ## The lint
 
-`scripts/lint-migrations.py`, wired into the existing `lint` CI job and the
-pre-push hook. That job builds nothing — it runs on `macos-26`, installs
-swiftlint from Homebrew, and already carries a non-SwiftLint guard in the Rust
-archive staleness check — so the migration lint costs seconds, not a compile.
+`scripts/lint-migrations.py`, wired into the `Lint on Linux` CI job and the
+pre-push hook. That job builds nothing — it runs on Linux, takes SwiftLint from
+a pinned container image, and already carries a non-SwiftLint guard in the Rust
+archive staleness check
+([`2026-12-12-lint-off-macos-design.md`](2026-12-12-lint-off-macos-design.md))
+— so the migration lint costs seconds, not a compile.
 
 Checks, all whitelist-shaped: they assert what is permitted rather than
 enumerating what is banned.

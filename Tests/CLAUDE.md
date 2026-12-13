@@ -208,9 +208,10 @@ container is the run-level backstop, and the container is reclaimed before and
 after every run whether or not detection is on. Full rationale is in the
 wrapper's header.
 
-The wrapper's own guards are regression-tested by `scripts/test.test.sh`, which
-runs in the `lint` CI job: it drives the symlink and ownership refusals on the
-fake home, the post-run mode-000 recheck, the fingerprint's seven arms (five
+The wrapper's own guards are regression-tested by `scripts/test.test.sh`. CI
+runs it in `Lint macOS self-tests` when a pull request or a push to `main`
+changes one of that job's inputs, and nightly. It drives the symlink and
+ownership refusals on the fake home, the post-run mode-000 recheck, the fingerprint's seven arms (five
 roots, two of which are read twice), the preferences reclaim, its three
 refusals and its post-run settle, the holder sweep and the abandoned-run-root
 reconciler, and the shared-lock pin against fixture directories with a stub

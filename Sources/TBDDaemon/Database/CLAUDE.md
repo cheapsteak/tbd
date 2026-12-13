@@ -202,7 +202,7 @@ an identifier it has recorded, or a fresh divergence between one developer's
 schema and everyone else's. Fix a mistake with a new migration.
 
 **For the `.sql` files, this is mechanical.** `scripts/lint-migrations.py`
-enforces it in the `lint` CI job and the pre-push hook, on two legs that cover
+enforces it in the `Lint on Linux` CI job and the pre-push hook, on two legs that cover
 different things. Every entry in the migrations
 directory must be an addition relative to the merge base with `origin/main` —
 that leg is what sees deletions and renames. And every migration `origin/main`
@@ -240,7 +240,7 @@ The `migration_use_helpers` SwiftLint rule catches `create(table:)`,
 `Database.swift`, `SQLMigrationLoader.swift` and each file that holds an
 escape-hatch body, such as `SidePanelNotesMigration.swift`, at
 `severity: error`, so raw DDL in an escape-hatch body fails `swiftlint --strict`
-in the `lint` CI job and the pre-push hook rather than resting on discipline.
+in the `Lint on Linux` CI job and the pre-push hook rather than resting on discipline.
 An escape-hatch body kept in a file of its own adds that file to the rule's
 `included` list. `.sql` files need no
 helpers at all — the loader gives them the equivalent ADD COLUMN guard, and the

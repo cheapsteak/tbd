@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lint the timestamp-identified SQL migrations under Database/Migrations/.
 
-Runs in the build-free `lint` CI job and the pre-push hook. It needs no
+Runs in the build-free `Lint on Linux` CI job and the pre-push hook. It needs no
 SwiftPM, no compiler and no database on disk: the whole pass is a directory
 listing, a few regexes, a `git diff`, and one in-memory SQLite replay.
 

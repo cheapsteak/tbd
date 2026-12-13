@@ -24,8 +24,8 @@
 #     the step that packages the attempt.
 #
 # It needs a bash 3.2 (FLAKE_BASH32, default /bin/bash), so it runs in the
-# macOS `lint` job in test.yml. Without one it skips – except under $CI, where
-# a skip would be a silent pass, so it fails.
+# `lint-macos` job in lint.yml, on Apple's /bin/bash, which is 3.2. Without one
+# it skips – except under $CI, where a skip would be a silent pass, so it fails.
 #
 # EVERY GUARD IS MUTATION-CHECKED: each check runs against the workflow and
 # against a copy with the guarded-against construct put back.
