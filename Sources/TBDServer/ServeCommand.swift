@@ -115,8 +115,10 @@ enum ServeCommand {
             return fail(reason, launchDirectory: launchDirectory)
         }
 
-        // `>` in a shell: create or truncate, 0644 under the umask.
-        let logFD = open(logPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
+        // `>>` in a shell: create or append, 0644 under the umask. A spawn
+        // that fails leaves the last daemon's output in place; launchers that
+        // want a fresh log rotate it before they launch.
+        let logFD = open(logPath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
         guard logFD >= 0 else {
             let code = errno
             return fail("could not open \(logPath): \(String(cString: strerror(code)))", launchDirectory: launchDirectory)

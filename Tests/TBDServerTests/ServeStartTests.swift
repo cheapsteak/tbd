@@ -117,6 +117,26 @@ struct ServeStartTests {
         #expect(LaunchDirectory.readPid(in: scratch.launchDirectory) == .error(reason))
     }
 
+    /// The log is appended to, never truncated: a launch keeps what the last
+    /// daemon wrote, whether its own spawn succeeds or fails.
+    @Test func anExistingLogIsAppendedTo() throws {
+        let previous = "the last daemon\n"
+        for result: Result<pid_t, HelperSpawnFailure> in [
+            .success(4242), .failure(HelperSpawnFailure(reason: "posix_spawn failed")),
+        ] {
+            let scratch = try Scratch()
+            defer { scratch.remove() }
+            try Data(previous.utf8).write(to: scratch.logFile)
+            let spawner = RecordingSpawner(result: result, claimFile: scratch.claimFile)
+
+            _ = ServeCommand.start(launchDirectory: scratch.launchDirectory, daemonPath: Self.daemonPath,
+                                   logPath: scratch.logFile.path, spawn: spawner.spawn)
+
+            let log = try String(contentsOf: scratch.logFile, encoding: .utf8)
+            #expect(log == previous + RecordingSpawner.marker)
+        }
+    }
+
     @Test func aWaitStatusReadsAsAnExitOrASignal() {
         // `exit(3)` leaves 3 << 8; death by SIGKILL leaves 9.
         #expect(ServeCommand.describe(waitStatus: 3 << 8) == "exited 3")

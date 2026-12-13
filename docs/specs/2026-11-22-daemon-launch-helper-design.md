@@ -183,7 +183,7 @@ The helper has three modes:
 5. `--serve` first claims the launch: it creates the launch directory's `claim` file with
    `O_CREAT | O_EXCL`. If the file already exists, or the launch directory is gone, `--launch`
    has given up on this launch, and `--serve` exits without spawning anything. Having claimed it, `--serve` opens the log path for
-   writing, spawns the daemon with that file as stdout and stderr, and writes the daemon's pid to
+   appending, creating it if it is missing, spawns the daemon with that file as stdout and stderr, and writes the daemon's pid to
    the `pid` file (written to a temporary name, then renamed). If the spawn fails, it writes
    `error: <reason>` there instead and exits.
 6. `--launch` checks for the `pid` file every 20 ms until a 5-second deadline on an injected
