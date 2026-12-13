@@ -428,7 +428,10 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     LaunchServices lists as a running application, read once per run from `lsappinfo list`:
     that is the process loginwindow polices, whose quit can take its coalition with it. An
     executable that merely sits in an `.app` bundle's `Contents/MacOS`, such as a framework's
-    `Python.app` run as a command, never checks in with LaunchServices and is not one.
+    `Python.app` run as a command, never checks in with LaunchServices and is not one. A live
+    member whose executable the kernel will not name, such as another user's process, still
+    counts: as an app when LaunchServices lists it, and otherwise as a process that might be the
+    `--serve`, so a holder beside one and no `--serve` doctor can see is unknown, not exposed.
     `NSRunningApplication` would answer the same question, but it needs AppKit, which the CLI
     does not link and every `tbd` command, hooks included, would then load. A holder is protected
     when a `--serve` of any helper version is in its coalition and no GUI app is. After a

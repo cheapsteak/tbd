@@ -129,7 +129,9 @@ order:
     When the app is one an agent started inside the daemon's own coalition, it says instead that
     moving the session does not take it away from that app.
   - `unknown (its coalition could not be read)`, or `unknown (the running applications could not
-    be listed)` when it shares its coalition with a `--serve` but `lsappinfo` gave no answer.
+    be listed)` when it shares its coalition with a `--serve` but `lsappinfo` gave no answer, or
+    `unknown (a process in its coalition could not be identified)` when no `--serve` is in sight
+    but a running member, such as another user's process, would not give its executable's path.
 - **A remedy line, after a direct launch** – printed below the sessions when there are any. With
   no fallback, it says no session the daemon starts is protected while it runs outside TBD Server,
   and gives the commands under "Turning it on". After a fallback, it says to run

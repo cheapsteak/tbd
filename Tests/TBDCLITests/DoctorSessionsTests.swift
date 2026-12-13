@@ -120,6 +120,42 @@ struct DoctorSessionsTests {
         #expect(company == CoalitionCompany(hasServe: true, apps: nil))
     }
 
+    /// A live member the kernel gives no path for, such as another user's
+    /// process, still counts: an app by LaunchServices' list, named by its
+    /// pid, and otherwise a process that may be the `--serve`.
+    @Test func aMemberWithNoPathIsStillCompany() {
+        let serve = CoalitionProcess(
+            pid: 70, executablePath: "/Users/acme/tbd/helper/1/TBD Server.app/Contents/MacOS/TBDServer")
+        let hidden = CoalitionProcess(pid: 61, executablePath: nil)
+
+        let listed = SessionsDiagnosisReport.company(members: [serve, hidden], runningApplications: [61])
+        #expect(listed == CoalitionCompany(hasServe: true, apps: ["pid 61"]))
+        #expect(SessionsDiagnosisReport.exposure(of: placement(coalition: 900, company: listed))
+            == .exposed("shares a coalition with pid 61"))
+
+        // Beside a --serve, an unlisted member is no app, and the holder is
+        // protected.
+        let besideServe = SessionsDiagnosisReport.company(members: [serve, hidden], runningApplications: [1])
+        #expect(besideServe == CoalitionCompany(hasServe: true, apps: [], unidentified: true))
+        #expect(SessionsDiagnosisReport.exposure(of: placement(coalition: 900, company: besideServe)) == .protected)
+
+        // With no --serve seen, it may be the --serve itself.
+        let alone = SessionsDiagnosisReport.company(members: [hidden], runningApplications: [1])
+        #expect(alone == CoalitionCompany(hasServe: false, apps: [], unidentified: true))
+        #expect(SessionsDiagnosisReport.exposure(of: placement(coalition: 900, company: alone))
+            == .unknown("a process in its coalition could not be identified"))
+    }
+
+    /// Only a pid no process runs as has exited; another user's process, which
+    /// `kill(pid, 0)` refuses with `EPERM`, has not.
+    @Test func onlyAMissingProcessHasExited() {
+        #expect(!SystemSessionsProbes.hasExited(getpid()))
+        // launchd, which runs as root.
+        #expect(!SystemSessionsProbes.hasExited(1))
+        // Above PID_MAX, so no process can have it.
+        #expect(SystemSessionsProbes.hasExited(Int32.max))
+    }
+
     @Test func aPlainExecutableIsNeither() {
         let path = "/usr/bin/zsh"
         #expect(!SessionsDiagnosisReport.isServeExecutable(path))

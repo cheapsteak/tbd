@@ -77,15 +77,20 @@ struct CoalitionMember: Equatable {
 /// Who else shares a coalition: whether any TBD Server `--serve` does, and the
 /// GUI apps that do. `apps` is nil when LaunchServices' list of running
 /// applications could not be read, so no member could be told apart.
+/// `unidentified` is true when a live member's executable could not be read
+/// and LaunchServices does not list it, so it may be a `--serve` that went
+/// unrecognized.
 struct CoalitionCompany: Equatable {
     let hasServe: Bool
     let apps: [String]?
+    var unidentified = false
 }
 
-/// A member of a coalition: its pid and the path of its executable.
+/// A member of a coalition: its pid and the path of its executable, nil when
+/// the kernel would not give it for a process that is still running.
 struct CoalitionProcess: Equatable {
     let pid: Int32
-    let executablePath: String
+    let executablePath: String?
 }
 
 /// How an exposed session moves under the current daemon, by its tab. A wake
@@ -193,6 +198,8 @@ enum SessionsDiagnosisReport {
             return .exposed("shares a coalition with \(apps.joined(separator: ", "))")
         }
         if !company.hasServe {
+            // A member whose executable could not be read may be the --serve.
+            guard !company.unidentified else { return .unknown("a process in its coalition could not be identified") }
             return .exposed("no TBD Server in its coalition")
         }
         guard company.apps != nil else { return .unknown("the running applications could not be listed") }
@@ -217,19 +224,25 @@ enum SessionsDiagnosisReport {
     /// `Python.app` run as a command, never checked in and does not count.
     ///
     /// With no list (`runningApplications` nil), `apps` is nil: a `--serve`
-    /// can still be seen, but no app can be ruled out.
+    /// can still be seen, but no app can be ruled out. A member with no
+    /// executable path is an app, named by its pid, when the list has it, and
+    /// otherwise makes the company `unidentified`.
     static func company(members: [CoalitionProcess], runningApplications: Set<Int32>?) -> CoalitionCompany {
         var hasServe = false
+        var unidentified = false
         var apps: [String] = []
         for member in members {
-            if isServeExecutable(member.executablePath) {
+            if let path = member.executablePath, isServeExecutable(path) {
                 hasServe = true
             } else if let runningApplications, runningApplications.contains(member.pid) {
-                let name = processName(ofExecutable: member.executablePath)
+                let name = member.executablePath.map(processName(ofExecutable:)) ?? "pid \(member.pid)"
                 if !apps.contains(name) { apps.append(name) }
+            } else if member.executablePath == nil {
+                unidentified = true
             }
         }
-        return CoalitionCompany(hasServe: hasServe, apps: runningApplications == nil ? nil : apps.sorted())
+        return CoalitionCompany(
+            hasServe: hasServe, apps: runningApplications == nil ? nil : apps.sorted(), unidentified: unidentified)
     }
 
     /// The name of the innermost `.app` bundle whose `Contents/MacOS` holds
@@ -477,12 +490,20 @@ struct SystemSessionsProbes: SessionsProbing {
         guard let all = ProcessCoalition.allProcessIDs() else { return nil }
         var members: [CoalitionProcess] = []
         for member in all where member != pid && ProcessCoalition.resourceCoalitionID(of: member) == id {
-            // A member that exited, or whose path the kernel will not give, is
-            // neither a --serve nor an app we can name.
-            guard let path = ProcessLiveness.executablePath(pid: member) else { continue }
+            let path = ProcessLiveness.executablePath(pid: member)
+            // A member that exited since the listing is no company. One the
+            // kernel will not give a path for, as for another user's process,
+            // is still there, and may be an app or a --serve.
+            if path == nil, Self.hasExited(member) { continue }
             members.append(CoalitionProcess(pid: member, executablePath: path))
         }
         return SessionsDiagnosisReport.company(members: members, runningApplications: runningApplications)
+    }
+
+    /// Whether no process runs as `pid`: `kill(pid, 0)` fails with `ESRCH`.
+    /// `EPERM`, another user's process, is a process.
+    static func hasExited(_ pid: Int32) -> Bool {
+        kill(pid, 0) != 0 && errno == ESRCH
     }
 
     func responsibleProcess() -> String? {
