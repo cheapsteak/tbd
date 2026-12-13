@@ -461,6 +461,9 @@ let package = Package(
             dependencies: [
                 "TBDCLI",
                 "TBDShared",
+                // The event-driven test clock, the scratch root and the
+                // bounded poll, for the route lookup's stand-in children.
+                "TestSupport",
             ]
         ),
         // The shadow peer helper's own suite. It depends on the EXECUTABLE

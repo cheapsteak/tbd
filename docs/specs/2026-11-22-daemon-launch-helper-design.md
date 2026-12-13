@@ -456,7 +456,9 @@ launcher falls back to a direct launch. The next shell launch installs the versi
   - whether a TCP connect to the default gateway on port 80 is allowed, with a 2-second
     timeout: refused or connected means allowed, `EHOSTUNREACH` means denied, a timeout means
     unknown. A route lookup that fails is reported as unknown, with its reason, and only a lookup
-    that finds no default route says there is no default gateway. A default route through a VPN
+    that finds no default route says there is no default gateway. `/sbin/route` has 5 seconds
+    to finish; one still running then is killed, and its lookup fails, so a routing socket that
+    never answers cannot keep doctor from printing its report. A default route through a VPN
     interface (`utun`, `ipsec`, `ppp`) is reported as unknown with no connect: Local Network
     access does not cover VPN interfaces, so a connect there would only show that TCP reached
     the VPN.

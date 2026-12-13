@@ -152,10 +152,10 @@ order:
   seconds: `allowed` when it connects or is refused, `denied` on `EHOSTUNREACH`, `unknown` on a
   timeout or any other error, each with the gateway's address; `no default gateway` when the
   routing table has no default route; `unknown (the default route could not be read:
-  <reason>)` when `/sbin/route` gave no answer; or, with no connect tried, `unknown (gateway
-  <address> is on <interface>, a VPN interface, which Local Network access does not cover)` when
-  the default route goes through `utun`, `ipsec` or `ppp` (`the default route` stands in for
-  `gateway <address>` when that route names no gateway).
+  <reason>)` when `/sbin/route` gave no answer, a run stopped after 5 seconds included; or, with
+  no connect tried, `unknown (gateway <address> is on <interface>, a VPN interface, which Local
+  Network access does not cover)` when the default route goes through `utun`, `ipsec` or `ppp`
+  (`the default route` stands in for `gateway <address>` when that route names no gateway).
 - **A context line, after a helper launch only.** In a TBD tab, doctor runs under the sessions'
   `--serve` and shares their privacy identity, so its answers are theirs. It then notes that the
   first run there may raise macOS prompts naming TBD Server. Run anywhere else, it says its answers

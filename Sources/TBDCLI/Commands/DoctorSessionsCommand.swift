@@ -515,7 +515,7 @@ protocol SessionsProbing {
     func runningApplications() async -> Set<Int32>?
     func responsibleProcess() -> String?
     func listFolder(_ path: String) -> FolderAccess
-    func localNetwork() -> LocalNetworkAccess
+    func localNetwork() async -> LocalNetworkAccess
 }
 
 struct SystemSessionsProbes: SessionsProbing {
@@ -580,8 +580,8 @@ struct SystemSessionsProbes: SessionsProbing {
         return .failed(String(cString: strerror(code)))
     }
 
-    func localNetwork() -> LocalNetworkAccess {
-        Self.localNetwork(route: Self.routeLookup(), connect: Self.connect(to:))
+    func localNetwork() async -> LocalNetworkAccess {
+        Self.localNetwork(route: await Self.routeLookup(), connect: Self.connect(to:))
     }
 
     /// The answer for a route lookup, connecting to its gateway with
@@ -630,27 +630,30 @@ struct SystemSessionsProbes: SessionsProbing {
         return nil
     }
 
-    private static func routeLookup() -> RouteLookup {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/sbin/route")
-        process.arguments = ["-n", "get", "default"]
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        do {
-            try process.run()
-        } catch {
-            return .failed("/sbin/route could not run: \(error.localizedDescription)")
+    static let routeExecutable = "/sbin/route"
+
+    /// How long `route` has to finish. It answers in milliseconds, but it
+    /// waits on the routing socket for a reply to its own request, and one
+    /// that never comes would otherwise hold doctor, and every line it has
+    /// already gathered, for good.
+    static let routeLimit: Duration = .seconds(5)
+
+    /// `route -n get default`, run through `BoundedRun`, which drains both
+    /// streams while it runs and kills it at `limit`. A run cut off at the
+    /// limit is no answer, and says so like any other failed lookup.
+    static func routeLookup(
+        executable: String = routeExecutable, limit: Duration = routeLimit,
+        clock: any Clock<Duration> = ContinuousClock()
+    ) async -> RouteLookup {
+        switch await BoundedRun.run(
+            executable: executable, arguments: ["-n", "get", "default"], limit: limit, clock: clock) {
+        case .spawnFailed(let reason):
+            return .failed("/sbin/route could not run: \(reason)")
+        case .cutOff:
+            return .failed("/sbin/route did not finish within \(limit.components.seconds) seconds")
+        case .exited(let status, let output, let errorOutput):
+            return routeLookup(output: output, errorOutput: errorOutput, status: status)
         }
-        // `route` writes at most a line or two to stderr, far less than a
-        // pipe holds, so reading stdout to its end first cannot stall it.
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let errorData = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return routeLookup(
-            output: data, errorOutput: errorData, status: process.terminationStatus,
-            killed: process.terminationReason == .uncaughtSignal)
     }
 
     /// What `route get` writes to stderr, and all it writes, when the routing
@@ -661,38 +664,38 @@ struct SystemSessionsProbes: SessionsProbing {
     /// The longest stretch of `route`'s stderr a failure's reason carries.
     static let routeMessageLimit = 200
 
-    /// How `route`'s run reads.
+    /// How `route`'s run reads, from what `BoundedRun` hands back: its stdout
+    /// as UTF-8, empty when it is not; its stderr; and its exit status, or 128
+    /// plus the signal that ended it.
     ///
     /// Apple's `route get` exits 0 whether or not it finds a route, and says
     /// which only in what it prints. Nothing on stdout and exactly
     /// `notInTable` on stderr is no default route; output with nothing on
     /// stderr is the route. Every other run is no answer, with its reason: a
-    /// kill; a non-zero exit, which comes from a failure before the lookup,
-    /// such as `EX_OSERR` (71) when the routing socket cannot be opened;
-    /// output that is not UTF-8; any other stderr; or nothing printed at all.
-    static func routeLookup(output: Data, errorOutput: Data, status: Int32, killed: Bool) -> RouteLookup {
-        if killed { return .failed("/sbin/route was killed by signal \(status)") }
+    /// kill, which reads as a status above 128, where none of `route`'s own
+    /// exits reaches; a non-zero exit, which comes from a failure before the
+    /// lookup, such as `EX_OSERR` (71) when the routing socket cannot be
+    /// opened; any other stderr; or nothing printed at all, output that is not
+    /// UTF-8 included.
+    static func routeLookup(output: String, errorOutput: String, status: Int32) -> RouteLookup {
+        if status > 128 { return .failed("/sbin/route was killed by signal \(status - 128)") }
         let message = routeMessage(errorOutput)
         guard status == 0 else {
             return .failed("/sbin/route exited \(status)" + (message.map { ": \($0)" } ?? " with no message"))
         }
-        guard let text = String(bytes: output, encoding: .utf8) else {
-            return .failed("/sbin/route printed output that is not UTF-8")
-        }
-        let printedNothing = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let printedNothing = output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if let message {
             if printedNothing && message == notInTable { return .noDefaultRoute }
             return .failed("/sbin/route reported: \(message)")
         }
-        return printedNothing ? .failed("/sbin/route printed nothing") : .output(text)
+        return printedNothing ? .failed("/sbin/route printed nothing") : .output(output)
     }
 
     /// `route`'s stderr as one line: its non-blank lines, trimmed and joined
     /// with "; ", cut to `routeMessageLimit` characters. nil when it wrote
     /// nothing but whitespace.
-    static func routeMessage(_ errorOutput: Data) -> String? {
-        guard let text = String(bytes: errorOutput, encoding: .utf8) else { return "stderr output that is not UTF-8" }
-        let lines = text.split(whereSeparator: \.isNewline)
+    static func routeMessage(_ errorOutput: String) -> String? {
+        let lines = errorOutput.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         guard !lines.isEmpty else { return nil }
@@ -813,6 +816,8 @@ enum DoctorSessions {
         let folders = ["Documents", "Desktop", "Downloads"].map { name in
             FolderReach(name: "~/\(name)", access: probes.listFolder(home.appendingPathComponent(name).path))
         }
+        let responsibleProcess = probes.responsibleProcess()
+        let localNetwork = await probes.localNetwork()
 
         return SessionsDiagnosis(
             launchMode: status.launchMode,
@@ -821,9 +826,9 @@ enum DoctorSessions {
             daemon: daemon,
             daemonCompany: company(daemonMembers, coalition: daemon?.coalition, excluding: daemon?.pid ?? 0),
             holders: holders,
-            responsibleProcess: probes.responsibleProcess(),
+            responsibleProcess: responsibleProcess,
             folders: folders,
-            localNetwork: probes.localNetwork(),
+            localNetwork: localNetwork,
             insideTBDSession: insideTBDSession)
     }
 

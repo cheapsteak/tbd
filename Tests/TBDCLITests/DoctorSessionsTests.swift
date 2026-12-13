@@ -247,12 +247,10 @@ struct DoctorSessionsTests {
         #expect(SystemSessionsProbes.localNetwork(route: .output("    gateway: 192.168.1.1\n"), connect: unreachable)
             == .denied("192.168.1.1"))
 
-        #expect(SystemSessionsProbes.routeLookup(output: Data([0xFF, 0xFE]), errorOutput: Data(), status: 0, killed: false)
-            == .failed("/sbin/route printed output that is not UTF-8"))
-        #expect(SystemSessionsProbes.routeLookup(output: Data(), errorOutput: Data(), status: 9, killed: true)
+        // `BoundedRun` reports a kill as 128 plus the signal.
+        #expect(SystemSessionsProbes.routeLookup(output: "", errorOutput: "", status: 128 + SIGKILL)
             == .failed("/sbin/route was killed by signal 9"))
-        #expect(SystemSessionsProbes.routeLookup(
-            output: Data("gateway: 10.0.0.1\n".utf8), errorOutput: Data(), status: 0, killed: false)
+        #expect(SystemSessionsProbes.routeLookup(output: "gateway: 10.0.0.1\n", errorOutput: "", status: 0)
             == .output("gateway: 10.0.0.1\n"))
 
         let text = SessionsDiagnosisReport.render(SessionsDiagnosis(
@@ -268,8 +266,7 @@ struct DoctorSessionsTests {
     /// carry their reason.
     @Test func onlyRoutesNotInTableOutcomeIsAMissingDefaultRoute() {
         func lookup(stderr: String, stdout: String = "", status: Int32 = 0) -> RouteLookup {
-            SystemSessionsProbes.routeLookup(
-                output: Data(stdout.utf8), errorOutput: Data(stderr.utf8), status: status, killed: false)
+            SystemSessionsProbes.routeLookup(output: stdout, errorOutput: stderr, status: status)
         }
         func render(_ access: LocalNetworkAccess) -> String {
             SessionsDiagnosisReport.render(SessionsDiagnosis(
@@ -307,10 +304,10 @@ struct DoctorSessionsTests {
     }
 
     @Test func routesStderrBecomesOneBoundedLine() {
-        #expect(SystemSessionsProbes.routeMessage(Data(" route: a \n\n route: b \n".utf8)) == "route: a; route: b")
-        #expect(SystemSessionsProbes.routeMessage(Data(" \n".utf8)) == nil)
+        #expect(SystemSessionsProbes.routeMessage(" route: a \n\n route: b \n") == "route: a; route: b")
+        #expect(SystemSessionsProbes.routeMessage(" \n") == nil)
         let long = String(repeating: "x", count: 500)
-        #expect(SystemSessionsProbes.routeMessage(Data(long.utf8))
+        #expect(SystemSessionsProbes.routeMessage(long)
             == String(repeating: "x", count: SystemSessionsProbes.routeMessageLimit) + "…")
     }
 
