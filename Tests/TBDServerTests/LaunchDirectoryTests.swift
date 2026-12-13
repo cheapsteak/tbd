@@ -79,6 +79,62 @@ struct LaunchDirectoryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["pid"])
     }
 
+    /// The longest reason that fits: the record, prefix and newline
+    /// included, is exactly `pidFileReadLimit` bytes.
+    static let reasonBudget = LaunchDirectory.pidFileReadLimit - PidFileContents.errorPrefix.utf8.count - 1
+
+    /// Reasons over and at the reader's limit. Each case builds its reason
+    /// and what should survive of it, so the test log names the case rather
+    /// than printing four thousand bytes.
+    enum LongReason: String, CaseIterable {
+        /// Exactly the budget is kept whole.
+        case fitsExactly
+        /// One byte over loses one byte.
+        case oneByteOver
+        /// A long path, far over.
+        case longPath
+        /// Two-byte scalars: the budget is even, so they fill it exactly.
+        case twoByteScalars
+        /// A four-byte scalar that would straddle the limit is dropped whole.
+        case straddlingScalar
+
+        var reasonAndKept: (reason: String, kept: String) {
+            let budget = LaunchDirectoryTests.reasonBudget
+            let fits = String(repeating: "a", count: budget)
+            switch self {
+            case .fitsExactly:
+                return (fits, fits)
+            case .oneByteOver:
+                return (fits + "a", fits)
+            case .longPath:
+                let path = "could not open /acme/" + String(repeating: "x", count: 5000)
+                return (path, String(path.prefix(budget)))
+            case .twoByteScalars:
+                return (String(repeating: "\u{E9}", count: 3000), String(repeating: "\u{E9}", count: budget / 2))
+            case .straddlingScalar:
+                let faces = String(repeating: "\u{1F600}", count: budget / 4)
+                return ("a" + faces, "a" + String(faces.dropLast()))
+            }
+        }
+    }
+
+    /// A reason too long for the reader's limit is cut to fit it, so the
+    /// launcher still reads an error rather than a malformed file.
+    @Test(arguments: LongReason.allCases)
+    func aLongErrorIsCutToTheReadLimit(_ longReason: LongReason) throws {
+        let (reason, kept) = longReason.reasonAndKept
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let directory = try LaunchDirectory.create(id: UUID(), in: scratch.launches)
+
+        try LaunchDirectory.writeError(reason, in: directory)
+
+        let size = try FileManager.default.attributesOfItem(
+            atPath: directory.appendingPathComponent("pid").path)[.size] as? Int
+        #expect(size.map { $0 <= LaunchDirectory.pidFileReadLimit } == true)
+        #expect(LaunchDirectory.readPid(in: directory) == .error(kept))
+    }
+
     @Test(arguments: ["", "12x", "0"])
     func malformedContentsParseAsMalformed(_ text: String) {
         #expect(PidFileContents.parse(text) == .malformed)

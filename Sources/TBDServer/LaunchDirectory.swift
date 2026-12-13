@@ -66,8 +66,9 @@ enum LaunchDirectory {
     /// The `pid` file is written here first, then renamed, so a reader never
     /// sees half of it.
     static let pidTemporaryName = "pid.tmp"
-    /// A `pid` file longer than this is malformed, whatever it holds.
-    private static let pidFileReadLimit = 4096
+    /// A `pid` file longer than this is malformed, whatever it holds, so
+    /// `writeError` keeps its record within it.
+    static let pidFileReadLimit = 4096
 
     /// Creates `launches` if it is missing, then `<id.uuidString>` inside it.
     ///
@@ -136,9 +137,27 @@ enum LaunchDirectory {
         try writeResult("\(pid)\n", in: directory)
     }
 
-    /// Writes `error: <reason>\n` the same way as `writePid`.
+    /// Writes `errorRecord(reason)` the same way as `writePid`.
     static func writeError(_ reason: String, in directory: URL) throws {
-        try writeResult("\(PidFileContents.errorPrefix)\(reason)\n", in: directory)
+        try writeResult(errorRecord(reason), in: directory)
+    }
+
+    /// `error: <reason>\n`, with `reason` cut short where the whole record
+    /// would pass `pidFileReadLimit` bytes, which `readPid` reads as
+    /// malformed: a reason naming a long path would otherwise leave the
+    /// launcher waiting out its deadline instead of reporting the failure.
+    /// The cut falls between Unicode scalars, so the record stays UTF-8.
+    static func errorRecord(_ reason: String) -> String {
+        let budget = pidFileReadLimit - PidFileContents.errorPrefix.utf8.count - 1
+        var kept = String.UnicodeScalarView()
+        var used = 0
+        for scalar in reason.unicodeScalars {
+            let width = UTF8.width(scalar)
+            if used + width > budget { break }
+            kept.append(scalar)
+            used += width
+        }
+        return PidFileContents.errorPrefix + String(kept) + "\n"
     }
 
     // MARK: - Private
