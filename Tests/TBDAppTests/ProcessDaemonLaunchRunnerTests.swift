@@ -19,15 +19,19 @@ struct ProcessDaemonLaunchRunnerTests {
 
     struct ProbeChildNeverStarted: Error, CustomStringConvertible {
         let envPath: String
+        let elapsed: Duration
         var description: String {
-            "the stand-in daemon never wrote \(envPath) within \(TestDeadlines.saturatedPass)"
+            "the stand-in daemon had not written \(envPath) after \(elapsed) "
+                + "(budget \(TestDeadlines.saturatedPass))"
         }
     }
 
     struct ProbeChildOutlivedTheLimit: Error, CustomStringConvertible {
         let pid: Int32
+        let elapsed: Duration
         var description: String {
-            "pid \(pid), the probe killed at its limit, still ran after \(TestDeadlines.saturatedPass)"
+            "pid \(pid), the probe killed at its limit, still ran after \(elapsed) "
+                + "(budget \(TestDeadlines.saturatedPass))"
         }
     }
 
@@ -66,12 +70,13 @@ struct ProcessDaemonLaunchRunnerTests {
         async let probed = runner.launchModeOutput(
             daemonPath: script, home: "/tmp/acme home", limit: DaemonLaunchMode.probeTimeLimit)
 
+        let startWait = ContinuousClock.now
         switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, {
             FileManager.default.fileExists(atPath: envPath)
         }) {
         case .satisfied: break
         case .cancelled: return
-        case .timedOut: throw ProbeChildNeverStarted(envPath: envPath)
+        case .timedOut: throw ProbeChildNeverStarted(envPath: envPath, elapsed: ContinuousClock.now - startWait)
         }
         // The limit's sleeper arms in a child task of the runner's race, not
         // one hop from this body, so the arming wait takes the saturated-pass
@@ -97,10 +102,11 @@ struct ProcessDaemonLaunchRunnerTests {
         let pidText = try String(contentsOfFile: pidPath, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let pid = try #require(Int32(pidText))
+        let exitWait = ContinuousClock.now
         switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, { kill(pid, 0) != 0 }) {
         case .satisfied: break
         case .cancelled: return
-        case .timedOut: throw ProbeChildOutlivedTheLimit(pid: pid)
+        case .timedOut: throw ProbeChildOutlivedTheLimit(pid: pid, elapsed: ContinuousClock.now - exitWait)
         }
 
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: root)
