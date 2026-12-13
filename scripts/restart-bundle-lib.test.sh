@@ -2322,16 +2322,24 @@ test_describe_daemon_handover_decides_each_outcome() {
 # was given in new-daemon.from and its whole environment in new-daemon.env,
 # writes a line to its log, then does what $STUB_SUCCESSOR says. `retires`
 # kills the daemon it was told to hand over from, the way a real successor
-# retires its predecessor; `exits` exits at once; anything else leaves the old
-# daemon alone. Unless it exits, it then becomes a copy of sleep named
-# TBDDaemon, a daemon that stays up.
+# retires its predecessor; `exits` exits at once; `gate` passes the pid gate
+# the way a real successor does: it exits 1 when the home's pid file names a
+# live process other than the daemon it was told to hand over from, and
+# otherwise writes its own pid there and kills that daemon three seconds
+# later, as a predecessor's shutdown takes time, long enough for a waiter to
+# see a refused successor exit first; anything else leaves the old daemon
+# alone. Unless it exits, it then becomes a copy of sleep named TBDDaemon, a
+# daemon that stays up.
 #
 # The stand-in TBD Server, at FIXTURE_HELPER under the home, records its
 # arguments in helper.args and the TBD_HANDOVER_FROM_PID it was given in
 # helper.from, then does what $STUB_HELPER says. `ok` starts the daemon it was
 # given with its output to the log it was given, as `--launch <daemon> <log>`
 # names them, waits for its pid and prints it; `fails` fails the way a refused
-# launchctl bootstrap does; `garbage` prints no pid; `hangs` hangs.
+# launchctl bootstrap does; `startsthenfails` starts the daemon, waits until
+# the home's pid file names something other than the daemon it hands over
+# from, and then fails all the same, the way a `--launch` that gave up while
+# `--serve` spawned the daemon does; `garbage` prints no pid; `hangs` hangs.
 #
 # The probe, <dir>/probe, answers when $STUB_PROBE is empty, fails for `fails`
 # and hangs for `hangs`.
@@ -2360,6 +2368,15 @@ printf 'new-daemon started\n'
 case "\${STUB_SUCCESSOR-}" in
     exits) exit 1 ;;
     retires) [ "\$TBD_HANDOVER_FROM_PID" = 0 ] || kill "\$TBD_HANDOVER_FROM_PID" ;;
+    gate)
+        current="\$(head -1 "$dir/acme home/tbdd.pid" 2>/dev/null | tr -dc '0-9')"
+        if [ -n "\$current" ] && [ "\$current" != "\$TBD_HANDOVER_FROM_PID" ] &&
+            kill -0 "\$current" 2>/dev/null; then
+            exit 1
+        fi
+        printf '%s\n' "\$\$" > "$dir/acme home/tbdd.pid"
+        [ "\$TBD_HANDOVER_FROM_PID" = 0 ] || ( sleep 3; kill "\$TBD_HANDOVER_FROM_PID" ) > /dev/null 2>&1 &
+        ;;
 esac
 exec "$dir/bin/TBDDaemon" 60
 EOF
@@ -2378,6 +2395,17 @@ case "\${STUB_HELPER-}" in
         head -1 "$dir/new-daemon.pid"
         ;;
     fails) echo 'TBDServer: launchctl bootstrap failed (exit 5): stub' >&2; exit 1 ;;
+    startsthenfails)
+        "\$2" > "\$3" 2>&1 &
+        ticks=0
+        while [ "\$(head -1 "$dir/acme home/tbdd.pid" 2>/dev/null | tr -dc '0-9')" = "\${TBD_HANDOVER_FROM_PID-}" ] &&
+            [ "\$ticks" -lt 50 ]; do
+            sleep 0.1
+            ticks=\$((ticks + 1))
+        done
+        echo 'TBDServer: TBD Server claimed the launch but reported no result within a further 5 seconds' >&2
+        exit 1
+        ;;
     garbage) echo nope ;;
     hangs) exec sleep 30 ;;
 esac
@@ -2724,6 +2752,66 @@ test_a_failed_helper_launch_falls_back_with_its_reason() {
             "$(grep -E '^TBD_(LAUNCH_MODE|HELPER_VERSION)=' "$dir/new-daemon.env" 2>/dev/null)"
         stop_recorded_daemon "$dir/new-daemon.pid"
     done
+}
+
+# helper_launched_successor names the daemon an uncertain TBD Server launch
+# left in the pid file, and only that: it needs the launch to have fallen back
+# after running TBD Server, the launched daemon to be gone, and the pid file
+# to name a running daemon that is neither the old daemon nor the one
+# launched.
+test_helper_launched_successor_names_only_the_daemon_an_uncertain_launch_left() {
+    local dir other gone out
+    dir="$TEST_TMP/helper-successor"
+    mkdir -p "$dir/home"
+    mkfakedaemon "$dir/bin" > /dev/null
+    start_fake_daemon "$dir/bin/TBDDaemon"
+    other="$STARTED_PID"
+    gone="$(unused_pid)"
+    printf '%s\n' "$other" > "$dir/home/tbdd.pid"
+
+    out="$(LAUNCH_HELPER_UNCERTAIN=1 helper_launched_successor "$dir/home" 0 "$gone"; printf 'rc=%s' "$?")"
+    assert_eq "after an uncertain launch, the daemon in the pid file is named" "$other
+rc=0" "$out"
+    out="$(LAUNCH_HELPER_UNCERTAIN='' helper_launched_successor "$dir/home" 0 "$gone"; printf 'rc=%s' "$?")"
+    assert_eq "after any other launch, nothing is" "rc=1" "$out"
+    out="$(LAUNCH_HELPER_UNCERTAIN=1 helper_launched_successor "$dir/home" "$other" "$gone"; printf 'rc=%s' "$?")"
+    assert_eq "the old daemon is never named" "rc=1" "$out"
+    out="$(LAUNCH_HELPER_UNCERTAIN=1 helper_launched_successor "$dir/home" 0 "$other"; printf 'rc=%s' "$?")"
+    assert_eq "nor is the launched daemon while it runs" "rc=1" "$out"
+
+    kill -KILL "$other" 2>/dev/null
+    wait "$other" 2>/dev/null
+    out="$(LAUNCH_HELPER_UNCERTAIN=1 helper_launched_successor "$dir/home" 0 "$gone"; printf 'rc=%s' "$?")"
+    assert_eq "nor a pid file naming no running daemon" "rc=1" "$out"
+}
+
+# TBD Server gives up while the daemon it was spawning starts anyway. That
+# daemon takes the pid file and begins retiring the old one, so the direct
+# fallback is refused at the pid gate and exits. The restart then hands over
+# to the daemon TBD Server started, rather than stopping on the fallback's
+# exit while that daemon serves untracked.
+test_a_daemon_the_helper_started_after_all_takes_over_the_handover() {
+    local dir out old_pid helper_pid
+    dir="$TEST_TMP/launch-helper-after-all"
+    mkrestartfixture "$dir"
+    start_fake_daemon "$dir/bin/TBDDaemon"
+    old_pid="$STARTED_PID"
+    printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
+
+    out="$(run_launch "$dir" "STUB_LAUNCH_MODE=helper $dir/acme home/$FIXTURE_HELPER" \
+        STUB_HELPER=startsthenfails STUB_SUCCESSOR=gate)"
+    helper_pid="$(head -1 "$dir/acme home/tbdd.pid" 2>/dev/null | tr -dc '0-9')"
+
+    assert_contains "the restart goes on" "rc=0" "$out"
+    assert_contains "the fallback is reported" "launching it directly" "$out"
+    assert_contains "the daemon TBD Server started is named as the successor" \
+        "gave way to the daemon TBD Server started after all (PID $helper_pid)" "$out"
+    assert_contains "and it is the one ready" "Daemon ready (PID $helper_pid)" "$out"
+    assert_ok "it is still running" daemon_process_is_running "$helper_pid"
+    assert_fail "the old daemon is gone" daemon_process_is_running "$old_pid"
+    kill -KILL "$helper_pid" 2>/dev/null
+    kill -KILL "$old_pid" 2>/dev/null
+    wait "$old_pid" 2>/dev/null
 }
 
 # A launch mode that fails, hangs, or answers something else reads as direct.
@@ -3347,6 +3435,8 @@ test_a_probe_that_prints_two_lines_reads_as_direct
 test_a_direct_launch_drops_inherited_launch_labels
 test_a_helper_launch_waits_on_the_pid_the_helper_prints
 test_a_failed_helper_launch_falls_back_with_its_reason
+test_helper_launched_successor_names_only_the_daemon_an_uncertain_launch_left
+test_a_daemon_the_helper_started_after_all_takes_over_the_handover
 test_a_failing_launch_mode_launches_directly
 test_an_install_runs_only_when_the_version_is_missing
 test_an_install_that_loses_the_race_leaves_the_winners_copy

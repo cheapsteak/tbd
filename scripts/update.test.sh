@@ -5613,7 +5613,9 @@ EOF
 # given in <path>.from, then does what $STUB_HELPER says. `ok` starts <daemon>
 # with its output to <log>, waits up to five seconds for the pid a successor
 # made by mksuccessor records in <daemon>.pid, and prints it; `fails` fails
-# the way a refused launchctl bootstrap does.
+# the way a refused launchctl bootstrap does; `startsthenfails` starts
+# <daemon> and waits for its pid the same way, then fails all the same, the
+# way a `--launch` that gave up while `--serve` spawned the daemon does.
 mkstubhelper() {
     local path="$1"
     mkdir -p "$(dirname "$path")"
@@ -5632,7 +5634,50 @@ case "\${STUB_HELPER-}" in
         head -1 "\$2.pid"
         ;;
     fails) echo 'TBDServer: launchctl bootstrap failed (exit 5): stub' >&2; exit 1 ;;
+    startsthenfails)
+        "\$2" > "\$3" 2>&1 &
+        ticks=0
+        while [ ! -s "\$2.pid" ] && [ "\$ticks" -lt 50 ]; do
+            sleep 0.1
+            ticks=\$((ticks + 1))
+        done
+        echo 'TBDServer: TBD Server claimed the launch but reported no result within a further 5 seconds' >&2
+        exit 1
+        ;;
 esac
+EOF
+    chmod +x "$path"
+}
+
+# Write a stand-in successor at <path> that passes the pid gate in the TBD
+# home <home> the way a real one does. One that finds <home>/tbdd.pid naming
+# a live process other than the TBD_HANDOVER_FROM_PID it was given is refused:
+# it records its pid in <path>.refused and exits 1. Otherwise it writes its
+# pid to the pid file and to <path>.pid, retires that predecessor three
+# seconds later, as a predecessor's shutdown takes time, and becomes a copy of
+# sleep named TBDDaemon. Asked how to launch it, it answers $STUB_LAUNCH_MODE.
+mkgatedsuccessor() {
+    local path="$1" home="$2"
+    local bin
+    bin="$(dirname "$path")/successor-bin/TBDDaemon"
+    mkdir -p "$(dirname "$bin")"
+    cp "$(command -v sleep)" "$bin"
+    cat > "$path" << EOF
+#!/bin/sh
+if [ "\${1-}" = --launch-mode ]; then
+    printf '%s\n' "\${STUB_LAUNCH_MODE:-direct}"
+    exit 0
+fi
+current="\$(head -1 "$home/tbdd.pid" 2>/dev/null | tr -dc '0-9')"
+if [ -n "\$current" ] && [ "\$current" != "\${TBD_HANDOVER_FROM_PID-}" ] &&
+    kill -0 "\$current" 2>/dev/null; then
+    printf '%s\n' "\$\$" >> "$path.refused"
+    exit 1
+fi
+printf '%s\n' "\$\$" > "$home/tbdd.pid"
+printf '%s\n' "\$\$" > "$path.pid"
+[ "\${TBD_HANDOVER_FROM_PID:-0}" = 0 ] || ( sleep 3; kill "\$TBD_HANDOVER_FROM_PID" ) > /dev/null 2>&1 &
+exec "$bin" 60
 EOF
     chmod +x "$path"
 }
@@ -6231,6 +6276,75 @@ test_a_failed_helper_launch_falls_back_in_the_handover() {
     assert_contains_literal "and is serving" "daemon is serving from $root/newdaemon" "$log"
 }
 
+# A fixture for a handover in <root> through a TBD Server that starts the
+# daemon and then fails all the same (mkstubhelper's `startsthenfails`): the
+# stubs, the bundle before the update and the new one, a successor that
+# passes the pid gate (mkgatedsuccessor), and a stand-in old daemon named in
+# the pid file, whose pid goes in OLD_DAEMON_PID.
+mkuncertainhelperhandover() {
+    local root="$1"
+    mkdir -p "$root/bin" "$root/Applications" "$root/old"
+    mkstub_tbd "$root/bin"
+    mkbundle "$root/Applications/TBD.app" "before-the-update" >/dev/null
+    mkbundle "$root/new/TBD.app" "new-clone" >/dev/null
+    mkgatedsuccessor "$root/newdaemon" "$root"
+    mkstubhelper "$root/TBDServer"
+    cp "$(command -v sleep)" "$root/old/TBDDaemon"
+    "$root/old/TBDDaemon" 60 > /dev/null 2>&1 &
+    OLD_DAEMON_PID=$!
+    printf '%s\n' "$OLD_DAEMON_PID" > "$root/tbdd.pid"
+    wait_until_daemon "$root/tbdd.pid"
+}
+
+# TBD Server gives up while the daemon it was spawning starts anyway, and that
+# daemon takes the pid file and begins retiring the old one. The direct
+# fallback is then refused at the pid gate and exits while the old daemon
+# still runs. The handover waits on the daemon TBD Server started instead of
+# failing on the fallback, and with it ready, keeps the new bundle.
+test_a_daemon_the_helper_started_after_all_takes_over_the_handover() {
+    local root out log pid
+    root="$TEST_TMP/handover-helper-after-all"
+    mkuncertainhelperhandover "$root"
+
+    out="$(STUB_LAUNCH_MODE="helper $root/TBDServer" STUB_HELPER=startsthenfails \
+        run_install_and_handover "$root" "$root/newdaemon" 10)"
+    log="$(cat "$root/updates/update.log" 2>/dev/null)"
+    pid="$(head -1 "$root/newdaemon.pid" 2>/dev/null | tr -dc '0-9')"
+    kill -KILL "$OLD_DAEMON_PID" 2>/dev/null
+    wait "$OLD_DAEMON_PID" 2>/dev/null
+
+    assert_ok "the direct fallback is refused at the pid gate" test -s "$root/newdaemon.refused"
+    assert_contains_literal "the log names the daemon TBD Server started as the successor" \
+        "gave way to daemon pid ${pid:-none}, which TBD Server started after all" "$log"
+    assert_contains "the handover succeeds" "rc=0" "$out"
+    assert_contains_literal "with the new daemon serving" "daemon is serving from $root/newdaemon" "$log"
+    assert_eq "and the new bundle kept" "new-clone" \
+        "$(cat "$root/Applications/TBD.app/Contents/SourceWorktreePath.txt" 2>/dev/null)"
+}
+
+# The same daemon, when it then fails the handover, is the one stopped before
+# the bundle goes back, so no daemon from the new build is left serving.
+test_a_daemon_the_helper_started_after_all_is_stopped_when_it_fails() {
+    local root out log pid
+    root="$TEST_TMP/handover-helper-after-all-fails"
+    mkuncertainhelperhandover "$root"
+
+    # The status names another executable, so the daemon that answers is
+    # never the one installed.
+    out="$(STUB_LAUNCH_MODE="helper $root/TBDServer" STUB_HELPER=startsthenfails \
+        run_install_and_handover "$root" "$root/olddaemon" 10)"
+    log="$(cat "$root/updates/update.log" 2>/dev/null)"
+    pid="$(head -1 "$root/newdaemon.pid" 2>/dev/null | tr -dc '0-9')"
+    kill -KILL "$OLD_DAEMON_PID" 2>/dev/null
+    wait "$OLD_DAEMON_PID" 2>/dev/null
+
+    assert_contains "the handover fails" "rc=1" "$out"
+    assert_contains_literal "the daemon TBD Server started is the one stopped" \
+        "stopped the new daemon (pid ${pid:-none}) so the rollback leaves no daemon from the new build: stopped" \
+        "$log"
+    assert_contains "and the bundle from before the update goes back" "restored previous app bundle" "$log"
+}
+
 # The launch mode is read for the TBD home the update runs against, passed as
 # an argument, while the probe itself runs fenced: its own TBD_HOME is a
 # scratch one, and an inherited TBD_HANDOVER_FROM_PID is removed, so a daemon
@@ -6722,6 +6836,8 @@ test_a_first_install_has_no_previous_bundle
 test_a_failed_first_install_records_that_nothing_was_restored
 test_the_handover_launches_through_the_helper
 test_a_failed_helper_launch_falls_back_in_the_handover
+test_a_daemon_the_helper_started_after_all_takes_over_the_handover
+test_a_daemon_the_helper_started_after_all_is_stopped_when_it_fails
 test_the_handover_probe_reads_the_real_home
 test_a_direct_handover_drops_inherited_launch_labels
 test_paths_match_resolves_symlinks

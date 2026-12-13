@@ -1370,9 +1370,15 @@ wait_for_handover() {
 # successor's pid is captured at the moment it is launched — the background
 # job's, or the one TBD Server prints — and a handover that fails stops it
 # before it returns — see stop_handover_successor.
+#
+# After a fallback from TBD Server the successor may instead be a daemon TBD
+# Server started after all, which took the pid file and left the direct
+# launch to exit at the pid gate (helper_launched_successor). The handover is
+# then that daemon's: it is waited on with a budget of its own, and it is the
+# one stopped if the handover still fails.
 handover() {
     local new_daemon="${1-}"
-    local old_pid new_pid
+    local old_pid new_pid adopted
 
     if [ ! -x "$new_daemon" ]; then
         log_error "no daemon binary at $new_daemon"
@@ -1400,6 +1406,14 @@ handover() {
     if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
         log "daemon is serving from $new_daemon"
         return 0
+    fi
+    if adopted="$(helper_launched_successor "$TBD_HOME_DIR" "$old_pid" "$new_pid")"; then
+        log "the direct launch (pid $new_pid) gave way to daemon pid $adopted, which TBD Server started after all; waiting on it"
+        new_pid="$adopted"
+        if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
+            log "daemon is serving from $new_daemon"
+            return 0
+        fi
     fi
     # wait_for_handover has logged what went wrong.
     log "the new daemon's output is in $DAEMON_LOG"

@@ -1572,11 +1572,16 @@ read_daemon_launch_mode() {
 #   <its last stderr line>                    it failed, `TBDServer: ` removed
 #   TBD Server printed no pid                 it exited 0 with no pid, or failed silently
 #   TBD Server did not finish within <n>s     it was stopped at the limit
+#
+# Every fallback but the first follows a TBD Server run that may still start
+# a daemon, so it sets LAUNCH_HELPER_UNCERTAIN to 1 (helper_launched_successor);
+# every other launch sets it empty.
 launch_daemon_for_handover() {
     local daemon_bin="${1-}" log_path="${2-}" old_pid="${3-}" tbd_home="${4-}"
     local mode helper reason out err_file last rc=0
     LAUNCHED_DAEMON_PID=""
     DAEMON_LAUNCH_REPORT=""
+    LAUNCH_HELPER_UNCERTAIN=""
     mode="$(read_daemon_launch_mode "$daemon_bin" "$tbd_home")"
     case "$mode" in
         'helper '*)
@@ -1613,6 +1618,7 @@ launch_daemon_for_handover() {
         else
             reason="TBD Server printed no pid"
         fi
+        LAUNCH_HELPER_UNCERTAIN=1
     fi
 
     DAEMON_LAUNCH_REPORT="WARNING: TBD Server could not launch the daemon ($reason); launching it directly"
@@ -1621,6 +1627,38 @@ launch_daemon_for_handover() {
         TBD_HANDOVER_FROM_PID="$old_pid" "$daemon_bin" > "$log_path" 2>&1 &
     LAUNCHED_DAEMON_PID=$!
     return 0
+}
+
+# The daemon an uncertain TBD Server launch started after all, once the
+# direct launch that replaced it has exited: the pid <tbd_home>'s pid file
+# names, when that is a running daemon other than <old_pid> and <new_pid>.
+#
+#   helper_launched_successor <tbd_home> <old_pid> <new_pid>
+#
+# A TBD Server launch that fails or is stopped can still start a daemon:
+# `--serve` may be spawning it as `--launch` gives up or is killed. That
+# daemon and the direct fallback both carry TBD_HANDOVER_FROM_PID, so the pid
+# gate lets one of them through and refuses the other. When the fallback is
+# the one refused, it exits, and the daemon that is taking over is one nothing
+# watches: a restart would stop on the fallback's exit while it served, and an
+# update would roll the bundle back with it still running. The callers watch
+# this pid instead, and stop it if the handover still fails.
+#
+# Prints the pid and returns 0. Prints nothing and returns 1 unless the last
+# launch_daemon_for_handover fell back after running TBD Server
+# (LAUNCH_HELPER_UNCERTAIN is 1) and <new_pid> is no longer running, or when
+# the pid file names no such daemon.
+helper_launched_successor() {
+    local tbd_home="${1-}" old_pid="${2-}" new_pid="${3-}" pid
+    [ "${LAUNCH_HELPER_UNCERTAIN-}" = 1 ] || return 1
+    if process_is_running "$new_pid"; then
+        return 1
+    fi
+    pid="$(handover_from_pid "$tbd_home")"
+    if [ "$pid" = "$old_pid" ] || [ "$pid" = "$new_pid" ] || ! daemon_process_is_running "$pid"; then
+        return 1
+    fi
+    printf '%s\n' "$pid"
 }
 
 # Install TBD Server for <tbd_home> from the built <helper_bin> and
@@ -1728,6 +1766,11 @@ install_launch_helper() {
 # reported on the line under "Starting daemon", the fallback's warning on
 # stderr. Either way the waits below watch the pid the launch produced.
 #
+# A new daemon that exits after a fallback from TBD Server may have given way
+# to a daemon TBD Server started after all (helper_launched_successor). The
+# handover is then that daemon's, and the waits run again on its pid, with a
+# budget of their own.
+#
 # Progress goes to stdout and a failure to stderr. Returns 0 when the caller
 # may go on to the app (describe_daemon_handover) and 1 when it must stop. A
 # stop first stops the new daemon if it is still running, so a refused or
@@ -1735,7 +1778,7 @@ install_launch_helper() {
 # serving beside it.
 restart_daemon_by_handover() {
     local tbd_home="${1-}" daemon_bin="${2-}" log_path="${3-}" timeout="${4-}" probe="${5-}"
-    local old_pid new_pid outcome report stop
+    local old_pid new_pid outcome report stop adopted
     if [ "$#" -lt 6 ]; then
         printf 'ERROR: restart_daemon_by_handover needs a TBD home, a daemon, a log, a budget, a probe limit and a readiness test\n' >&2
         return 1
@@ -1759,6 +1802,16 @@ restart_daemon_by_handover() {
     esac
 
     outcome="$(wait_for_daemon_handover "$old_pid" "$new_pid" "$timeout" 0.2 "$probe" "$@")"
+    case "$outcome" in
+        *successor-exited*)
+            if adopted="$(helper_launched_successor "$tbd_home" "$old_pid" "$new_pid")"; then
+                printf '  The direct launch (PID %s) gave way to the daemon TBD Server started after all (PID %s)\n' \
+                    "$new_pid" "$adopted"
+                new_pid="$adopted"
+                outcome="$(wait_for_daemon_handover "$old_pid" "$new_pid" "$timeout" 0.2 "$probe" "$@")"
+            fi
+            ;;
+    esac
     if report="$(describe_daemon_handover "$outcome" "$old_pid" "$new_pid" "$timeout" "$log_path")"; then
         printf '  %s\n' "$report"
         return 0

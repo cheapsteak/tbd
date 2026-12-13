@@ -317,7 +317,12 @@ daemon outlive step 7's bootout.
   late finds the claim taken and exits without spawning anything.
 - **`--serve` took the claim and gave no result:** a daemon it spawns late keeps running, and so
   does the launcher's direct one. Only the pid-file gate keeps them to one: they reach it one at a
-  time, and its lock lets exactly one past.
+  time, and its lock lets exactly one past. When the late daemon is the one past, the direct one
+  exits at the gate, and a launcher waiting on it alone would report a failed handover while the
+  late daemon serves, then roll back around it. So after a fallback that followed a `--launch`
+  run, the scripts check the pid file once the direct daemon has exited. A running daemon there
+  that is neither the predecessor nor the direct one is the late daemon: the handover waits on it
+  instead, with a budget of its own, and stops it if the handover still fails.
 
 The launcher logs the reason and launches the daemon directly, removing the inherited labels as
 any direct launch does and setting `TBD_LAUNCH_FALLBACK_REASON` in the daemon's environment. A failed helper launch therefore costs exactly today's exposure, and never leaves
