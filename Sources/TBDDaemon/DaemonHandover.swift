@@ -276,13 +276,26 @@ public struct HandoverClaim: Sendable {
         self.writeClaim = writeClaim ?? { try pidFile.write(pid: $0) }
     }
 
-    public func takeOver(from predecessor: pid_t) async throws -> Result {
+    /// Claims the pid file unless `claimHeld`, retires `predecessor`, then
+    /// re-asserts the claim.
+    ///
+    /// - Parameter claimHeld: the caller has already written this daemon's
+    ///   pid, as `PIDFileGate` does under its lock, so the opening claim is
+    ///   skipped. Writing it again could only fail, and a failure there would
+    ///   end the start with the file naming this exiting process while the
+    ///   predecessor, never signalled, kept serving: the next start would
+    ///   read the file as stale and start beside it.
+    public func takeOver(from predecessor: pid_t, claimHeld: Bool = false) async throws -> Result {
         // Claim first. With our pid in the file from this instant, every
         // spurious spawn during the retirement — the app's two-second poller,
         // a daemon started by hand — meets a file naming a live daemon and
         // exits at the same gate we just came through.
-        try writeClaim(ownPID)
-        handoverLogger.info("handover: claimed the pid file from predecessor daemon \(predecessor, privacy: .public); retiring it now")
+        if claimHeld {
+            handoverLogger.info("handover: the pid file already names this daemon; retiring predecessor daemon \(predecessor, privacy: .public) now")
+        } else {
+            try writeClaim(ownPID)
+            handoverLogger.info("handover: claimed the pid file from predecessor daemon \(predecessor, privacy: .public); retiring it now")
+        }
 
         let outcome = await handover.retire(predecessor: predecessor)
         if outcome == .stillAlive {

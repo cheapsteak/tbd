@@ -894,13 +894,13 @@ public final class Daemon: Sendable {
             daemonLogger.error("Another daemon is already running (PID \(existingPID, privacy: .public)). Exiting.")
             Foundation.exit(1)
         case let .takeOver(predecessor):
-            // 4. The gate has claimed the pid file. `HandoverClaim` claims it
-            // again, retires the predecessor, and re-asserts the claim; see it
-            // for why each of the three steps is there. Its first write
-            // repeats the gate's, now outside the lock, and is harmless: it
-            // writes this daemon's own pid, and while that pid is live no
-            // other daemon can pass the gate to claim the file.
-            switch try await HandoverClaim(pidFile: pidFile).takeOver(from: predecessor) {
+            // 4. The gate has claimed the pid file, so `HandoverClaim` does
+            // not claim it again: it retires the predecessor and re-asserts
+            // the claim; see it for why. A second claim before the retirement
+            // could only fail, and a start that ended there would leave the
+            // file naming this exiting process while the predecessor, never
+            // signalled, kept serving.
+            switch try await HandoverClaim(pidFile: pidFile).takeOver(from: predecessor, claimHeld: true) {
             case let .predecessorSurvived(claimRestored):
                 if !claimRestored {
                     daemonLogger.error("handover: the pid file still names this exiting process — the next daemon start will clear it as stale")
