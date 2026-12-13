@@ -193,7 +193,7 @@ test_a_planted_line_that_does_not_fire_is_named() {
   # The rule still fires in every other fixture, so only the line check sees it.
   perl -pi -e 's/_ = TestClock\(\)/_ = EventDrivenTestClock()/' "$d/$FIXTURES/Tests/TBDCLITests/CanaryTests.swift.fixture"
   run_canary --repo-root "$d"
-  assert_rc "a nested target's planted line no longer fires: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_rc "a nested target's planted line that does not fire: fails" 1 "$RUN_RC" "$RUN_OUT"
   assert_contains "and names the line" "$RUN_OUT" "$FIXTURES/Tests/TBDCLITests/CanaryTests.swift.fixture:9 plants no_polling_test_clock, which did not fire there"
 }
 
@@ -262,6 +262,65 @@ test_config_forms_it_cannot_read_fail() {
   run_canary --repo-root "$d"
   assert_rc "a config indented as a whole: fails" 1 "$RUN_RC" "$RUN_OUT"
   assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is written in a form this canary does not read"
+}
+
+# A copy whose TBDCLITests config names no_raw_userdefaults_suite and whose
+# fixture does not plant it, so the canary fails only if it reads that
+# config's rules. Echoes the copy's root.
+copy_with_an_unplanted_rule() {
+  local d; d="$(copy_inputs)"
+  perl -ni -e 'print unless /canary: fires no_raw_userdefaults_suite/' "$d/$FIXTURES/Tests/TBDCLITests/CanaryTests.swift.fixture"
+  echo "$d"
+}
+
+test_a_byte_order_mark_is_read_past() {
+  local d; d="$(copy_with_an_unplanted_rule)"
+  # The comments go, so the mark sits right in front of `only_rules:`.
+  perl -0pi -e 's/\A(?:#[^\n]*\n)*/\xEF\xBB\xBF/' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a config that starts with a byte order mark: its rules are read" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and the unplanted one is named" "$RUN_OUT" "no_raw_userdefaults_suite fired on no fixture that Tests/TBDCLITests/.swiftlint.yml governs"
+}
+
+test_a_complex_key_at_column_0_fails() {
+  local d; d="$(copy_with_an_unplanted_rule)"
+  perl -pi -e 's/^only_rules:$/? only_rules\n:/' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "only_rules written as a complex key: fails rather than reading no rules" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and names the line" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: cannot read '? only_rules' at column 0; write each top-level key as a plain \`key:\`"
+}
+
+test_only_rules_entries_at_column_0_are_read() {
+  local d; d="$(copy_with_an_unplanted_rule)"
+  perl -pi -e 's/^  - /- /' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "only_rules entries at the key's own indent: read" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and the unplanted one is named" "$RUN_OUT" "no_raw_userdefaults_suite fired on no fixture that Tests/TBDCLITests/.swiftlint.yml governs"
+  assert_lacks "and none is refused" "$RUN_OUT" "cannot read"
+}
+
+test_a_fixture_swiftlint_never_linted_is_named_first() {
+  local d; d="$(copy_inputs)"
+  # A new target with its config and fixture, and no entry in the root config's `included:`.
+  mkdir -p "$d/Tests/TBDCanaryNewTests" "$d/$FIXTURES/Tests/TBDCanaryNewTests"
+  cp "$d/Tests/TBDCLITests/.swiftlint.yml" "$d/Tests/TBDCanaryNewTests/"
+  cp "$d/$FIXTURES/Tests/TBDCLITests/CanaryTests.swift.fixture" "$d/$FIXTURES/Tests/TBDCanaryNewTests/"
+  run_canary --repo-root "$d"
+  assert_rc "a new target missing from the root config's included: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and the first failure names the fixture SwiftLint never linted" "$RUN_OUT" "FAILED:
+  - $FIXTURES/Tests/TBDCanaryNewTests/CanaryTests.swift.fixture was not linted; is its folder, Tests/TBDCanaryNewTests, in the root config's \`included:\`?"
+  perl -pi -e '$_ .= "  - Tests/TBDCanaryNewTests\n" if /^  - Tests\/TestSupport$/' "$d/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "with the folder added to included:, it passes" 0 "$RUN_RC" "$RUN_OUT"
+}
+
+test_a_swiftlint_that_lists_no_linted_files_fails() {
+  local fake="$WORK/swiftlint-without-benchmark"
+  put "$fake" '#!/bin/sh' "echo '[]'"
+  chmod +x "$fake"
+  SWIFTLINT_BIN="$fake" SWIFTLINT_IMAGE='' run_canary
+  assert_rc "a SwiftLint that writes no benchmark file: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says it cannot tell what was linted" "$RUN_OUT" "SwiftLint wrote no benchmark_files_*.txt, so the canary cannot tell which fixtures it linted"
 }
 
 test_usage_and_environment_errors_exit_2() {
