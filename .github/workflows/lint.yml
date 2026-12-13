@@ -134,11 +134,10 @@ jobs:
   lint-linux:
     name: Lint on Linux
     runs-on: ubuntu-latest
-    # 10: one measured run took 94 s: the SwiftLint step 26 s with the image
-    # pull, the canary's harness 13 s, the Lint gate's harness 26 s, and every
-    # other step about 29 s together. The canary's harness made about twenty
-    # image starts in that run; it starts the image about thirty times,
-    # roughly 21 s at the same pace.
+    # 10, about five times one measured run, 49063433270, which took 117 s:
+    # the SwiftLint step 26 s with the image pull, the canary 1 s, the
+    # canary's harness 22 s with its 32 image starts, the Lint gate's harness
+    # 36 s, and every other step, with the gaps between steps, about 32 s.
     timeout-minutes: 10
     steps:
       # `fetch-depth: 0` is load-bearing for the migration lint below: its

@@ -329,6 +329,32 @@ test_a_section_in_flow_style_over_several_lines_fails() {
   assert_lacks "once, not again for its closing line" "$RUN_OUT" "cannot read '}'"
 }
 
+test_brackets_that_open_no_flow_collection_are_text() {
+  local d; d="$(copy_inputs)"
+  # Ahead of only_rules, in TBDCLITests: a bracket inside a plain value, inside
+  # a quoted string in a one-line flow list, and in a comment after a plain
+  # value; in TBDHolderTests, one inside a quoted value and one in a comment
+  # after a one-line flow list. Each would open a collection if read as code.
+  perl -pi -e 'print "cache_path: .swiftlint-cache[local\nexcluded: [\"Nothing[at-all\"]\nallow_zero_lintable_files: false # [\n" if /^only_rules:/' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  perl -pi -e 'print "cache_path: \"a[b\"\nexcluded: [Nothing] # [\n" if /^only_rules:/' "$d/Tests/TBDHolderTests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "brackets in plain and quoted values and in comments: passes" 0 "$RUN_RC" "$RUN_OUT"
+  assert_contains "with TBDCLITests' rules after them read" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml
+  no_literal_time_limit_in_fast_pass"
+  assert_contains "and TBDHolderTests'" "$RUN_OUT" "Tests/TBDHolderTests/.swiftlint.yml
+  no_literal_time_limit_in_fast_pass"
+}
+
+test_a_flow_list_behind_a_tag_reaching_column_0_fails() {
+  local d; d="$(copy_inputs)"
+  # The reader does not follow a collection behind a tag; its closing `]` at
+  # column 0 is held to the rule for column 0, which refuses it.
+  printf '%s\n' 'excluded: !!seq [' '  Nothing,' ']' >> "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a tagged flow list closed at column 0: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and refuses its closing line" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:14: cannot read ']' at column 0; a line at column 0 is read only as a plain \`key:\`, a \`-\` entry of the key above it, or a document marker, \`---\` or \`...\`; write the key as a plain \`key:\`, unquoted, with its value in block style below it"
+}
+
 # A copy whose TBDCLITests config names no_raw_userdefaults_suite and whose
 # fixture does not plant it, so the canary fails only if it reads that
 # config's rules. Echoes the copy's root.

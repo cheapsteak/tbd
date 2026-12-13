@@ -42,7 +42,9 @@
 #     name files the canary neither copies nor reads. Another key's value may
 #     be a flow collection over several lines while those lines are indented;
 #     one at column 0 is refused, with the advice to write that key in block
-#     style. A leading UTF-8 byte order mark is read past. Each refusal names
+#     style. A value is a flow collection when it starts with `[` or `{`; a
+#     bracket further in, in a quoted string or in a comment is text. A
+#     leading UTF-8 byte order mark is read past. Each refusal names
 #     the file and line, the form that is read, and what to write instead;
 #   - SwiftLint exits 0 or 2 (2 is "serious violations found") with a JSON
 #     report, and its log carries no "Skipping enabled rule", no "was not
@@ -285,9 +287,16 @@ def named_rules(path):
             key = top.group(1) if top else None
             value = top.group(2).strip() if top else ""
             opens_block = bool(top) and (not value or value.startswith("#"))
-            depth = flow_depth(value)
-            if top and depth > 0:
-                opener = re.search(r"[\[{]", bare(value)).group()
+            # A value is a flow collection only when it starts with its opener:
+            # a bracket further in, as in `.cache[local`, is text of a plain
+            # value. A collection behind a tag or an anchor, `!!seq [` or
+            # `&a [`, is not followed: its indented lines are passed over with
+            # its key, and a line of it at column 0 is held to the rule for
+            # column 0 below, which refuses a closing `]` there. A section key
+            # anywhere meets the section checks above, so no rule is missed.
+            opener = value[:1]
+            depth = flow_depth(value) if opener in FLOW_ENTRY else 0
+            if depth > 0:
                 flow = {"key": key, "line": number, "entry": FLOW_ENTRY[opener],
                         "depth": depth, "refused": key in SECTIONS}
             if key in SECTIONS:
