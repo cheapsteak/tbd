@@ -224,10 +224,12 @@ $files"
   fi
 
   echo "macos=$macos: $reason" >&2
+  # An answer that could not be written must not pass for one: exit 0 with
+  # nothing written would read as an answer of nothing.
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT" || exit 1
   else
-    printf 'macos=%s\n' "$macos"
+    printf 'macos=%s\n' "$macos" || exit 1
   fi
   exit 0
 }

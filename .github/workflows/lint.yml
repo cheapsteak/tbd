@@ -134,11 +134,10 @@ jobs:
   lint-linux:
     name: Lint on Linux
     runs-on: ubuntu-latest
-    # 10: the steps take an estimated two to three minutes together. The
-    # image pull's 6 to 8 s, SwiftLint's 13 to 19 s and every other step but
-    # the two below take about a minute; the canary's harness starts the image
-    # about twenty times, a few seconds each; and the Lint gate's harness takes
-    # about 40 s on a Mac.
+    # 10, about five times one measured run, 49063433270, which took 117 s:
+    # the SwiftLint step 26 s with the image pull, the canary 1 s, the
+    # canary's harness 22 s with its 32 image starts, the Lint gate's harness
+    # 36 s, and every other step, with the gaps between steps, about 32 s.
     timeout-minutes: 10
     steps:
       # `fetch-depth: 0` is load-bearing for the migration lint below: its
@@ -161,8 +160,11 @@ jobs:
       # `uv` comes from the release's Linux tarball on GitHub, and nothing in
       # it runs until the tarball matches UV_SHA256, the sha256 the release
       # publishes beside it. Bumping UV_VERSION means replacing UV_SHA256 with
-      # the new release's. The Lint gate's harness pins that the check comes
-      # first.
+      # the new release's. The Lint gate's harness pins the script's first
+      # four lines as written, so the check is a command of its own at the
+      # top level, and a mismatch stops the step before anything unpacks or
+      # runs the download. Anywhere in the step, it refuses a `set` that turns
+      # errexit off and a pipe into a shell.
       - name: Install Python 3.9
         if: ${{ !cancelled() }}
         env:
@@ -202,7 +204,7 @@ jobs:
       # unless the canary fails each time, naming the miss. Here because this
       # is the one place the canary's guards are checked against the image CI
       # lints with: the harness takes SWIFTLINT_IMAGE from the workflow's env,
-      # as the canary does. It starts the image about twenty times.
+      # as the canary does. It starts the image about thirty times.
       - name: Test the SwiftLint canary
         if: ${{ !cancelled() }}
         run: bash scripts/check-swiftlint-rules-fire.test.sh
@@ -361,9 +363,11 @@ jobs:
   # first step is the checkout, and every other step is a `name:`, the
   # `!cancelled()` `if:` and one `run:` of `bash` or `/bin/bash` and a script
   # path, with no argument: no `env:`, `shell:`, `working-directory:`,
-  # `defaults:` or other `uses:`. The top of this file has no `defaults:`,
-  # and its `env:` holds the SwiftLint image alone. The Lint gate's harness
-  # pins all of it.
+  # `defaults:` or other `uses:`. The path is written plain, with no `.`,
+  # `..` or empty segment and no trailing `.`, the one spelling the drift
+  # check gathers and the gate matches against a diff. The top of this file
+  # has no `defaults:`, and its `env:` holds the SwiftLint image alone. The
+  # Lint gate's harness pins all of it.
   lint-macos:
     name: Lint macOS self-tests
     needs: changes

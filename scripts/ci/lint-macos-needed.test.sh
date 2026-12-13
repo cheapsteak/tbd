@@ -717,8 +717,19 @@ case_scratch_dir_unavailable() {
   want_line "with nowhere to put the paths, the answer" "$out" macos=true &&
     want_in "and the account says why" "$out" "Could not make a scratch directory"
 }
+# With no GITHUB_OUTPUT the answer goes to stdout, and a write that fails
+# there fails the gate, as one to GITHUB_OUTPUT does.
+case_stdout_closed() {
+  local rc
+  printf 'docs/a.md\n' | "$BASH" "$1" --classify >&- 2>/dev/null
+  rc=$?
+  want "the gate's exit with stdout closed" 1 "$rc" &&
+    want "with stdout open, the answer on stdout" macos=false "$(classify "$1" docs/a.md)"
+}
 OUTPUT_WRITE="    printf 'macos=%s\\n' \"\$macos\" >> \"\$GITHUB_OUTPUT\" || exit 1"
 test_4_output_contract() {
+  verify "an answer that cannot be written to stdout fails the gate" case_stdout_closed \
+    "a failed write to stdout is ignored" '"$macos" || exit 1' '"$macos"'
   verify "an unwritable step summary turns a skip into a run" case_unwritable_summary \
     "the skip stands" '      macos=true
 ' ''
@@ -983,8 +994,10 @@ steps_lacking() {
 # ---------------------------------------------------------------------------
 
 # Every file under ROOT/scripts, one repo-relative path per line: the index
-# that `names_in` matches bare file names against.
-script_index() { ( cd "$1" && find scripts -type f ) 2>/dev/null; }
+# that `names_in` matches bare file names against. Symlinks are followed, so
+# a file reached through one is indexed under the path that reaches it, and
+# the drift check names that path rather than missing the file.
+script_index() { ( cd "$1" && find -L scripts -type f ) 2>/dev/null; }
 
 # The three `lint-macos` steps that exist to check bash 3.2 compatibility.
 # Their inputs are fixed, recorded by `gather_inputs` below, and the scripts
@@ -998,18 +1011,53 @@ is_bash32_check() {
   return 1
 }
 
+# The repository path of FILE, an existing file under ROOT, with every `.`,
+# `..` and empty segment resolved: the spelling a diff gives it, and so the
+# only one the gate can match. Prints nothing, and fails, for a file that
+# resolves outside ROOT.
+repo_path() {
+  local real dir rel
+  real="$(cd "$1" && pwd -P)" || return 1
+  dir="$(cd "$(dirname "$2")" 2>/dev/null && pwd -P)" || return 1
+  case "$dir" in
+    "$real"|"$real"/*) ;;
+    *) return 1 ;;
+  esac
+  rel="${dir#"$real"}"
+  rel="${rel#/}"
+  printf '%s\n' "${rel:+$rel/}$(basename "$2")"
+}
+
+# PATH, the spelling of an existing file under ROOT, as the drift check
+# records it. A path that is, or passes through, a symlink stays as spelled,
+# so the check names it: resolving its `..` first could land on a listed path
+# that is not the file read, since the kernel takes `link/..` to the parent
+# of the link's target. Any other path is recorded with its `.`, `..` and
+# empty segments resolved, the spelling a diff gives it.
+as_recorded() {
+  if through_link "$1" "$2"; then
+    printf '%s\n' "$2"
+  else
+    case "$2" in
+      ./*|../*|*/./*|*/../*|*//*) repo_path "$1" "$1/$2" ;;
+      *) printf '%s\n' "$2" ;;
+    esac
+  fi
+}
+
 # The scripts named on the lines read from stdin: a full `scripts/…` path that
-# exists under ROOT, or the bare file name — ending in `.sh` or `.py`, or
-# `swift-safe` — of a file under ROOT/scripts (INDEX lists them, one
-# repo-relative path per line). A file loaded with `source` or `.` is named on
-# the line that loads it, so it counts the same way.
+# exists under ROOT, recorded by `as_recorded`, or the bare file name — ending
+# in `.sh` or `.py`, or `swift-safe` — of a file under ROOT/scripts (INDEX
+# lists them, one repo-relative path per line). A file loaded with `source` or
+# `.` is named on the line that loads it, so it counts the same way.
 names_in() {
   local root="$1" index="$2" text tok
   text="$(cat)"
   {
     printf '%s\n' "$text" | grep -oE 'scripts/[A-Za-z0-9_./-]+' | sort -u | while IFS= read -r tok; do
       while [ "${tok%.}" != "$tok" ]; do tok="${tok%.}"; done
-      if [ -f "$root/$tok" ]; then printf '%s\n' "$tok"; fi
+      [ -f "$root/$tok" ] || continue
+      as_recorded "$root" "$tok"
     done
     printf '%s\n' "$text" | grep -oE '[A-Za-z0-9_.-]+\.(sh|py)|swift-safe' | sort -u |
       awk -F/ 'NR == FNR { want[$0] = 1; next } $NF in want' - "$index"
@@ -1042,14 +1090,14 @@ macos_roots() {
 # The repository files that the code lines of harness HARNESS, a path relative
 # to ROOT, name through the variable that holds the repository root — VAR,
 # `REPO_ROOT` unless given — or through its own directory, `HERE` (`$HERE/../…`
-# included), one repo-relative path per line. Each variable may be braced and
-# may be quoted on its own: `$HERE/…`, `${HERE}/…`, `"$HERE"/…`, `"${HERE}"/…`.
+# included), one path per line, recorded by `as_recorded`. Each variable may be
+# braced and may be quoted on its own: `$HERE/…`, `${HERE}/…`, `"$HERE"/…`,
+# `"${HERE}"/…`.
 # Only a harness is read this way: a library's `$repo_root/…` names a file
 # under whatever root its caller passes, and in a harness that root is a
 # fixture.
 path_literals_in() {
-  local root="$1" harness="$2" var="${3:-REPO_ROOT}" real tok rest file dir rel
-  real="$(cd "$root" && pwd -P)"
+  local root="$1" harness="$2" var="${3:-REPO_ROOT}" tok rest path
   code_lines "$root/$harness" |
     grep -oE "\\\$($var|\\{$var\\}|HERE|\\{HERE\\})\"?/\"?[A-Za-z0-9_./-]+" | sort -u |
     while IFS= read -r tok; do
@@ -1057,18 +1105,11 @@ path_literals_in() {
       while [ "${tok%.}" != "$tok" ]; do tok="${tok%.}"; done
       rest="${tok#*/}"
       case "$tok" in
-        '$HERE/'*|'${HERE}/'*) file="$root/$(dirname "$harness")/$rest" ;;
-        *) file="$root/$rest" ;;
+        '$HERE/'*|'${HERE}/'*) path="$(dirname "$harness")/$rest" ;;
+        *) path="$rest" ;;
       esac
-      [ -f "$file" ] || continue
-      dir="$(cd "$(dirname "$file")" 2>/dev/null && pwd -P)" || continue
-      case "$dir" in
-        "$real"|"$real"/*) ;;
-        *) continue ;;
-      esac
-      rel="${dir#"$real"}"
-      rel="${rel#/}"
-      printf '%s\n' "${rel:+$rel/}$(basename "$file")"
+      [ -f "$root/$path" ] || continue
+      as_recorded "$root" "$path"
     done | sort -u
 }
 
@@ -1143,7 +1184,7 @@ gather_inputs() {
 # THE DRIFT CHECK on the tree at ROOT, against the input list in LIST, one
 # path per line. Prints what it finds wrong, and fails when anything is.
 drift_check() {
-  local root="$1" list="$2" bad=0 index gathered missing
+  local root="$1" list="$2" bad=0 index gathered missing linked unreadable
   if [ -z "$(macos_job_code "$root")" ]; then
     echo "found no lint-macos job in .github/workflows/lint.yml to read, so nothing would be gathered"
     return 1
@@ -1169,7 +1210,42 @@ drift_check() {
     echo "Add each to INPUTS in scripts/ci/lint-macos-needed.sh."
     bad=1
   fi
+  linked="$(printf '%s\n' "$gathered" | while IFS="$TAB" read -r path origin; do
+    [ -n "$path" ] || continue
+    through_link "$root" "$path" && printf '  %s (%s)\n' "$path" "$origin"
+  done)"
+  if [ -n "$linked" ]; then
+    echo "the macOS self-tests read paths that are, or pass through, a symlink. A diff names the file a link leads to, never the link, so a PR changing only that file would skip them:"
+    printf '%s\n' "$linked"
+    echo "Name each file by its own path, with no symlink in it."
+    bad=1
+  fi
+  unreadable="$(printf '%s\n' "$gathered" | while IFS="$TAB" read -r path origin; do
+    [ -n "$path" ] || continue
+    [ -r "$root/$path" ] || printf '  %s (%s)\n' "$path" "$origin"
+  done)"
+  if [ -n "$unreadable" ]; then
+    echo "the drift check cannot read these files, so what they name goes unfollowed:"
+    printf '%s\n' "$unreadable"
+    echo "Make each readable."
+    bad=1
+  fi
   return "$bad"
+}
+
+# Succeeds when PATH, relative to ROOT, is a symlink or passes through one.
+# Each leading part is tested on its own, so a link anywhere in the path counts.
+through_link() {
+  local root="$1" rest="$2" part=""
+  while [ -n "$rest" ]; do
+    part="${part:+$part/}${rest%%/*}"
+    [ -L "$root/$part" ] && return 0
+    case "$rest" in
+      */*) rest="${rest#*/}" ;;
+      *) rest="" ;;
+    esac
+  done
+  return 1
 }
 
 # The input list, in a file. Fails the run when it is empty, since every check
@@ -1279,6 +1355,23 @@ edit_append() {
 edit_macos_scripts() {
   perl -0777 -i -pe 's/^MACOS_SCRIPTS=\(\n/MACOS_SCRIPTS=(\n  drift-probe-mac.sh\n/m' "$1/scripts/flake-bash32.test.sh"
 }
+# In the tree at ROOT, make LINK a symlink holding TARGET, append LINE to
+# update.test.sh, and make each further path a file, or a directory when it
+# ends in `/`.
+edit_link() {
+  local root="$1" link="$2" target="$3" line="$4" made
+  shift 4
+  for made in "$@"; do
+    case "$made" in
+      */) mkdir -p "$root/$made" ;;
+      *) mkdir -p "$(dirname "$root/$made")"; echo "true" > "$root/$made" ;;
+    esac
+  done
+  ln -s "$target" "$root/$link"
+  printf '\n%s\n' "$line" >> "$root/scripts/update.test.sh"
+}
+# Make PATH in the tree at ROOT unreadable.
+edit_seal() { chmod 000 "$1/$2"; }
 
 DRIFT_BASE=""
 DRIFT_LIST=""
@@ -1294,6 +1387,9 @@ test_6_drift_check_mutations() {
   drift_case "a script that restart.sh names fails, naming it: every gathered script's names are followed" \
     fail:scripts/drift-probe-restart.sh \
     edit_append scripts/restart.sh 'bash "$SCRIPT_DIR/drift-probe-restart.sh"' scripts/drift-probe-restart.sh
+  drift_case "a harness that runs a script through scripts/../ fails, naming its plain path" \
+    "fail:  docs/drift-probe-dots.sh (" \
+    edit_append scripts/update.test.sh 'bash scripts/../docs/drift-probe-dots.sh' docs/drift-probe-dots.sh
   drift_case "a script that remote-verify.sh names fails, naming it, although the fence harness stubs it" \
     fail:scripts/drift_probe_remote.py \
     edit_append scripts/remote-verify.sh 'python3 "$SCRIPT_DIR/drift_probe_remote.py"' scripts/drift_probe_remote.py
@@ -1318,6 +1414,51 @@ test_6_drift_check_mutations() {
     edit_append scripts/update.test.sh '# bash "$HERE/drift-probe-comment.sh"' scripts/drift-probe-comment.sh
   drift_case "a library that names a file through \$REPO_ROOT/ passes: only harnesses are read for paths" pass \
     edit_append scripts/update.sh 'cat "$REPO_ROOT/docs/drift-probe-lib.md"' docs/drift-probe-lib.md
+
+  # A path through a symlink fails even on the list: a diff names the file
+  # the link leads to, so the gate would never match it.
+  # A link is found in the path as spelled, before its `..` is resolved: the
+  # kernel takes `link/..` to the parent of the link's target, not of the link.
+  local full="$DRIFT_LIST" linked
+  local told="a symlink. A diff names the file a link leads to, never the link, so a PR changing only that file would skip them:"
+  linked="$(scratch)/inputs"
+  { cat "$full"; printf '%s\n' scripts/drift-probe-link.sh scripts/drift-probe-dir/drift-probe-sub.sh \
+      scripts/drift-probe-dir/drift-probe-bare.sh scripts/drift-probe-alias/../update.sh; } > "$linked"
+  DRIFT_LIST="$linked"
+  drift_case "a script that is a symlink fails, naming it, although it is listed" \
+    "fail:$told
+  scripts/drift-probe-link.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-link.sh ../docs/drift-probe-link.sh 'bash scripts/drift-probe-link.sh' \
+    docs/drift-probe-link.sh
+  drift_case "a script under a symlinked directory fails, naming it, although it is listed" \
+    "fail:$told
+  scripts/drift-probe-dir/drift-probe-sub.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-dir ../docs 'bash scripts/drift-probe-dir/drift-probe-sub.sh' docs/drift-probe-sub.sh
+  drift_case "a script named by its bare name under a symlinked directory fails, naming it, although it is listed" \
+    "fail:$told
+  scripts/drift-probe-dir/drift-probe-bare.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-dir ../docs 'bash "$TOOLS/drift-probe-dir/drift-probe-bare.sh"' docs/drift-probe-bare.sh
+  drift_case "a script run through a symlink and .. fails, naming the path as written, although it is listed" \
+    "fail:$told
+  scripts/drift-probe-alias/../update.sh (named by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-alias ../docs/drift-probe-sub 'bash scripts/drift-probe-alias/../update.sh' \
+    docs/drift-probe-sub/ docs/update.sh
+  drift_case "a file a harness reads through \$HERE, a symlink and .. fails, naming the path as written" \
+    "fail:$told
+  scripts/drift-probe-alias/../update.sh (read as text by scripts/update.test.sh)" \
+    edit_link scripts/drift-probe-alias ../docs/drift-probe-sub 'cat "$HERE/drift-probe-alias/../update.sh"' \
+    docs/drift-probe-sub/ docs/update.sh
+  DRIFT_LIST="$full"
+
+  # A file the drift check cannot read names nothing it can follow.
+  if [ "$(id -u)" = 0 ]; then
+    echo "skip - drift: a gathered file that cannot be read fails: running as root, which mode 000 does not stop"
+  else
+    drift_case "a gathered file that cannot be read fails, naming it" \
+      "fail:the drift check cannot read these files, so what they name goes unfollowed:
+  scripts/update-release-lib.sh (" \
+      edit_seal scripts/update-release-lib.sh
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1447,9 +1588,12 @@ pin_no_continue_on_error() {
 # the job is held to an allowlist. Its keys are the six below. Its first step
 # is the checkout, exactly. Every other step is exactly a `name:`,
 # `if: ${{ !cancelled() }}` and one `run: bash scripts/<path>` or
-# `run: /bin/bash scripts/<path>`, with nothing after the path. Prints every
-# job key, stray line and step outside that, and `steps=<n>` when there are
-# fewer than two steps.
+# `run: /bin/bash scripts/<path>`, with nothing after the path. The path is
+# written plain: no `.` or `..` segment, no empty one, and no trailing `.`,
+# which the drift check drops as a sentence's full stop. A plain path is the
+# only spelling the drift check gathers and the gate can match against a diff.
+# Prints every job key, stray line and step outside that, and `steps=<n>`
+# when there are fewer than two steps.
 macos_job_misfits() {
   job_lines "$1" lint-macos | awk -v keys='name needs if runs-on timeout-minutes steps' '
     BEGIN {
@@ -1457,6 +1601,7 @@ macos_job_misfits() {
       for (i in k) allowed[k[i]] = 1
       checkout = "        uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n"
     }
+    function plain(path) { return path !~ /\/\.\.?(\/|$)/ && path !~ /\/\// && path !~ /\.$/ }
     function misfit() {
       if (n == 1) return block != checkout
       return !(names == 1 && conds == 1 && runs == 1 && others == 0)
@@ -1482,7 +1627,7 @@ macos_job_misfits() {
       block = block $0 "\n"
       if ($0 ~ /^        name: /) names++
       else if ($0 == "        if: ${{ !cancelled() }}") conds++
-      else if ($0 ~ /^        run: (bash|\/bin\/bash) scripts\/[A-Za-z0-9_.\/-]+$/) runs++
+      else if ($0 ~ /^        run: (bash|\/bin\/bash) scripts\/[A-Za-z0-9_.\/-]+$/ && plain($NF)) runs++
       else others++
     }
     END { flush(); if (n < 2) print "steps=" (n + 0) }
@@ -1504,20 +1649,28 @@ jobs:" "$(wf_code "$1" | grep -E '^[^[:space:]]' | sed 's/:.*/:/')" &&
     want "the workflow's env:" "  SWIFTLINT_IMAGE" "$(top_lines "$1" env | sed 's/:.*//')"
 }
 # `uv` is fetched as a release tarball and run only once it matches a sha256
-# written in the workflow: the check comes before the first line that unpacks
-# or runs what was downloaded, and nothing downloaded is piped into a shell.
+# written in the workflow. The step's script opens with these four lines, as
+# written: errexit on, the download, and the check. So the check is a command
+# of its own, at the script's top level, where nothing opened on an earlier
+# line can wrap it, and a mismatch stops the step before anything unpacks or
+# runs the download. Anywhere in the step, no `set` turns errexit off, with
+# `+e` among its flags or `+o errexit`, no line names `errexit` at all, and
+# nothing is piped into a shell.
+UV_OPENING='          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
+          printf '\''%s  uv.tar.gz\n'\'' "$UV_SHA256" | sha256sum -c -'
 pin_uv_checksum() {
   local step; step="$(step_lines "$1" lint-linux 'name: Install Python 3.9')"
   [ -n "$step" ] || { echo "found no Install Python 3.9 step in lint-linux"; return 1; }
   want "the tarball's sha256, written in the workflow" 1 \
-    "$(printf '%s\n' "$step" | grep -cE '^          UV_SHA256: [0-9a-f]{64}$')" || return 1
-  printf '%s\n' "$step" | awk '
-    /sha256sum -c/ && /\$UV_SHA256/ && !check { check = NR }
-    /(^|[^A-Za-z0-9_-])tar[[:space:]]/ && !unpack { unpack = NR }
-    /"\$uv"/ && !run { run = NR }
-    /\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)/ { piped = 1 }
-    END { exit !(check && unpack && run && check < unpack && check < run && !piped) }
-  ' || { echo "the uv step unpacks or runs its download before checking its sha256, or pipes it into a shell"; return 1; }
+    "$(printf '%s\n' "$step" | grep -cE '^          UV_SHA256: [0-9a-f]{64}$')" &&
+    want "the uv step's first four lines: errexit on, the download, and its check, a command of its own" \
+      "$UV_OPENING" "$(printf '%s\n' "$step" | under '        run: |' | sed -n '1,4p')" &&
+    want_empty "lines of the uv step that turn errexit off" \
+      "$(printf '%s\n' "$step" | grep -E 'errexit|(^|[^A-Za-z0-9_])set([[:space:]]+[^[:space:]]+)*[[:space:]]+\+[A-Za-z]*e')" &&
+    want_empty "lines of the uv step that pipe into a shell" \
+      "$(printf '%s\n' "$step" | grep -E '\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)')"
 }
 
 test_7_wiring_of_the_gate_and_the_macos_job() {
@@ -1672,6 +1825,18 @@ test_7_nothing_reaches_lint_macos_but_its_scripts() {
     "a step passes its script an argument" '        run: /bin/bash scripts/update.test.sh
 ' '        run: /bin/bash scripts/update.test.sh docs/drift-probe.md
 ' \
+    "a step runs a script whose path ends in a dot" '        run: bash scripts/reclaim-build.test.sh
+' '        run: bash scripts/drift-probe-evil.
+' \
+    "a step runs a script through a .. segment" '        run: bash scripts/restart-bundle-lib.test.sh
+' '        run: bash scripts/../docs/drift-probe-evil.sh
+' \
+    "a step runs a script through a . segment" '        run: bash scripts/restart-environment-lib.test.sh
+' '        run: bash scripts/./restart-environment-lib.test.sh
+' \
+    "a step runs a script through an empty segment" '        run: /bin/bash scripts/restart-build-lib.test.sh
+' '        run: /bin/bash scripts//restart-build-lib.test.sh
+' \
     "a step runs a block" '        run: bash scripts/test.test.sh
 ' '        run: |
           bash scripts/test.test.sh
@@ -1718,36 +1883,256 @@ test_7_uv_is_checked_before_it_runs() {
 " \
     "the sha256 is not written in the workflow" 'UV_SHA256: 2cf10babba653310606f8b49876cfb679928669e7ddaa1fb41fb00ce73e64f66' \
     'UV_SHA256: ${{ vars.UV_SHA256 }}' \
-    "the installer script is piped into a shell" '          curl -fsSL -o uv.tar.gz' \
-    '          curl -fsSL https://astral.sh/uv/install.sh | sh
-          curl -fsSL -o uv.tar.gz'
+    "an installer script is piped into a shell" '          tar -xzf uv.tar.gz
+' '          curl -fsSL https://astral.sh/uv/install.sh | sh
+          tar -xzf uv.tar.gz
+' \
+    "a failed check only warns" '| sha256sum -c -
+' '| sha256sum -c - || echo "::warning::uv checksum mismatch"
+' \
+    "the check is only an if's condition" "          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" "          if printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -; then :; fi
+" \
+    "the check is negated" "          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" "          ! printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" \
+    "the check runs in a subshell whose failure is dropped" "          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" "          ( printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c - ) || true
+" \
+    "the check is wrapped by an if opened on the line before it" "          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+" "          if
+          printf '%s  uv.tar.gz\n' \"\$UV_SHA256\" | sha256sum -c -
+          then :; fi
+" \
+    "errexit is turned off with set +e" '          tar -xzf uv.tar.gz
+' '          set +e
+          tar -xzf uv.tar.gz
+' \
+    "errexit is turned off with set -u +e" '          tar -xzf uv.tar.gz
+' '          set -u +e
+          tar -xzf uv.tar.gz
+' \
+    "errexit is turned off with set +o errexit" '          tar -xzf uv.tar.gz
+' '          set +o errexit
+          tar -xzf uv.tar.gz
+'
 }
 
-# Branch protection matches a required check by job name: a job keyed `lint`
-# with no name reports as `lint`. A second job that reports as `Lint`, or one
-# keyed or named `lint` in any case, would report into the required check
-# that the verdict owns.
+# Branch protection matches a required check by the name of the job that
+# reports it: the job's `name:` as GitHub evaluates it, or its id when it has
+# none. A second job that reports as `Lint`, in any case, would report into
+# the required check that the verdict owns.
 #
-# So every file in the workflows directory DIR is read, at any indentation,
-# with each key and value quoted or not, in block or flow style: one
-# `<file><TAB><line>` per code line that holds a `name:` whose whole value is
-# `lint`, or a key `lint:`, in any case. A line is matched rather than a job
-# parsed, so a workflow written in any YAML shape is seen.
-LINT_NAME_RE="(^|[{,[:space:]])[\"']?name[\"']?[[:space:]]*:[[:space:]]*[\"']?lint[\"']?[[:space:]]*(\$|[,}#])"
-LINT_KEY_RE="(^|[{,[:space:]])[\"']?lint[\"']?[[:space:]]*:([[:space:]{]|\$)"
-lint_name_lines() {
+# So every workflow is read job by job: the ids under `jobs:`, and each job's
+# own `name:`. Steps, outputs and every other nested key are not jobs and are
+# not read, so a step named `Lint` or an output keyed `lint` is no match. A
+# line starting `- ` at a job's key indentation is an entry of the key above
+# it, written as an indentless sequence, and never a key of the job. A blank
+# name, or a plain null such as `~`, counts as none, so the job is read by its
+# id.
+#
+# The reader refuses what it cannot read for certain: a workflow with no
+# `jobs:` block mapping, a job that is not one, a job id or job key it cannot
+# spell, keys merged into a job, a job with two names, and a name it cannot
+# read on its own line: a block scalar, one that starts on the next line or
+# does not close on its own, one with a tag, anchor or alias, one holding an
+# escape, and one that goes on past its line. YAML folds a deeper line
+# after a name into it, so `name: Lint` over a deeper `verdict` reports as
+# `Lint verdict`; blank and comment lines between do not end the name.
+#
+# A name with `${{ }}` in it is evaluated, so its text cannot say what it
+# reports as. It is accepted only when the text outside its expressions holds
+# a character that is not a space and not l, i, n or t in any case: that
+# character stays in whatever the name evaluates to, and `Lint` has none. A
+# literal prefix alone proves nothing: `L${{ 'int' }}` is `Lint`. A string
+# inside an expression may hold `}}`, so strings are skipped when finding
+# where an expression ends.
+#
+# Reads workflow FILE and prints one line per finding, its fields separated
+# by tabs: the kind, then `<file>:<line>`, then the rest.
+#   - `named`, the job's id and name: a job named Lint in any case.
+#   - `unnamed`, the job's id: a job with no name whose id is Lint in any case.
+#   - `evaluated`, the job's id and name: a built name that could be Lint.
+#   - `unread`, what it could not read. With no `jobs:`, the place is the file.
+wf_lint_jobs() {
+  awk -v sq="'" -v dq='"' -v f="$(basename "$1")" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    function found(kind, at, what) { print kind "\t" f ":" at "\t" what }
+    function bad(why) { found("unread", FNR, why) }
+    # The scalar S, read on its own line, into VAL: quotes removed, a
+    # trailing comment dropped, and a plain null read as empty. 0 for a
+    # scalar this reader does not read.
+    function scalar(s,   c, i, out) {
+      sub(/^[ \t]+/, "", s)
+      c = substr(s, 1, 1)
+      if (c == dq) {
+        i = index(substr(s, 2), dq)
+        out = substr(s, 2, i - 1)
+        if (!i || index(out, "\\")) return 0
+      } else if (c == sq) {
+        out = ""
+        for (i = 2; ; i++) {
+          if (i > length(s)) return 0
+          c = substr(s, i, 1)
+          if (c != sq) { out = out c; continue }
+          if (substr(s, i + 1, 1) != sq) break
+          out = out sq; i++
+        }
+      } else {
+        out = s
+        sub(/[ \t]+#.*$/, "", out)
+        if (out == "" || out ~ /^[#|>!&*{[@`%?]/) return 0
+        if (out ~ /^(~|null|Null|NULL)$/) out = ""
+      }
+      VAL = out
+      return 1
+    }
+    # The text of the job name NAME outside its ${{ }} expressions.
+    function literal(name,   i, c, inexpr, instr, lit) {
+      inexpr = 0; instr = 0; lit = ""
+      for (i = 1; i <= length(name); i++) {
+        c = substr(name, i, 1)
+        if (!inexpr) {
+          if (substr(name, i, 3) == "${{") { inexpr = 1; i += 2 } else lit = lit c
+        } else if (instr) {
+          if (c == sq) instr = 0
+        } else if (c == sq) {
+          instr = 1
+        } else if (substr(name, i, 2) == "}}") {
+          inexpr = 0; i++
+        }
+      }
+      return lit
+    }
+    # A job whose name could not be read is told as that alone.
+    function close_job(   n) {
+      if (!injob) return
+      injob = 0
+      if (named < 0) return
+      n = tolower(name)
+      gsub(/^[ \t]+|[ \t]+$/, "", n)
+      if (n == "") {
+        if (tolower(id) == "lint") found("unnamed", idline, id)
+      } else if (index(name, "${{")) {
+        if (literal(name) !~ /[^lintLINT \t]/) found("evaluated", nameline, id "\t" name)
+      } else if (n == "lint") {
+        found("named", nameline, id "\t" name)
+      }
+    }
+    BEGIN { q = "[" dq sq "]?" }
+    /^[ \t]*#/ { next }
+    { sub(/[ \t\r]+$/, "") }
+    !NF { next }
+    { ind = indent($0); line = substr($0, ind + 1) }
+    # A deeper line after a name goes on with it: YAML folds it in.
+    cont {
+      cont = 0
+      if (ind > keyind) { found("unread", nameline, "the name of job " id ", which goes on past its line"); named = -1; next }
+    }
+    ind == 0 {
+      close_job()
+      injobs = 0
+      rest = line
+      if (sub("^" q "jobs" q " *:", "", rest)) {
+        if (rest !~ /^[ \t]*(#.*)?$/) bad("jobs:, followed on its line by:" rest)
+        else { injobs = 1; seen = 1; jobind = -1 }
+      }
+      next
+    }
+    !injobs { next }
+    jobind < 0 { jobind = ind }
+    ind == jobind {
+      close_job()
+      if (line !~ ("^" q "[A-Za-z_][A-Za-z0-9_-]*" q " *:")) { bad("this line as a job id: " line); next }
+      id = line; sub(" *:.*$", "", id); gsub("[" dq sq "]", "", id)
+      rest = line; sub("^[^:]*:", "", rest)
+      if (rest !~ /^[ \t]*(#.*)?$/) { bad("job " id ", followed on its line by:" rest); next }
+      injob = 1; keyind = -1; named = 0; name = ""; idline = FNR
+      next
+    }
+    !injob { next }
+    keyind < 0 { keyind = ind }
+    ind == keyind {
+      if (line ~ /^-([ \t]|$)/) next
+      if (line !~ ("^" q "[A-Za-z0-9_<-]+" q " *:([ \t]|$)")) { bad("this line as a key of job " id ": " line); next }
+      key = line; sub(" *:.*$", "", key); gsub("[" dq sq "]", "", key)
+      rest = line; sub("^[^:]*:", "", rest)
+      if (key == "<<") bad("the keys merged into job " id)
+      else if (key != "name") next
+      else if (named) bad("a second name in job " id)
+      else if (!scalar(rest)) { bad("the name of job " id " on its own line"); named = -1 }
+      else { named = 1; name = VAL; nameline = FNR; cont = 1 }
+    }
+    END {
+      close_job()
+      if (!seen) print "unread\t" f "\tany jobs: block mapping"
+    }
+  ' "$1"
+}
+# wf_lint_jobs over every workflow in DIR: each `.yml` or `.yaml` entry there
+# but a directory, dotfiles included, the files GitHub runs. One it cannot
+# read through, unreadable or a link that leads nowhere, is an `unopened`
+# finding, with the file as its place.
+lint_reporters() {
   local f
-  for f in "$1"/*; do
-    [ -f "$f" ] || continue
-    wf_code "$f" | grep -iE "$LINT_NAME_RE|$LINT_KEY_RE" | awk -v f="$(basename "$f")" '{ print f "\t" $0 }'
+  for f in "$1"/* "$1"/.*; do
+    case "$f" in
+      *.[yY][mM][lL]|*.[yY][aA][mM][lL]) ;;
+      *) continue ;;
+    esac
+    [ -d "$f" ] && continue
+    wf_lint_jobs "$f" || printf 'unopened\t%s\n' "$(basename "$f")"
   done
 }
-# The only such lines are lint.yml's own name, the verdict's key and the
-# verdict's name.
+# The rule a second Lint breaks, told to whoever wrote it.
+ONE_LINT_RULE="Branch protection reads the required check Lint by job name, in any
+  case, and only lint.yml's verdict, job lint, may carry it"
+# The one job that could report as Lint is the verdict, and every workflow
+# could be read. This runs on every pull request, on workflows its author
+# may never have read, so each finding ends with what to change.
 pin_one_lint() {
-  want "the lines that name a job, a key or a workflow lint, in any case" "lint.yml${TAB}name: Lint
-lint.yml${TAB}  lint:
-lint.yml${TAB}    name: Lint" "$(lint_name_lines "$(dirname "$1")")"
+  local found kind at id name verdict=0 rc=0
+  found="$(lint_reporters "$(dirname "$1")")"
+  while IFS="$TAB" read -r kind at id name; do
+    case "$kind" in
+      named)
+        if [ "$verdict" = 0 ] && [ "$id" = lint ] && [ "$name" = Lint ]; then
+          case "$at" in lint.yml:*) verdict=1; continue ;; esac
+        fi
+        echo "$at: job $id is named $name"
+        echo "  $ONE_LINT_RULE. Rename this job." ;;
+      unnamed)
+        echo "$at: job $id has no name, or a blank one, so it reports as its id, $id"
+        echo "  $ONE_LINT_RULE. Give this job a name." ;;
+      evaluated)
+        echo "$at: job $id is named $name, which is built at run time"
+        echo "  The required check Lint is matched by job name, and this name is built"
+        echo "  when the job runs, so this self-test cannot prove it differs from Lint."
+        echo "  Keep a literal character other than a space or l, i, n or t outside the"
+        echo "  expression, for example \`Tests (\${{ matrix.os }})\`." ;;
+      unread)
+        echo "$at: cannot read $id"
+        echo "  The required check Lint is matched by job name, so this self-test reads"
+        echo "  the name of every job, and fails on what it cannot read for certain. It"
+        echo "  reads a name written \`name: Text\` on one line, in a job written as a"
+        echo "  block mapping under a block mapping \`jobs:\`. Write it that way, or teach"
+        echo "  the reader in scripts/ci/lint-macos-needed.test.sh to read this form." ;;
+      unopened)
+        echo "$at: cannot read the file"
+        echo "  The required check Lint is matched by job name, so this self-test reads"
+        echo "  every workflow GitHub runs, and it could not read this one. Make it a"
+        echo "  readable file." ;;
+      *) continue ;;
+    esac
+    rc=1
+  done <<< "$found"
+  if [ "$verdict" = 0 ]; then
+    echo "lint.yml: found no job lint named Lint"
+    echo "  The verdict, job lint in lint.yml, reports the required check Lint by its"
+    echo "  name, so it is named exactly Lint."
+    rc=1
+  fi
+  return "$rc"
 }
 # A copy of the workflows directory, with FILE added holding TEXT when FILE
 # is given. Echoes the copy's lint.yml, the path pin_one_lint takes.
@@ -1757,21 +2142,43 @@ wf_dir_with() {
   [ -z "${1:-}" ] || printf '%s\n' "$2" > "$d/$1"
   echo "$d/lint.yml"
 }
-# one_lint_case LABEL WANT LINT_YML: pin_one_lint on LINT_YML must pass (WANT
-# `pass`) or fail (WANT `fail`).
+# one_lint_case LABEL WANT LINT_YML [ALSO]...: pin_one_lint on LINT_YML must
+# pass (WANT `pass`), or fail (WANT `fail`), or fail with TOLD in its account
+# (WANT `fail:TOLD`), so a probe that fails for some other reason proves
+# nothing. Each ALSO, what the account tells the author to change, must be in
+# it too; one written `!TEXT` must not be.
 one_lint_case() {
-  local out got
+  local label="$1" want="$2" out got also
   if out="$(pin_one_lint "$3" 2>&1)"; then got=pass; else got=fail; fi
-  if [ "$got" = "$2" ]; then
-    echo "ok   - $1"
+  shift 3
+  case "$want" in
+    fail:*) [ "$got" = fail ] && contains "$out" "${want#fail:}" && got="$want" ;;
+  esac
+  for also in "$@"; do
+    case "$also" in
+      '!'*) ! contains "$out" "${also#!}" || got="$got, with [${also#!}]" ;;
+      *) contains "$out" "$also" || got="$got, without [$also]" ;;
+    esac
+  done
+  if [ "$got" = "$want" ]; then
+    echo "ok   - $label"
   else
-    echo "FAIL - $1"
+    echo "FAIL - $label: got [$got], and the account:"
     printf '%s\n' "$out" | sed 's/^/       /'
     FAIL=1
   fi
 }
+# A workflow with one job, `probe`, whose job-level lines are LINES. They
+# start on line 5.
+probe_wf() {
+  printf 'name: Probe\non: push\njobs:\n  probe:\n%s\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n' "$1"
+}
 test_7_exactly_one_job_is_named_lint() {
-  local probe=zz-lint-probe.yml renamed
+  local probe=zz-lint-probe.yml renamed moved continued dangling sealed
+  local rule="only lint.yml's verdict, job lint, may carry it"
+  local unread="cannot read the name of job probe on its own line"
+  local unopened="it could not read this one. Make it a
+  readable file."
   one_lint_case "exactly one job across .github/workflows/ is named Lint, the verdict in lint.yml" pass "$LINT_YML"
   one_lint_case "an unchanged copy of the workflows directory passes" pass "$(wf_dir_with)"
   one_lint_case "a new workflow with a step named Lint SQL migrations and a job keyed lint-extra passes" pass \
@@ -1784,7 +2191,8 @@ jobs:
     steps:
       - name: Lint SQL migrations
         run: "true"')"
-  one_lint_case "mutation: a new workflow with a job named Lint at four-space indentation fails" fail \
+  one_lint_case "mutation: a new workflow with a job named Lint at four-space indentation fails" \
+    "fail:$probe:5: job probe is named Lint" \
     "$(wf_dir_with "$probe" 'name: Probe
 on: push
 jobs:
@@ -1792,7 +2200,8 @@ jobs:
         name: Lint
         runs-on: ubuntu-latest
         steps:
-            - run: "true"')"
+            - run: "true"')" \
+    "$rule. Rename this job."
   one_lint_case "mutation: a new workflow with a job whose quoted key \"name\" is Lint fails" fail \
     "$(wf_dir_with "$probe" 'name: Probe
 on: push
@@ -1833,7 +2242,266 @@ jobs:
 ' '
     name: Lint verdict
 ')" "$renamed"
-  one_lint_case "mutation: the verdict renamed, so no job is named Lint, fails" fail "$renamed"
+  one_lint_case "mutation: the verdict renamed, so no job is named Lint, fails" \
+    "fail:lint.yml: found no job lint named Lint" "$renamed" "so it is named exactly Lint."
+  moved="$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  cp "$renamed" "$moved"
+  one_lint_case "mutation: the verdict renamed, and a job lint named Lint in another workflow, fails" \
+    "fail:$probe:5: job lint is named Lint" "$moved" "lint.yml: found no job lint named Lint"
+
+  # Read by job: what is not a job's own name or id is no match.
+  one_lint_case "a new workflow with a step named exactly Lint passes" pass \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lint
+        run: "true"')"
+  one_lint_case "a new workflow with a job output keyed lint passes" pass \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Probe
+    outputs:
+      lint: ${{ steps.probe.outputs.lint }}')")"
+  one_lint_case "an evaluated job name whose text rules Lint out passes" pass \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Probe (${{ matrix.n }})
+    strategy:
+      matrix:
+        n: [Lint]')")"
+
+  # A sequence written flush with its key, an indentless sequence, is the
+  # key's: its entries are not keys of the job.
+  one_lint_case "a job whose steps: entries sit flush with the key passes" pass \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Lint
+      run: "true"')"
+  one_lint_case "a job whose needs: entries sit flush with the key passes" pass \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"
+  probe:
+    needs:
+    - build
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  one_lint_case "a job whose runs-on: entries sit flush with the key passes" pass \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  probe:
+    runs-on:
+    - self-hosted
+    - linux
+    steps:
+      - run: "true"')"
+
+  # Line ends written CR LF, and a tab after a key's colon, are read.
+  one_lint_case "a workflow with CR LF line ends passes" pass \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Probe' | awk '{ printf "%s\r\n", $0 }')")"
+  one_lint_case "mutation: a workflow with CR LF line ends and a job named Lint fails" \
+    "fail:$probe:5: job probe is named Lint" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Lint' | awk '{ printf "%s\r\n", $0 }')")"
+  one_lint_case "mutation: a job named Lint after a tab fails" "fail:$probe:5: job probe is named Lint" \
+    "$(wf_dir_with "$probe" "$(probe_wf "    name:${TAB}Lint")")"
+
+  # A blank name is none: the job reports as its id.
+  one_lint_case "mutation: a job keyed lint with an empty name fails" \
+    "fail:$probe:4: job lint has no name, or a blank one, so it reports as its id, lint" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    name: ""
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  one_lint_case "mutation: a job keyed lint with an empty single-quoted name fails" \
+    "fail:$probe:4: job lint has no name, or a blank one, so it reports as its id, lint" \
+    "$(wf_dir_with "$probe" "name: Probe
+on: push
+jobs:
+  lint:
+    name: ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'")"
+  one_lint_case "a job keyed probe with an empty name passes" pass \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: ""')")"
+  one_lint_case "mutation: a job keyed lint with a null name fails" \
+    "fail:$probe:4: job lint has no name, or a blank one, so it reports as its id, lint" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    name: ~
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  one_lint_case "a job keyed lint named \"null\", quoted, passes: a quoted null is text" pass \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    name: "null"
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+
+  # A name whose text cannot say what it reports as fails.
+  one_lint_case "mutation: a job named \${{ 'Lint' }} fails" \
+    "fail:$probe:5: job probe is named \${{ 'Lint' }}, which is built at run time" \
+    "$(wf_dir_with "$probe" "$(probe_wf "    name: \${{ 'Lint' }}")")"
+  one_lint_case "mutation: a job named from a matrix that holds Lint fails" \
+    "fail:$probe:5: job probe is named \${{ matrix.n }}, which is built at run time" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: ${{ matrix.n }}
+    strategy:
+      matrix:
+        n: [Lint]')")" \
+    'so this self-test cannot prove it differs from Lint.
+  Keep a literal character other than a space or l, i, n or t outside the
+  expression, for example `Tests (${{ matrix.os }})`.'
+  one_lint_case "mutation: a job named L\${{ 'int' }}, whose literal prefix rules nothing out, fails" \
+    "fail:$probe:5: job probe is named L\${{ 'int' }}, which is built at run time" \
+    "$(wf_dir_with "$probe" "$(probe_wf "    name: L\${{ 'int' }}")")"
+  one_lint_case "mutation: a job named by an expression with }} in a string fails" \
+    "fail:$probe:5: job probe is named \${{ '}}x' && 'Lint' }}, which is built at run time" \
+    "$(wf_dir_with "$probe" "$(probe_wf "    name: \${{ '}}x' && 'Lint' }}")")"
+  one_lint_case "mutation: a job named Lint with a trailing comment fails" "fail:$probe:5: job probe is named Lint" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Lint # the verdict')")"
+
+  # What the reader cannot read on its own line fails, naming the line.
+  one_lint_case "mutation: a job named by a block scalar fails" "fail:$probe:5: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: >-
+      Lint')")" \
+    '  reads a name written `name: Text` on one line, in a job written as a
+  block mapping under a block mapping `jobs:`. Write it that way, or teach
+  the reader in scripts/ci/lint-macos-needed.test.sh to read this form.'
+  one_lint_case "mutation: a job named with a YAML tag fails" "fail:$probe:5: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: !!str Lint')")"
+  one_lint_case "mutation: a job named by an alias fails" "fail:$probe:7: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    env:
+      NAME: &n Lint
+    name: *n')")"
+  one_lint_case "mutation: a job named on the line after its name: key fails" "fail:$probe:5: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name:
+      Lint')")"
+  one_lint_case "mutation: a job named on the line after a name: that holds only a comment fails" \
+    "fail:$probe:5: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: # the verdict
+      Lint')")"
+  one_lint_case "mutation: a job named by a double-quoted escape fails" "fail:$probe:5: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: "\x4Cint"')")"
+  one_lint_case "mutation: a job named by a double-quoted name that closes on the next line fails" \
+    "fail:$probe:5: $unread" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: "Li\
+      nt"')")"
+
+  # A deeper line after a name goes on with it, past blank and comment lines.
+  continued="$(wf_dir_with)"
+  cp "$(mutant "$LINT_YML" '
+    name: Lint
+' '
+    name: Lint
+
+      verdict
+')" "$continued"
+  one_lint_case "mutation: the verdict named Lint, with the name going on to a deeper line, fails" \
+    "fail:cannot read the name of job lint, which goes on past its line" "$continued"
+  one_lint_case "mutation: a job named Lint going on past a comment to a deeper line fails, told as that alone" \
+    "fail:$probe:5: cannot read the name of job probe, which goes on past its line" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Lint
+      # the rest of the name
+      extra')")" \
+    "!job probe is named Lint"
+  one_lint_case "mutation: a job keyed lint named by a block scalar fails, told as that alone" \
+    "fail:$probe:5: cannot read the name of job lint on its own line" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  lint:
+    name: >-
+      Lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')" \
+    "!job lint has no name"
+  one_lint_case "mutation: a job with two names fails" "fail:$probe:6: cannot read a second name in job probe" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    name: Lint
+    name: Probe')")"
+  one_lint_case "mutation: a job with keys merged into it fails" \
+    "fail:$probe:5: cannot read the keys merged into job probe" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    <<: {name: Lint}')")"
+  one_lint_case "mutation: a job key written as a YAML complex key fails" \
+    "fail:$probe:5: cannot read this line as a key of job probe: ? name" \
+    "$(wf_dir_with "$probe" "$(probe_wf '    ? name
+    : Lint')")"
+  one_lint_case "mutation: a job written as a flow mapping under a block jobs: fails" \
+    "fail:$probe:4: cannot read job probe, followed on its line by: {name: Lint" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  probe: {name: Lint, runs-on: ubuntu-latest, steps: [{run: "true"}]}')"
+  one_lint_case "mutation: a job id written as a YAML complex key fails" \
+    "fail:$probe:4: cannot read this line as a job id: ? lint" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  ? lint
+  : runs-on: ubuntu-latest
+    steps:
+      - run: "true"')"
+  one_lint_case "mutation: a workflow written as one flow mapping fails" \
+    "fail:$probe: cannot read any jobs: block mapping" \
+    "$(wf_dir_with "$probe" '{"name": "Probe", "on": "push", "jobs": {"probe": {"name": "Lint", "runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}}}')"
+  one_lint_case "mutation: a job keyed LINT with no name fails" \
+    "fail:$probe:4: job LINT has no name, or a blank one, so it reports as its id, LINT" \
+    "$(wf_dir_with "$probe" 'name: Probe
+on: push
+jobs:
+  LINT:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"')" \
+    "$rule. Give this job a name."
+
+  # Every file GitHub runs is read.
+  one_lint_case "mutation: a dotfile workflow with a job named Lint fails" "fail:.hidden.yml:5: job probe is named Lint" \
+    "$(wf_dir_with .hidden.yml "$(probe_wf '    name: Lint')")"
+  one_lint_case "mutation: a .yaml workflow with a job named Lint fails" "fail:probe.yaml:5: job probe is named Lint" \
+    "$(wf_dir_with probe.yaml "$(probe_wf '    name: Lint')")"
+  dangling="$(wf_dir_with)"
+  ln -s nowhere.yml "$(dirname "$dangling")/$probe"
+  one_lint_case "mutation: a workflow that is a link leading nowhere fails, naming it" \
+    "fail:$probe: cannot read the file" "$dangling" "$unopened"
+  if [ "$(id -u)" = 0 ]; then
+    echo "skip - an unreadable workflow fails: running as root, which mode 000 does not stop"
+  else
+    sealed="$(wf_dir_with "$probe" "$(probe_wf '    name: Probe')")"
+    chmod 000 "$(dirname "$sealed")/$probe"
+    one_lint_case "mutation: a workflow that cannot be read fails, naming it" \
+      "fail:$probe: cannot read the file" "$sealed" "$unopened"
+    chmod 644 "$(dirname "$sealed")/$probe"
+  fi
 }
 
 # ---------------------------------------------------------------------------

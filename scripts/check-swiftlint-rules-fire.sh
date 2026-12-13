@@ -32,10 +32,20 @@
 #     runs force_cast and each nested `only_rules` leaves it out, so the cast
 #     fires if its folder's config stops applying;
 #   - every config governs at least one `fires` line;
-#   - every config is one this reader understands: `custom_rules` and
-#     `only_rules` written as block YAML, unquoted at column 0, and no
-#     `child_config` or `parent_config`, which name files the canary neither
-#     copies nor reads;
+#   - SwiftLint linted every fixture. It lints only what the root config's
+#     `included:` takes in, so a fixture for a new target whose folder is not
+#     listed there is named as not linted, ahead of the misses that follow;
+#   - every config is one this reader understands: every line at column 0 a
+#     plain `key:`, a `-` entry of the key above it, or a document marker
+#     (`---`, `...`); `custom_rules` and `only_rules` written as block YAML,
+#     unquoted at column 0; and no `child_config` or `parent_config`, which
+#     name files the canary neither copies nor reads. Another key's value may
+#     be a flow collection over several lines while those lines are indented;
+#     one at column 0 is refused, with the advice to write that key in block
+#     style. A value is a flow collection when it starts with `[` or `{`; a
+#     bracket further in, in a quoted string or in a comment is text. A
+#     leading UTF-8 byte order mark is read past. Each refusal names
+#     the file and line, the form that is read, and what to write instead;
 #   - SwiftLint exits 0 or 2 (2 is "serious violations found") with a JSON
 #     report, and its log carries no "Skipping enabled rule", no "was not
 #     found. Ignoring" (a config it could not load) and no "is not a valid rule
@@ -56,7 +66,10 @@
 #   - SWIFTLINT_BIN – a local swiftlint, for a developer's Mac:
 #       SWIFTLINT_BIN="$(command -v swiftlint)" bash scripts/check-swiftlint-rules-fire.sh
 # Both get the same arguments: --strict, --no-cache so that SwiftLint writes
-# nothing outside the scratch tree, and --reporter json. SWIFTLINT_DISABLE_SOURCEKIT,
+# nothing outside the scratch tree, --reporter json, and --benchmark, whose
+# benchmark_files_<time>.txt is the one output that names every file SwiftLint
+# linted: one line each, with its absolute path. Its log names only a file's
+# base name, which every nested fixture shares. SWIFTLINT_DISABLE_SOURCEKIT,
 # when set, reaches SwiftLint either way; the harness sets it to show the
 # canary failing.
 #
@@ -148,10 +161,12 @@ while IFS= read -r fixture; do
   mkdir -p "$TREE/$(dirname "$rel")" || die "cannot place $rel"
   cp "$fixture" "$TREE/$rel" || die "cannot place $rel"
 done < <(find "$FIXTURES" -type f -name '*.swift.fixture')
-# Readable by whichever user the image runs SwiftLint as.
+# Readable by whichever user the image runs SwiftLint as, and the tree's top
+# folder writable by it, for the benchmark files SwiftLint writes there.
 chmod -R a+rX "$WORK" || die "cannot open $WORK to the container"
+chmod a+w "$TREE" || die "cannot open $TREE to the container"
 
-args=(--strict --no-cache --reporter json)
+args=(--strict --no-cache --reporter json --benchmark)
 rc=0
 if [ -n "$bin" ]; then
   (cd "$TREE" && "$bin" "${args[@]}") > "$WORK/report.json" 2> "$WORK/swiftlint.log" || rc=$?
@@ -162,6 +177,7 @@ else
 fi
 
 python3 - "$TREE" "$WORK/report.json" "$WORK/swiftlint.log" "$rc" <<'PY'
+import glob
 import json
 import os
 import re
@@ -198,43 +214,118 @@ ITEM = re.compile(r"""-\s+(['"]?)([A-Za-z_]\w*)\1\s*(#.*)?$""")
 # Any use of those names as a key: quoted or not, indented or not, or inside a
 # flow mapping.
 KEY_USE = re.compile(r"""(?:^|[{,])\s*(['"]?)(%s)\1\s*:""" % "|".join(SECTIONS + UNFOLLOWED))
+# How each section is written in block style, for the refusals that say so.
+BLOCK_FORM = {
+    "only_rules": "one indented `- rule_name` line per rule",
+    "custom_rules": "one indented `rule_name:` line per rule, its settings indented below it",
+}
+# A flow collection's entries in block style, by its opening character.
+FLOW_ENTRY = {"[": "`- item`", "{": "`name: value`"}
+# YAML's document markers, which stand alone at column 0.
+MARKERS = ("---", "...")
+# A quoted YAML string, and a comment: a `#` at the start of the line or after
+# a space, and the rest of the line.
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+COMMENT = re.compile(r"(?:^|\s)#.*")
+
+
+def bare(text):
+    """The line less its quoted strings and its comment. The strings go first,
+    so that a `#` inside one does not start a comment."""
+    return COMMENT.sub("", QUOTED.sub("", text))
+
+
+def flow_depth(text):
+    """Flow collections the line opens less those it closes."""
+    code = bare(text)
+    return sum(code.count(c) for c in "[{") - sum(code.count(c) for c in "]}")
 
 
 def named_rules(path):
     names, section, entry_indent = [], None, None
+    # Whether the last key at column 0 opened a block, so that a `-` line at
+    # column 0 below it is one of its entries.
+    opened = False
+    # A flow collection a key at column 0 opens and leaves open on its own
+    # line: the key, its line, how its entries are written in block style, its
+    # depth, and whether it has been refused, so that it is refused once: a
+    # section's on its key's own line, another key's at its first line at
+    # column 0.
+    flow = None
     rel_path = relative(path)
-    with open(path, encoding="utf-8") as config:
+    # utf-8-sig reads past a leading byte order mark, as SwiftLint does.
+    with open(path, encoding="utf-8-sig") as config:
         for number, raw in enumerate(config, 1):
             text = raw.rstrip("\n")
             body = text.strip()
-            if not body or body.startswith("#") or body == "---":
+            if not body or body.startswith("#") or body in MARKERS:
                 continue
             where = "%s:%d" % (rel_path, number)
             indent = len(text) - len(text.lstrip(" "))
             use = KEY_USE.search(text)
             if use and use.group(2) in UNFOLLOWED:
-                failures.append("%s: %s names a config file this canary neither copies nor reads; "
-                                "teach the canary to follow it first" % (where, use.group(2)))
-            # The one form read: the key unquoted at column 0, opening a block.
+                failures.append("%s: %s names a config file this canary neither copies nor reads; write what "
+                                "that file holds into this one, or teach the canary to follow %s first"
+                                % (where, use.group(2), use.group(2)))
+            # The lines of a multi-line flow collection belong to its key. An
+            # indented one is passed over with that key; one at column 0 is
+            # refused, because a line at column 0 is read only as a key.
+            if flow:
+                flow["depth"] += flow_depth(text)
+                if indent == 0 and not flow["refused"]:
+                    failures.append("%s: cannot read %r at column 0, inside the flow collection that `%s:` "
+                                    "opens on line %d; a line at column 0 is read only as a plain `key:`, "
+                                    "so write `%s:` in block style, followed by one indented %s line per entry"
+                                    % (where, body, flow["key"], flow["line"], flow["key"], flow["entry"]))
+                    flow["refused"] = True
+                if flow["depth"] <= 0:
+                    flow = None
+                continue
+            # The one form read: the key unquoted at column 0, opening a block,
+            # which it does when nothing but a comment follows its colon.
             top = TOP.match(text)
-            if top and top.group(1) in SECTIONS:
-                section, entry_indent = None, None
-                value = top.group(2).strip()
-                if value and not value.startswith("#"):
-                    failures.append("%s: %s is read as a block, and this canary cannot read %r"
-                                    % (where, top.group(1), value))
+            key = top.group(1) if top else None
+            value = top.group(2).strip() if top else ""
+            opens_block = bool(top) and (not value or value.startswith("#"))
+            # A value is a flow collection only when it starts with its opener:
+            # a bracket further in, as in `.cache[local`, is text of a plain
+            # value. A collection behind a tag or an anchor, `!!seq [` or
+            # `&a [`, is not followed: its indented lines are passed over with
+            # its key, and a line of it at column 0 is held to the rule for
+            # column 0 below, which refuses a closing `]` there. A section key
+            # anywhere meets the section checks above, so no rule is missed.
+            opener = value[:1]
+            depth = flow_depth(value) if opener in FLOW_ENTRY else 0
+            if depth > 0:
+                flow = {"key": key, "line": number, "entry": FLOW_ENTRY[opener],
+                        "depth": depth, "refused": key in SECTIONS}
+            if key in SECTIONS:
+                section, entry_indent, opened = None, None, opens_block
+                if opens_block:
+                    section = key
                 else:
-                    section = top.group(1)
+                    failures.append("%s: %s is read in block style only, and its value here is %r; "
+                                    "write `%s:` followed by %s"
+                                    % (where, key, value, key, BLOCK_FORM[key]))
                 continue
             if use and use.group(2) in SECTIONS:
-                failures.append("%s: %s is written in a form this canary does not read: %r; "
-                                "write it unquoted at column 0" % (where, use.group(2), body))
+                failures.append("%s: %s is read only as a plain `%s:` at column 0, and is written here as %r; "
+                                "write it that way" % (where, use.group(2), use.group(2), text))
                 continue
-            # Any other top-level key closes the section. YAML lets a block
-            # sequence sit at its key's own indent, so a `-` line at column 0
-            # under only_rules is an entry, not a key.
-            if indent == 0 and not (section == "only_rules" and body.startswith("-")):
-                section, entry_indent = None, None
+            # YAML lets a block sequence sit at its key's own indent, so a `-`
+            # line at column 0 below a key that opened a block is one of its
+            # entries: read under only_rules, passed over under a key this
+            # reader skips. Any other line at column 0 closes the section, and
+            # must be a plain `key:`. Anything else, a complex `? key` or a
+            # character ahead of the key, could open a section that SwiftLint
+            # reads and this reader would pass over.
+            if indent == 0 and not (opened and body.startswith("-")):
+                section, entry_indent, opened = None, None, opens_block
+                if not top:
+                    failures.append("%s: cannot read %r at column 0; a line at column 0 is read only as a plain "
+                                    "`key:`, a `-` entry of the key above it, or a document marker, `---` or "
+                                    "`...`; write the key as a plain `key:`, unquoted, with its value in block "
+                                    "style below it" % (where, body))
                 continue
             if section is None:
                 continue
@@ -248,7 +339,8 @@ def named_rules(path):
             if entry:
                 names.append(entry.group(2))
             else:
-                failures.append("%s: cannot read %r as a %s entry" % (where, body, section))
+                failures.append("%s: cannot read %r as an entry of %s; write `%s:` followed by %s"
+                                % (where, body, section, section, BLOCK_FORM[section]))
     return names
 
 
@@ -299,6 +391,25 @@ for line in log_lines + report_text.splitlines():
     if any(warning in line for warning in WARNINGS):
         failures.append("SwiftLint warned: " + line.strip())
 
+# The files SwiftLint linted, from its benchmark file, one "<seconds>:
+# <absolute path>" line per file. A fixture outside the root config's
+# `included:` is never linted, and fails every check below for that reason
+# alone, so it is named first, with the likely cause.
+unlinted = []
+benchmarks = glob.glob(os.path.join(tree, "benchmark_files*.txt"))
+if benchmarks:
+    linted = set()
+    for benchmark in benchmarks:
+        with open(benchmark, encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                _, separator, path = line.rstrip("\n").partition(": ")
+                if separator:
+                    linted.add(relative(path))
+    unlinted = ["%s was not linted; is its folder, %s, in the root config's `included:`?"
+                % (fixture_name(path), os.path.dirname(path)) for path in fixtures if path not in linted]
+elif rc in (0, 2):
+    failures.append("SwiftLint wrote no benchmark_files_*.txt, so the canary cannot tell which fixtures it linted")
+
 # What SwiftLint found: the rules fired on each (fixture, line), and the
 # fixture of every firing of each rule.
 hits, fired = {}, {}
@@ -343,6 +454,7 @@ for directory in sorted(configs):
         failures.append("%s governs no `canary: fires` line; add a fixture under scripts/swiftlint-rule-fixtures/%s"
                         % (config_name(directory), directory + "/" if directory else ""))
 
+failures = unlinted + failures
 if failures:
     print("SwiftLint canary FAILED:")
     for failure in failures:
