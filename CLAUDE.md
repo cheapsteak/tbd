@@ -50,7 +50,7 @@ The main chat session agent should not write code directly. Delegate all impleme
   gives up its place, pushes the commit to an inert `preflight/` ref, and reports
   the verdict CI returns. It bounds **queue** time, never run time, so a yield
   discards nothing — a wait that never acquired the slot has compiled nothing —
-  and 300 is sized against GitHub's macOS concurrency rather than impatience.
+  and 300 is sized against the valve's dispatch capacity rather than impatience.
   Four things about it are easy to state wrongly and each is load-bearing:
   - **It is an optimisation, never a gate.** A refused precondition (dirty tree,
     no `gh`, no pushable ref) exits 78, names itself, and the run falls back to

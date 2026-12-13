@@ -137,9 +137,9 @@ def configured_slots(environ: Mapping[str, str] | None = None) -> int:
     """How many remote runs may be in flight at once.
 
     Unset or empty means the shipped default, so an untouched environment gets
-    the sizing the spec measured. An unreadable value is refused by name rather
-    than quietly falling back: silently sizing the pool differently from what
-    somebody asked for is how a stampede gets shipped.
+    the two tickets the spec sizes T against. An unreadable value is refused by
+    name rather than quietly falling back: silently sizing the pool differently
+    from what somebody asked for is how a stampede gets shipped.
 
     THE POOL IS ONLY AS AUTHORITATIVE AS THE VALUE EVERY LANE READS, and this
     setting is per-lane. A lane probes tickets 1..N for its own N, so a lane set

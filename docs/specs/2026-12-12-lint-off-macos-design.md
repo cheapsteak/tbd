@@ -415,19 +415,21 @@ The edits:
   - **`scripts/lint-daemon-layers.test.sh:20`** – "CI's `lint` job holds the check to that" names the pinned 3.9 in `Lint on Linux`.
   - **`scripts/check-swiftterm-gone.test.sh:7`** – "The `lint` job runs the check" names `Lint on Linux`.
   - **`scripts/lint-migrations.py:4`** – "Runs in the build-free `lint` CI job and the pre-push hook" names `Lint on Linux`.
-  - **`scripts/remote_verify.py`** – lines 6–7 say `test.yml` "spends two per run, so roughly two runs fit". That becomes one macOS job per run. Lines 46–47 list lint among the jobs the `test` job does not wait on; lint leaves that list.
+  - **`scripts/remote_verify.py`** – lines 6–7 say `test.yml` "spends two per run, so roughly two runs fit". That becomes one macOS job per run. Lines 46–47 list lint among the jobs the `test` job does not wait on; lint leaves that list. Line 29's "two-run allowance" becomes one of the account's five macOS slots. Line 139 says the default "gets the sizing the spec measured"; it gets the two tickets the valve's spec sizes T against. Line 877 gives a SwiftLint violation as the example of a red run whose tests all passed, and the message at 827 names lint among such failures; they name a red script harness and "another job".
+  - **`scripts/test.sh:212–215`** and **`scripts/test.test.sh:1884–1887`** – T=300 is "sized against remote capacity", against "a remote that sustains ~12 runs an hour". It is the valve's two dispatch tickets that sustain about 12 runs an hour, so each comment says T is sized against what those two tickets sustain.
   - **`scripts/remote-verify.sh:34`** and **`scripts/sweep-preflight-refs.sh:68`** – comments that count GitHub's allowance as two macOS jobs per `test.yml` run. Each names the account's five macOS slots, of which a `test.yml` run holds one.
   - **`scripts/test-remote-verify.py:697, 1091`** – comments that give a SwiftLint violation as the example of a red `test.yml` run whose tests all passed. `test.yml` runs no SwiftLint, so the example is a red script harness.
 - **Configuration:**
   - **`.swiftlint.yml:380`** – "This rule also holds it in the lint job and the pre-push hook" names `Lint on Linux`.
-  - **`.coderabbit.yaml:71`** – "`.github/workflows/test.yml` runs `swiftlint --strict` in the `lint` job" names `lint.yml` and `Lint on Linux`.
+  - **`.coderabbit.yaml:69–74`** – "CodeRabbit skips SwiftLint when a GitHub workflow already runs it, and `.github/workflows/test.yml` runs `swiftlint --strict` in the `lint` job". Whether CodeRabbit detects a SwiftLint that a workflow runs through `docker run` is not known, so the comment claims only what is: CI owns SwiftLint, which `Lint on Linux` runs from a pinned image, and a `tools.swiftlint` block would make the review bot appear to enforce a second, differently configured lint.
 - **The stacked-PRs skill, `.claude/skills/stacked-prs/SKILL.md:68`** – "Dispatch tests for upper PRs … The resulting check runs … do satisfy main's required checks (`claude-review`, `test`, `Lint`)". A session following that text would wait for a `Lint` the dispatch never produces. It must say:
-  - a dispatch of `test.yml` produces `test` only;
+  - of main's required checks, a dispatch of `test.yml` produces only `test`;
   - `Lint` comes from `lint.yml`, which runs on every pull request whatever its base, as `phone.yml` does, so an upper pull request gets `Lint` without a dispatch;
   - dispatch `lint.yml` (`gh workflow run lint.yml --ref <branch>`) only to re-run it, and such a dispatch always runs the macOS self-tests.
 
   The root `CLAUDE.md` (line 28) only points to the skill and repeats none of this.
 - **Living docs:**
+  - **`CLAUDE.md:53`** – the valve's "300 is sized against GitHub's macOS concurrency". T is sized against what the valve's two dispatch tickets sustain, so the sentence names the valve's dispatch capacity.
   - **`CLAUDE.md:142`** – the fence harness, "wired into the `lint` CI job — edit a guard, edit its case". It runs in `Lint macOS self-tests` when a pull request or a merge changes the fence's inputs, and nightly. "Edit a guard, edit its case" stays.
   - **`CLAUDE.md:207`** – "the dedicated `lint` CI job and the pre-push git hook, both invoking a Homebrew-installed `swiftlint --strict`". CI runs the pinned image, in `Lint on Linux`, and the hook runs Homebrew's.
   - **`CLAUDE.md:219, 225`** – the `lint` job they name becomes `Lint on Linux`.
@@ -436,7 +438,14 @@ The edits:
   - **`Tests/CLAUDE.md:211–212`** – the fence harness "runs in the `lint` CI job". It runs in `lint-macos` when a pull request or a merge changes the fence's inputs, and nightly.
   - **`docs/reclaim-build.md:117`** – "Both run in the `lint` job". Reclaim runs in `lint-macos`, sweep in `lint-linux`.
 - **Specs:**
-  - **`docs/specs/2026-08-16-remote-verification-valve-design.md:62–64, 83–85`** – the capacity model counts two macOS jobs per `test.yml` run, "roughly two concurrent runs". It becomes one job per run, and the passage on consolidating the two jobs ("if the two macOS jobs per run are ever consolidated") states the one-job case as the design, citing this spec. The valve's 300 s default is a separate decision and stays.
+  - **`docs/specs/2026-08-16-remote-verification-valve-design.md`** – the capacity model counts two macOS jobs per `test.yml` run, so "roughly two concurrent runs" fit (62–64) and the valve is "sized at about two lanes" (66–67). It becomes: the account's five macOS slots are shared by all of its CI, a `test.yml` run holds one, citing this spec, and the valve's two dispatch tickets take at most two of the five, leaving three to pull-request, push and scheduled CI. The passage on consolidating the two jobs (83–85) goes, because the one-job case is the design. The sentences that derive from two runs follow:
+    - **57** – "across both of its macOS jobs" drops the count.
+    - **121** – "a queue two runs wide" names GitHub's queue, five macOS jobs wide and shared.
+    - **124–132** – the heading and body say T is sized against what two tickets sustain, about twelve runs an hour, as measured.
+    - **338** – the `TBD_REMOTE_VERIFY_SLOTS` knob says that at 2 the valve's runs hold at most two of the five slots, and that T is sized against two tickets.
+    - **466** – "the two-run ceiling" names the remote ceiling.
+
+    N=2, the 300 s default and every other knob stay as they are.
   - **`docs/specs/2026-10-25-skip-swift-suite-for-non-code-prs-design.md:121`** – the rejected alternative "Gating Lint the same way – Lint takes about 3 minutes … A docs-only Lint skip would need a second, narrower rule for little gain". It must state that Lint has its own gate rather than this rule, citing this spec. Lint's macOS part reads a different set of files: the build, install and test tooling scripts its self-tests run. This rule's skip list would run those self-tests for every Swift change and skip them for script changes they cover.
   - **`docs/specs/2026-08-19-migration-identifier-scheme-design.md:126–129`** – "That job builds nothing — it runs on `macos-26`, installs swiftlint from Homebrew, and already carries … the Rust archive staleness check". The job still builds nothing and still carries that check, but on Linux, with SwiftLint from a pinned image, citing this spec.
   - **`docs/specs/2026-09-23-release-pipeline-design.md:388`** – the account's macOS slots are "shared with `test.yml`'s two per run". They are shared with `test.yml`'s one per run and with Lint's macOS self-tests on the runs that need them, citing this spec.

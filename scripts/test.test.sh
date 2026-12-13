@@ -1881,10 +1881,11 @@ test_the_run_root_claim_is_load_bearing() {
 # here, before the run starts, and refused with its own code and its own name.
 # ---------------------------------------------------------------------------
 
-# The spec's threshold, sized against remote capacity rather than impatience:
-# two hours of sampled contention put T=60 at ~28 trips an hour against a
-# remote that sustains ~12 runs an hour, while T=300 trips four or five times
-# and fires only on the tail the valve exists for.
+# The spec's threshold, sized against what the valve's two dispatch tickets
+# sustain rather than impatience: two hours of sampled contention put T=60 at
+# ~28 trips an hour against two tickets that sustain ~12 runs an hour, while
+# T=300 trips four or five times and fires only on the tail the valve exists
+# for.
 DEFAULT_YIELD_SECONDS=300
 
 # A fixture repository, so the wrapper's own relative `scripts/remote-verify.sh`

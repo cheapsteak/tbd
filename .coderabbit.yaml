@@ -66,10 +66,10 @@ reviews:
   # Add a `path_instructions` entry only for something genuinely review-specific
   # that does not belong in CLAUDE.md at all.
 
-  # No `tools.swiftlint` block on purpose. CodeRabbit skips SwiftLint when a
-  # GitHub workflow already runs it, and `.github/workflows/lint.yml` runs
-  # `swiftlint --strict` in the `Lint on Linux` job — so configuring it here
-  # would look like enforcement while adding no findings. CI owns SwiftLint. (The
+  # No `tools.swiftlint` block on purpose. CI owns SwiftLint: the
+  # `Lint on Linux` job in `.github/workflows/lint.yml` runs
+  # `swiftlint --strict` from a pinned image. A block here would make the review
+  # bot appear to enforce a second, differently configured lint. (The
   # `config_file` key would be redundant regardless: CodeRabbit auto-detects
   # `.swiftlint.yml`, and that key exists for configs named something else.)
 

@@ -211,15 +211,16 @@ wrapper's header.
 The wrapper's own guards are regression-tested by `scripts/test.test.sh`. CI
 runs it in `Lint macOS self-tests` when a pull request or a push to `main`
 changes one of that job's inputs, and nightly. It drives the symlink and
-ownership refusals on the fake home, the post-run mode-000 recheck, the fingerprint's seven arms (five
-roots, two of which are read twice), the preferences reclaim, its three
-refusals and its post-run settle, the holder sweep and the abandoned-run-root
-reconciler, and the shared-lock pin against fixture directories with a stub
-`swift`, so it takes ~11 s, builds nothing, and touches no real store. **Every
-case there is mutation-checked** — the assertion is shown going red against a
-deliberately weakened copy of the script. If you change a guard, change its
-case; if you add one, add a case. The guards were proven once by hand when
-they landed, and that is not a regression test.
+ownership refusals on the fake home, the post-run mode-000 recheck, the
+fingerprint's seven arms (five roots, two of which are read twice), the
+preferences reclaim, its three refusals and its post-run settle, the holder
+sweep and the abandoned-run-root reconciler, and the shared-lock pin against
+fixture directories with a stub `swift`, so it takes ~11 s, builds nothing,
+and touches no real store. **Every case there is mutation-checked** — the
+assertion is shown going red against a deliberately weakened copy of the
+script. If you change a guard, change its case; if you add one, add a case.
+The guards were proven once by hand when they landed, and that is not a
+regression test.
 
 ## Test tiers
 
