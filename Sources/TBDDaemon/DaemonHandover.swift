@@ -55,7 +55,8 @@ public enum HandoverDecision: Equatable, Sendable {
         isLiveDaemon: (pid_t) -> Bool
     ) -> HandoverDecision {
         // Nobody live owns the pid file: start, whatever the variable says. A
-        // stale file was already removed by `PIDFile.cleanupIfStale`, so a
+        // stale file was already removed by `PIDFile.cleanupIfStale`, which
+        // `PIDFileGate.pass` runs under its lock before it decides, so a
         // handover aimed at a daemon that died before the successor launched
         // lands here and is simply an ordinary start.
         guard let existing = pidFileContents, isLiveDaemon(existing) else {
@@ -364,11 +365,12 @@ public struct HandoverClaim: Sendable {
     /// process is about to exit. So the worst case is a pid file naming a pid
     /// that is dead or dying, which is exactly the stale-pid case the rest of
     /// the system already reconciles: `PIDFile.cleanupIfStale` removes a file
-    /// whose pid is not a live `TBDDaemon` (called at the top of
-    /// `Daemon.start()`), and the app's poller spawns a fresh daemon from the
-    /// installed bundle whenever the pid file names no live daemon
-    /// (`startDaemonAndConnect` in `Sources/TBDApp/AppState.swift`). The cost of
-    /// the failure is a delayed recovery, not a corrupted one.
+    /// whose pid is not a live `TBDDaemon` (the pid-file gate,
+    /// `PIDFileGate.pass`, runs it before every start decides), and the app's
+    /// poller spawns a fresh daemon from the installed bundle whenever the pid
+    /// file names no live daemon (`startDaemonAndConnect` in
+    /// `Sources/TBDApp/AppState.swift`). The cost of the failure is a delayed
+    /// recovery, not a corrupted one.
     ///
     /// Returns whether the claim was restored.
     private func restoreClaim(to predecessor: pid_t) async -> Bool {

@@ -120,9 +120,9 @@ struct DaemonHandoverTests {
     }
 
     /// A handover aimed at a daemon that died before the successor launched.
-    /// `PIDFile.cleanupIfStale` has already removed the stale file by the time
-    /// the gate runs, so this is an ordinary start — not a take-over of a
-    /// process that is no longer there.
+    /// `PIDFileGate.pass` has already removed the stale file, through
+    /// `PIDFile.cleanupIfStale`, by the time it decides, so this is an ordinary
+    /// start — not a take-over of a process that is no longer there.
     @Test("a handover pid that is no longer a live daemon starts normally")
     func deadPredecessorStartsNormally() {
         #expect(
@@ -402,8 +402,9 @@ struct DaemonHandoverTests {
     /// It is also not a two-writer hazard, which is why the successor still
     /// exits rather than pressing on: `SIGKILL` cannot be caught, so a pid still
     /// present after it is in an uninterruptible wait rather than serving, and a
-    /// file naming a dying pid is the ordinary stale-pid case that
-    /// `PIDFile.cleanupIfStale` and the app's daemon poller already reconcile.
+    /// file naming a dying pid is the ordinary stale-pid case that the pid-file
+    /// gate's `PIDFile.cleanupIfStale` and the app's daemon poller already
+    /// reconcile.
     @Test("a write-back that never lands is reported, not swallowed")
     func writeBackFailureIsReported() async throws {
         let run = try await runSurvivingTakeOver(

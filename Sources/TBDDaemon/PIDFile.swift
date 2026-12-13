@@ -63,6 +63,10 @@ public struct PIDFile: Sendable {
 
     /// Remove a stale pid file. **The socket file is deliberately left alone.**
     ///
+    /// Its caller is the single-instance gate: `PIDFileGate.pass` runs it under
+    /// the gate's lock, with the gate's liveness check, before it reads the
+    /// file and decides. That is step 2 of `Daemon.start()`.
+    ///
     /// What removing it here can cost is a live daemon's rendezvous. A pid file
     /// reads as stale whenever the pid it names is not a live `TBDDaemon`, and
     /// a successor daemon writes its pid file (step 4 of `Daemon.start()`) well
@@ -73,7 +77,7 @@ public struct PIDFile: Sendable {
     /// What it buys, against that, is bounded. The only thing that needs the
     /// rendezvous path free is `bind(2)`, and `SocketServer.start()` clears the
     /// path itself immediately before binding — but this runs at step 2 of
-    /// `Daemon.start()` and that bind is hundreds of lines later, with plenty
+    /// `Daemon.start()`, and that bind is hundreds of lines later, with plenty
     /// of `throw`s in between, so it is not true that the bind always
     /// eventually runs. A startup that fails first can leave a stale socket
     /// file behind.
@@ -83,8 +87,10 @@ public struct PIDFile: Sendable {
     /// unlinked live one silently strands a working daemon. Clearing the
     /// rendezvous path is the act of whoever is about to bind it, and of
     /// nobody else. See `SocketServer.unlinkSocketFile(ifStillIdentity:)`.
-    public func cleanupIfStale() {
-        if isStale() {
+    public func cleanupIfStale(
+        isLiveDaemon: (pid_t) -> Bool = { ProcessLiveness.isLiveNamedProcess(pid: $0, name: ProcessLiveness.daemonExecutableName) }
+    ) {
+        if isStale(isLiveDaemon: isLiveDaemon) {
             remove()
         }
     }

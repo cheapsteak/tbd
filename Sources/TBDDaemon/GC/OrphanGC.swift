@@ -156,8 +156,9 @@ public actor OrphanGC {
     /// phase, so an edit takes effect on the next sweep.
     private let gcKeepListPath: String
     /// The reconciler for TBD Server's launch residue and stale helper
-    /// versions. Its job arm runs only when a `launchctl` runner was injected,
-    /// which only `Daemon.swift` does, so no test reaches real launchd.
+    /// versions. Its job arm runs only when a `launchctl` runner was injected.
+    /// `Daemon.swift` passes the real one; tests pass a fake or none, so no
+    /// test reaches real launchd.
     private let launchHelperCollector: LaunchHelperCollector
 
     /// Production seam: an injected `lsofProvider` returns a non-optional
@@ -332,8 +333,9 @@ public actor OrphanGC {
     /// without touching disk or the DB, regardless of `gcEnabled`. When
     /// `gcEnabled` is `false` and `dryRun` is also `false`, the sweep does
     /// nothing at all — not even the `lsof` pass. When `lsof` fails, only the
-    /// notification prune and remote-session retention, which run before it,
-    /// take effect.
+    /// legs that run before it take effect: the notification prune,
+    /// remote-session retention, and TBD Server's launch residue and helper
+    /// versions.
     public func sweep(dryRun: Bool = false) async -> GCSweepResult {
         var planned: [String] = []
         var reaped = 0

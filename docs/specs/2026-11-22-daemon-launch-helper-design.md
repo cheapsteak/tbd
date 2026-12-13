@@ -303,14 +303,17 @@ A launcher falls back when no helper is installed at the path `--launch-mode` pr
   took it passes.
 
 `--launch` boots out the job and removes the launch directory before it exits. Unlike step 7, it
-does not wait for the job to finish. Nothing from a failed launch should keep running, and the
-launcher is about to start the daemon directly:
+does not wait for the job to finish, since the launcher is about to start the daemon directly. A
+bootout SIGTERMs only a `--job` still running. It ends neither a `--serve` nor a daemon that
+`--serve` spawned: `--serve` runs in a session of its own (`POSIX_SPAWN_SETSID`), and the job
+abandons its process group (`AbandonProcessGroup`), which is also what lets a successful launch's
+daemon outlive step 7's bootout.
 
-- **`--launch` took the claim:** no daemon can start from this launch, so a SIGTERM to a `--job`
-  still running ends nothing the sessions need.
-- **`--serve` took the claim and gave no result:** the bootout either ends a late spawn or comes
-  before it. A late daemon and the direct one then reach the pid-file gate one at a time, and its
-  lock lets exactly one past.
+- **`--launch` took the claim:** no daemon can start from this launch, so a `--serve` that runs
+  late finds the claim taken and exits without spawning anything.
+- **`--serve` took the claim and gave no result:** a daemon it spawns late keeps running, and so
+  does the launcher's direct one. Only the pid-file gate keeps them to one: they reach it one at a
+  time, and its lock lets exactly one past.
 
 The launcher logs the reason and launches the daemon directly, removing the inherited labels as
 any direct launch does and setting `TBD_LAUNCH_FALLBACK_REASON` in the daemon's environment. A failed helper launch therefore costs exactly today's exposure, and never leaves
@@ -365,13 +368,13 @@ launcher falls back to a direct launch. The next shell launch installs the versi
 ### Durable resources and their reconcilers
 
 - **launchd job registrations and launch directories.** `--launch` removes its own on success
-  and on failure, except a registration whose job is still running at step 7's deadline. A
-  `--launch` killed partway leaves both behind. `OrphanGC`, under `gcEnabled`,
-  boots out any job labelled `com.github.cheapsteak.tbd.daemon.` that is not running and whose
-  launch directory is older than `gcGraceSeconds`, then removes the directory. Each half is
-  judged on its own: a registration with no launch directory is booted out when it is not
-  running, and a launch directory with no registration is removed once it is older than
-  `gcGraceSeconds`.
+  and on failure, except a registration whose job is still running at step 7's deadline, or
+  whose bootout that deadline cuts off. A `--launch` killed partway leaves both behind.
+  `OrphanGC`, under `gcEnabled`, boots out any job labelled `com.github.cheapsteak.tbd.daemon.`
+  that is not running and whose launch directory is older than `gcGraceSeconds`, then removes
+  the directory. Each half is judged on its own: a registration with no launch directory is
+  booted out when it is not running, and a launch directory with no registration is removed once
+  it is older than `gcGraceSeconds`.
   - Booting out a finished job must leave `--serve` and the daemon running, and a live test
     proves it before this ships. If the test shows otherwise, nothing boots out finished jobs:
     they are inert and vanish at logout, and `OrphanGC` removes only the directories.

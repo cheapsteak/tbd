@@ -75,11 +75,9 @@ public struct PIDFileGate: Sendable {
             }
         }
 
-        // `PIDFile.cleanupIfStale`, with this gate's liveness check, so a test's injected one
-        // governs the cleanup as well as the decision.
-        if pidFile.isStale(isLiveDaemon: isLiveDaemon) {
-            pidFile.remove()
-        }
+        // With this gate's liveness check, so a test's injected one governs the cleanup as well
+        // as the decision.
+        pidFile.cleanupIfStale(isLiveDaemon: isLiveDaemon)
 
         let decision = HandoverDecision.decide(
             pidFileContents: pidFile.read(),

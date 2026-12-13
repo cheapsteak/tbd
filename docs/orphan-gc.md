@@ -394,17 +394,19 @@ A dry run plans every line without touching disk, as every leg does.
 TBD Server launches the daemon as a one-shot launchd job (design:
 [`docs/specs/2026-11-22-daemon-launch-helper-design.md`](specs/2026-11-22-daemon-launch-helper-design.md),
 "Durable resources and their reconcilers"). Each launch registers a job labelled
-`com.github.cheapsteak.tbd.daemon.<uuid>` and creates `~/tbd/helper/launches/<uuid>/`; `--launch`
-removes both itself, so only a `--launch` killed partway leaves them behind. Each installed helper
-version lives in `~/tbd/helper/<version>/`, and an install killed partway leaves an
-`~/tbd/helper/.install-*` temporary beside them. `OrphanGC` is the named reconciler for all of it
+`com.github.cheapsteak.tbd.daemon.<uuid>` and creates `~/tbd/helper/launches/<uuid>/`. `--launch`
+removes the directory itself and boots out the registration, so three things leave residue: a
+`--launch` killed partway leaves both, and a successful launch whose job is still running when its
+2-second finish wait ends, or whose bootout that wait cuts off, leaves the registration. Each
+installed helper version lives in `~/tbd/helper/<version>/`, and an install killed partway leaves
+an `~/tbd/helper/.install-*` temporary beside them. `OrphanGC` is the named reconciler for all of it
 (`LaunchHelperCollector`), under `gcEnabled` alone, with no soak flag of its own. The leg runs
 right after the notification prune, before the `lsof` gate, because launchd and the process table
 answer its questions and no live cwd does. It writes no reap record: a launch or an install
 recreates anything it removes. A dry run plans every line and touches neither disk nor launchd.
 
-**The job arm** runs only when the GC was built with a `launchctl` runner. The daemon passes one,
-bounded at 10 seconds; no test does, so no test reaches real launchd. The arm reads `launchctl list`
+**The job arm** runs only when the GC was built with a `launchctl` runner. The daemon passes the
+real one, bounded at 10 seconds; tests pass a fake or none, so no test reaches real launchd. The arm reads `launchctl list`
 once per sweep, and a listing that fails keeps everything (`KEEP launchctl-unavailable`). Only
 labels that start with `com.github.cheapsteak.tbd.daemon.` count, so the live tests'
 `com.github.cheapsteak.tbd.test.` jobs are never touched. A registration and its directory are each
@@ -442,7 +444,8 @@ the rest to `~/tbd/helper/.reclaim-<uuid>` (`REAP helper-version`), releases the
 removes the renamed directories. Before it removes each one, it unregisters the bundle an install
 registered at the version's old path, `~/tbd/helper/<version>/TBD Server.app`, with
 `lsregister -u`, so no LaunchServices record outlives the version. The daemon passes the GC an
-`lsregister` runner bounded at 10 seconds; no test does. A failed unregister is logged and the
+`lsregister` runner bounded at 10 seconds; tests pass a fake or none, so no test reaches the real
+one. A failed unregister is logged and the
 directory goes anyway, since a stale record is harmless. An `.install-*` temporary was never
 registered and is not unregistered. A `.reclaim-*` directory present when the arm starts is a killed
 pass's leftover and is removed (`REAP reclaim-leftover`). `versions.lock` itself is never removed, so

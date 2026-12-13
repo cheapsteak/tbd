@@ -5,7 +5,9 @@ import TBDKernel
 
 /// How `--serve`'s start ended.
 enum ServeStart: Equatable {
-    /// The daemon is running with this pid, and the pid has been reported.
+    /// The daemon is running with this pid. The pid has been reported where
+    /// that was possible: when its write fails the daemon runs unreported,
+    /// `--launch` gives up at its deadline, and the launcher falls back.
     case spawned(pid_t)
     /// `--launch` gave this launch up before `--serve` could claim it, so
     /// nothing was opened or spawned.
