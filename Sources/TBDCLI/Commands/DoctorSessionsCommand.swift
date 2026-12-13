@@ -641,6 +641,9 @@ struct SystemSessionsProbes: SessionsProbing {
     /// `route -n get default`, run through `BoundedRun`, which drains both
     /// streams while it runs and kills it at `limit`. A run cut off at the
     /// limit is no answer, and says so like any other failed lookup.
+    /// `BoundedRun` also cuts off a run whose caller is cancelled, which
+    /// doctor never does, and the reason states the limit in whole seconds,
+    /// which `routeLimit` is.
     static func routeLookup(
         executable: String = routeExecutable, limit: Duration = routeLimit,
         clock: any Clock<Duration> = ContinuousClock()
@@ -670,8 +673,10 @@ struct SystemSessionsProbes: SessionsProbing {
     ///
     /// Apple's `route get` exits 0 whether or not it finds a route, and says
     /// which only in what it prints. Nothing on stdout and exactly
-    /// `notInTable` on stderr is no default route; output with nothing on
-    /// stderr is the route. Every other run is no answer, with its reason: a
+    /// `notInTable` on stderr is no default route; stdout that is not UTF-8
+    /// arrives empty and counts as nothing here, which is safe because
+    /// route.c prints nothing to stdout before that error. Output with nothing
+    /// on stderr is the route. Every other run is no answer, with its reason: a
     /// kill, which reads as a status above 128, where none of `route`'s own
     /// exits reaches; a non-zero exit, which comes from a failure before the
     /// lookup, such as `EX_OSERR` (71) when the routing socket cannot be
