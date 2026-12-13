@@ -63,17 +63,17 @@ enum HelperSpawn {
             return .failure(failure)
         }
 
-        var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) }
-        argv.append(nil)
+        guard var argv = cStringVector([path] + arguments) else {
+            return .failure(copyFailure("arguments", path: path))
+        }
+        defer { for entry in argv { free(entry) } }
         // Sorted only so the environment reads the same in any diagnostic;
         // the child cannot observe the order.
         let entries: [String] = environment.map { "\($0.key)=\($0.value)" }.sorted()
-        var envp: [UnsafeMutablePointer<CChar>?] = entries.map { strdup($0) }
-        envp.append(nil)
-        defer {
-            for entry in argv { free(entry) }
-            for entry in envp { free(entry) }
+        guard var envp = cStringVector(entries) else {
+            return .failure(copyFailure("environment", path: path))
         }
+        defer { for entry in envp { free(entry) } }
 
         var pid: pid_t = 0
         let status = posix_spawn(&pid, path, &actions, &attributes, &argv, &envp)
@@ -81,6 +81,31 @@ enum HelperSpawn {
             return .failure(HelperSpawnFailure(reason: "posix_spawn \(path) failed: \(String(cString: strerror(status)))"))
         }
         return .success(pid)
+    }
+
+    /// `strings` as a C vector, each one copied by `duplicate` and the whole
+    /// ended by nil, as `posix_spawn` takes argv and envp; nil when any copy
+    /// fails, having handed every copy already made to `release`.
+    ///
+    /// A failed `strdup` would otherwise put its nil inside the vector, and
+    /// `posix_spawn` would read that as the end: the child would start with
+    /// arguments or environment silently cut short.
+    static func cStringVector(
+        _ strings: [String],
+        duplicate: (String) -> UnsafeMutablePointer<CChar>? = { strdup($0) },
+        release: (UnsafeMutablePointer<CChar>) -> Void = { free($0) }
+    ) -> [UnsafeMutablePointer<CChar>?]? {
+        var vector: [UnsafeMutablePointer<CChar>?] = []
+        vector.reserveCapacity(strings.count + 1)
+        for string in strings {
+            guard let copy = duplicate(string) else {
+                for case let made? in vector { release(made) }
+                return nil
+            }
+            vector.append(copy)
+        }
+        vector.append(nil)
+        return vector
     }
 
     // MARK: - Private
@@ -135,6 +160,11 @@ enum HelperSpawn {
         let code = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         guard code == 0 else { return callFailure("posix_spawn_file_actions_addopen", code) }
         return nil
+    }
+
+    /// `strdup` fails only for want of memory.
+    private static func copyFailure(_ what: String, path: String) -> HelperSpawnFailure {
+        HelperSpawnFailure(reason: "could not copy the \(what) for \(path): \(String(cString: strerror(ENOMEM)))")
     }
 
     private static func callFailure(_ call: String, _ code: Int32) -> HelperSpawnFailure {
