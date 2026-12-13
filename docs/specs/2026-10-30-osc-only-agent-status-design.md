@@ -162,25 +162,35 @@ row and `msg` must not reach `state.db`:
 hook already reports the sign-in failure as an error notification.
 
 The notification is stamped with the waiting terminal, and the store marks it
-read when that terminal's wait ends: whenever one of its column writes commits
-a value other than `.waitingForUser` — the agent went back to work, finished,
-went idle, sent a bare `clear`, or its child exited. An unread
-`.attentionNeeded` notification is what puts the attention glyph on a sidebar
-row the user is not looking at, so a banner left unread would keep that glyph
-up on a session that no longer waits for anything. The retraction keys on the
-value written, not the value it replaced, so a wait another writer ended first
-is retracted at the store's next write. A write from one wait to another
-(permission to question) neither raises nor retracts. Because the store's two
-ingest paths interleave, a write that ends the wait can commit while the
-banner is still being inserted, and its retraction then finds nothing; so
-once the insert returns, the store retracts again if the latest value it
-wrote is no longer a wait. The retraction matches the fixed texts above as
-well as the terminal, because other producers post `.attentionNeeded`
-notifications stamped with the same terminal — a failed auto-resume, an
-auto-continue that gave up, an undeliverable queued prompt — and those stay
-unread until their worktree is selected. No delta announces the retraction:
-the app replaces its unread summary from `notifications.list` on its
-two-second poll.
+read when that terminal's wait ends. The store asks for the retraction after
+each of its column writes that leaves a value other than `.waitingForUser`
+standing — the agent went back to work, finished, went idle, sent a bare
+`clear`, or its child exited — whether the write changed the row or found the
+value already there, and once more right after inserting a banner. A write
+from one wait to another (permission to question) neither raises nor
+retracts. An unread `.attentionNeeded` notification is what puts the attention
+glyph on a sidebar row the user is not looking at, so a banner left unread
+would keep that glyph up on a session that no longer waits for anything.
+
+The retraction is one statement that reads the terminal's activity column
+itself and marks nothing while it holds `.waitingForUser`, so the decision
+rests on the row as it stands, not on what the asking write saw. The store has
+two ingest paths whose writes interleave, and the rule holds whatever order
+they finish in. A retraction that resumes after a newer wait committed leaves
+that wait's banner unread. A wait that a report or a child exit ended while its
+banner was still being inserted is caught by the retraction after the insert,
+which in the ordinary case, with the column still holding the wait, matches
+nothing. A wait another writer ended first, and a retraction a restart cut off
+after its write committed, are caught at the store's next write, which finds
+the column outside a wait. So an unread banner outlives its terminal's wait by
+at most one write of the store's.
+
+The retraction matches the fixed texts above as well as the terminal, because
+other producers post `.attentionNeeded` notifications stamped with the same
+terminal — a failed auto-resume, an auto-continue that gave up, an
+undeliverable queued prompt — and those stay unread until their worktree is
+selected. No delta announces it: the app replaces its unread summary from
+`notifications.list` on its two-second poll.
 
 The `PreToolUse:AskUserQuestion` hook raises its own banner, with the
 question's text, only on a session whose current incarnation is not reporting
@@ -424,10 +434,13 @@ Each branch of each new conditional gets a test.
   fixed text per agent and kind; no banner for `kind=auth`; no `msg` text in
   the notification row; stamped with the terminal; marked read when the
   terminal's column leaves the wait (working, done, idle, `clear`, child exit,
-  or after another writer ended the wait), including by a report that commits
-  while the banner is still being inserted, and not on a move from one wait to
-  another; another terminal's banner, an unstamped one, and another
-  producer's attention row on the same terminal stay unread.
+  or after another writer ended the wait), by a write that changed the row or
+  found the value already there, and by a report or child exit that lands
+  while the banner is still being inserted; not on a move from one wait to
+  another, and never while the terminal's column holds a wait, so a stale
+  retraction spares a newer wait's banner; another terminal's banner, an
+  unstamped one, and another producer's attention row on the same terminal
+  stay unread.
 - **Ledger** – an accepted report stamps it; a refused one does not.
 - **Probe** – answered on holder sessions in both readers with no gate; never
   on tmux; silent during snapshot replay.

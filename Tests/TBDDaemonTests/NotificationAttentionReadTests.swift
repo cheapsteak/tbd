@@ -104,15 +104,46 @@ import TBDShared
         #expect(try await f.unreadIDs(on: f.worktreeID) == [banner])
     }
 
+    /// The update reads the terminal's column itself: while the terminal
+    /// waits, its banner stays unread, and once the column holds anything
+    /// else the same call marks it read.
+    @Test(arguments: [TerminalActivityState.working, .idle, .unknown])
+    func aWaitingTerminalKeepsItsBannerUnread(after: TerminalActivityState) async throws {
+        let f = try await Fixture.make()
+        let terminal = try await f.db.terminals.create(
+            worktreeID: f.worktreeID, tmuxWindowID: "", tmuxPaneID: "",
+            kind: .claude, transport: .holder, sessionIncarnationID: UUID())
+        let banner = try await f.create(message: Self.permission, terminalID: terminal.id)
+        try await f.db.terminals.setActivityState(
+            id: terminal.id, activityState: .waitingForUser, source: .programStatus,
+            observedAt: Date(timeIntervalSince1970: 1))
+
+        let whileWaiting = try await f.db.notifications.markAttentionRead(
+            worktreeID: f.worktreeID, terminalID: terminal.id, messages: [Self.permission])
+        #expect(whileWaiting == 0)
+        #expect(try await f.unreadIDs(on: f.worktreeID) == [banner])
+
+        try await f.db.terminals.setActivityState(
+            id: terminal.id, activityState: after, source: .programStatus,
+            observedAt: Date(timeIntervalSince1970: 2))
+        let afterTheWait = try await f.db.notifications.markAttentionRead(
+            worktreeID: f.worktreeID, terminalID: terminal.id, messages: [Self.permission])
+        #expect(afterTheWait == 1)
+        #expect(try await f.unreadIDs(on: f.worktreeID).isEmpty)
+    }
+
     /// The retraction runs on every write that leaves a wait, across every
     /// agent, so it searches the worktree's unread rows through the partial
-    /// index rather than scanning the table.
+    /// index, and finds the terminal's row by its key, rather than scanning
+    /// either table.
     @Test func searchesThroughTheUnreadIndex() async throws {
         let db = try TBDDatabase(inMemory: true)
         let messages = ProgramStatusAttention.messages
+        let terminalID = UUID().uuidString
         let arguments = StatementArguments(
-            [UUID().uuidString, UUID().uuidString, NotificationType.attentionNeeded.rawValue]
-                + messages)
+            [UUID().uuidString, terminalID, NotificationType.attentionNeeded.rawValue]
+                + messages
+                + [terminalID, TerminalActivityState.waitingForUser.rawValue])
 
         let details = try await db.writerForTests.write { connection in
             try Row.fetchAll(
@@ -125,5 +156,8 @@ import TBDShared
         #expect(
             details.contains { $0.contains("USING INDEX idx_notification_unread_worktree") },
             "the retraction does not use the unread index: \(details)")
+        #expect(
+            !details.contains { $0.hasPrefix("SCAN ") },
+            "the retraction scans a table: \(details)")
     }
 }

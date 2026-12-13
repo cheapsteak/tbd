@@ -115,7 +115,7 @@ public struct ProgramStatusEffects: Sendable {
     public let raiseAttention: @Sendable (
         _ worktreeID: UUID, _ terminalID: UUID, _ message: String) async -> Void
     /// Mark read the banners this store raised for the terminal and that are
-    /// still unread: its wait has ended.
+    /// still unread, unless the terminal's column holds a wait right now.
     public let retractAttention: @Sendable (_ worktreeID: UUID, _ terminalID: UUID) async -> Void
     public let recordAgentEvent: @Sendable (_ terminalID: UUID, _ worktreeID: UUID, _ at: Date) async -> Void
 

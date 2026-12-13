@@ -1004,9 +1004,11 @@ import TestSupport
         #expect(unread == [neighbourBanner.id, responseComplete.id, unstamped.id, otherProducer.id])
     }
 
-    /// The store asks for a retraction on every committed write that leaves
-    /// the column outside a wait, and for nothing on a write that moves from
-    /// one wait to another or on a report that writes nothing.
+    /// The store asks for a retraction on every write that leaves the column
+    /// outside a wait, and right after raising a banner, where the column
+    /// still holds the wait and the update spares the banner. It asks for
+    /// nothing on a write that moves from one wait to another or on a report
+    /// that writes nothing.
     @Test func theStoreRetractsOnEveryWriteThatLeavesAWait() async throws {
         let h = try await Harness.make()
         let terminal = try await h.terminal()
@@ -1020,26 +1022,28 @@ import TestSupport
         await send("state=blocked:app=claude-code:kind=permission", at: 1)
         #expect(recorder.recorded == [
             .raise(terminalID: terminal.id, message: "Claude needs your permission"),
+            .retract(terminalID: terminal.id),
         ])
+        #expect(try await h.attentionNotifications().count == 1)
 
         // Wait to wait: the column is rewritten, and the banner stands.
         await send("state=blocked:app=claude-code:kind=question", at: 2)
         #expect(try await h.row(terminal).awaitingInputReason?.programStatusBlock?.kind == .question)
-        #expect(recorder.recorded.count == 1)
+        #expect(recorder.recorded.count == 2)
         #expect(try await h.attentionNotifications().count == 1)
 
         await send("state=working:app=claude-code", at: 3)
         #expect(recorder.recorded.last == .retract(terminalID: terminal.id))
-        #expect(recorder.recorded.count == 2)
+        #expect(recorder.recorded.count == 3)
         #expect(try await h.attentionNotifications().isEmpty)
 
         // The same value again writes nothing, so nothing is retracted.
         await send("state=working:app=claude-code", at: 4)
-        #expect(recorder.recorded.count == 2)
+        #expect(recorder.recorded.count == 3)
 
         // A later write out of a wait still asks; the update matches no row.
         await send("state=idle:app=claude-code", at: 5)
-        #expect(recorder.recorded.count == 3)
+        #expect(recorder.recorded.count == 4)
         #expect(recorder.recorded.last == .retract(terminalID: terminal.id))
     }
 
@@ -1095,6 +1099,108 @@ import TestSupport
         #expect(await first.value == .accepted)
 
         #expect(try await h.row(terminal).activityState == .working)
+        #expect(try await h.everyAttentionNotification().map(\.read) == [true])
+    }
+
+    /// A restart can fall between an idle write's commit and its retraction,
+    /// leaving the banner unread over an idle column. The fresh store's next
+    /// idle report finds the value already there, so its write changes
+    /// nothing, and it still marks the banner read.
+    @Test func anUnchangedIdleWriteRetractsABannerARestartLeftUnread() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+        _ = try await h.db.terminals.applyProgramStatusActivity(
+            id: terminal.id, scope: .incarnation(terminal.sessionIncarnationID),
+            activityState: .idle, awaitingInputReason: nil, observedAt: Self.at(2))
+        let banner = try await h.db.notifications.create(
+            worktreeID: h.worktreeID, type: .attentionNeeded,
+            message: "Claude needs your permission", terminalID: terminal.id)
+
+        #expect(await ingest(h, terminal, "state=idle:app=claude-code", at: 3) == .accepted)
+
+        // The write found the value standing: `activityStateObservedAt` keeps
+        // the earlier stamp only when nothing about the value changed.
+        let row = try await h.row(terminal)
+        #expect(row.activityState == .idle)
+        #expect(row.activityStateObservedAt == Self.at(2))
+        #expect(row.activityStateOrderObservedAt == Self.at(3))
+        #expect(try await h.everyAttentionNotification().map(\.id) == [banner.id])
+        #expect(try await h.attentionNotifications().isEmpty)
+    }
+
+    /// A working report whose write committed can resume after a newer
+    /// blocked report has written its wait and raised its banner. The older
+    /// report's retraction then runs against a terminal that is waiting
+    /// again, and leaves the new banner unread.
+    @Test func aStaleRetractionLeavesANewerWaitsBannerUnread() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+        let real = ProgramStatusEffects.live(
+            db: h.db, subscriptions: h.subscriptions, ledger: h.ledger)
+        let gate = FirstCallGate()
+        let store = h.store(effects: ProgramStatusEffects(
+            writeColumns: { write in
+                let outcome = await real.writeColumns(write)
+                await gate.pass()
+                return outcome
+            },
+            raiseAttention: real.raiseAttention,
+            retractAttention: real.retractAttention,
+            recordAgentEvent: real.recordAgentEvent))
+
+        let working = Self.inbound(terminal, "state=working:app=claude-code", at: 1)
+        let first = Task { await store.ingest(working) }
+        let deadline = TestDeadlines.saturatedPass
+        let reached = await pollUntilTrue(timeout: deadline) { @Sendable in gate.hasArrived }
+        if reached == .timedOut {
+            Issue.record(BoundedWaitTimeout(
+                what: "the working report's column write to commit", observed: nil,
+                deadline: deadline))
+        }
+        #expect(try await h.row(terminal).activityState == .working)
+        #expect(await store.ingest(Self.inbound(
+            terminal, "state=blocked:app=claude-code:kind=permission", at: 2)) == .accepted)
+        #expect(try await h.attentionNotifications().count == 1)
+        gate.release()
+        #expect(await first.value == .accepted)
+
+        #expect(try await h.row(terminal).activityState == .waitingForUser)
+        #expect(try await h.attentionNotifications().count == 1)
+    }
+
+    /// The child can exit while the banner for its wait is still being
+    /// inserted. The exit's own retraction runs before the banner exists; the
+    /// one that follows the insert marks it read.
+    @Test func aChildExitDuringTheBannerInsertLeavesTheBannerRead() async throws {
+        let h = try await Harness.make()
+        let terminal = try await h.terminal()
+        let real = ProgramStatusEffects.live(
+            db: h.db, subscriptions: h.subscriptions, ledger: h.ledger)
+        let gate = FirstCallGate()
+        let store = h.store(effects: ProgramStatusEffects(
+            writeColumns: real.writeColumns,
+            raiseAttention: { worktreeID, terminalID, message in
+                await gate.pass()
+                await real.raiseAttention(worktreeID, terminalID, message)
+            },
+            retractAttention: real.retractAttention,
+            recordAgentEvent: real.recordAgentEvent))
+
+        let blocked = Self.inbound(terminal, "state=blocked:app=claude-code:kind=permission", at: 1)
+        let first = Task { await store.ingest(blocked) }
+        let deadline = TestDeadlines.saturatedPass
+        let reached = await pollUntilTrue(timeout: deadline) { @Sendable in gate.hasArrived }
+        if reached == .timedOut {
+            Issue.record(BoundedWaitTimeout(
+                what: "the blocked report to start raising its banner", observed: nil,
+                deadline: deadline))
+        }
+        await store.drop(terminalID: terminal.id, reason: .childExited)
+        #expect(try await h.row(terminal).activityState == .unknown)
+        gate.release()
+        #expect(await first.value == .accepted)
+
+        #expect(try await h.row(terminal).activityState == .unknown)
         #expect(try await h.everyAttentionNotification().map(\.read) == [true])
     }
 

@@ -118,17 +118,19 @@ public struct NotificationStore: Sendable {
     /// `worktreeID = ? AND read = 0` is what lets SQLite answer through the
     /// partial index `idx_notification_unread_worktree`, as `markReadSQL`
     /// does, so the common call, which matches nothing, reads only the
-    /// worktree's unread rows.
+    /// worktree's unread rows. The terminal's row is looked up by its key.
     static func markAttentionReadSQL(messageCount: Int) -> String {
         """
         UPDATE notification SET read = 1 \
         WHERE worktreeID = ? AND read = 0 AND terminalID = ? AND type = ? \
-        AND message IN (\(databaseQuestionMarks(count: messageCount)))
+        AND message IN (\(databaseQuestionMarks(count: messageCount))) \
+        AND NOT EXISTS (SELECT 1 FROM terminal WHERE id = ? AND activityState = ?)
         """
     }
 
     /// Mark read the unread `.attentionNeeded` notifications on `worktreeID`
-    /// stamped with `terminalID` whose message is one of `messages`, and
+    /// stamped with `terminalID` whose message is one of `messages`, unless
+    /// the terminal's activity column holds `.waitingForUser` right now, and
     /// return how many changed.
     ///
     /// The terminal and the messages together pick out one producer's rows.
@@ -136,6 +138,12 @@ public struct NotificationStore: Sendable {
     /// the stale-account and balancing-fallback alerts, and some stamped with
     /// the same terminal, such as a failed auto-resume. Those stay unread
     /// until their worktree is selected.
+    ///
+    /// The column is read in the same statement, so the caller's view of it
+    /// does not matter: a retraction asked for by a write that a newer wait
+    /// has since overtaken leaves that wait's banner unread, and one asked
+    /// for while the terminal waits for nothing marks the banner read
+    /// whatever wrote the column. A terminal with no row waits for nothing.
     @discardableResult
     public func markAttentionRead(
         worktreeID: UUID, terminalID: UUID, messages: [String]
@@ -143,7 +151,8 @@ public struct NotificationStore: Sendable {
         guard !messages.isEmpty else { return 0 }
         let arguments = StatementArguments(
             [worktreeID.uuidString, terminalID.uuidString, NotificationType.attentionNeeded.rawValue]
-                + messages)
+                + messages
+                + [terminalID.uuidString, TerminalActivityState.waitingForUser.rawValue])
         return try await writer.write { db in
             try db.execute(
                 sql: Self.markAttentionReadSQL(messageCount: messages.count),

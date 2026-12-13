@@ -395,7 +395,17 @@ public actor ProgramStatusStore {
                 let outcome = await writeColumn(ProgramStatusColumnWrite(
                     terminalID: terminalID, value: columnValue,
                     scope: .incarnation(incarnationID), observedAt: inbound.observedAt))
-                if case .written(let previous) = outcome {
+                // Any value but a wait, standing in the row once the write is
+                // done, means the terminal waits for nothing, so its banner is
+                // marked read: an unread one keeps the sidebar's attention
+                // glyph up. That holds when the write found the value already
+                // there, too (`.unchanged`): an earlier write committed it,
+                // perhaps just before a restart cut off its retraction. The
+                // update reads the terminal's column itself and spares the
+                // banner while it holds a wait, so a retraction resuming after
+                // a newer wait committed leaves that wait's banner unread.
+                switch outcome {
+                case .written(let previous):
                     if let block = columnValue.block {
                         // The banner keys on the committed transition into a
                         // wait, not on this store's memory, so a store that
@@ -409,15 +419,14 @@ public actor ProgramStatusStore {
                                     app: expectedApp, block: block))
                         }
                     } else {
-                        // Any other value ends the wait, so the terminal's
-                        // banner is marked read: an unread one keeps the
-                        // sidebar's attention glyph up on a session that waits
-                        // for nothing. Keyed on the value written, not the one
-                        // replaced, so a wait another writer ended first is
-                        // retracted here too. With no banner unread the update
-                        // matches no row.
                         await effects.retractAttention(terminal.worktreeID, terminalID)
                     }
+                case .unchanged:
+                    if columnValue.block == nil {
+                        await effects.retractAttention(terminal.worktreeID, terminalID)
+                    }
+                case .refused:
+                    break
                 }
             }
         }
@@ -537,8 +546,9 @@ public actor ProgramStatusStore {
             scope: .anyLiveIncarnation, observedAt: droppedNow,
             source: .processLiveness))
         // An agent that exited waits for nothing: like every other write that
-        // leaves a wait, this one marks the terminal's banner read.
-        if case .written = outcome, let row {
+        // leaves a value other than a wait standing, changed or found, this
+        // one marks the terminal's banner read.
+        if outcome != .refused, let row {
             await effects.retractAttention(row.worktreeID, terminalID)
         }
     }
@@ -661,19 +671,16 @@ public actor ProgramStatusStore {
         return outcome
     }
 
-    /// Raise the banner, then retract it at once if a write that ended the
-    /// wait committed while the insert was suspended. That write's own
-    /// retraction ran before the banner existed and matched nothing: a report
-    /// the app forwards reaches `ingest` beside the daemon's own reader, so
-    /// the two interleave here. The memo names the value the latest finished
-    /// write left. While a later write is still in flight the memo is empty,
-    /// and that write retracts for itself once it commits, after the insert.
+    /// Raise the banner, then run the retraction once the insert has
+    /// returned. The retraction marks nothing while the terminal's column
+    /// holds a wait, so in the ordinary case, with the column still holding
+    /// the wait just committed, it matches no row. A writer that ended the
+    /// wait while the insert was suspended — a report on the other ingest
+    /// path, or a child exit — ran its own retraction before the banner
+    /// existed, and this one marks that banner read.
     private func raiseAttention(worktreeID: UUID, terminalID: UUID, message: String) async {
         await effects.raiseAttention(worktreeID, terminalID, message)
-        // Re-read after the await (actor reentrancy).
-        if let latest = written[terminalID], latest.value.block == nil {
-            await effects.retractAttention(worktreeID, terminalID)
-        }
+        await effects.retractAttention(worktreeID, terminalID)
     }
 
     private func recordEnded(_ incarnationID: UUID?, terminalID: UUID) {
@@ -765,9 +772,11 @@ extension ProgramStatusEffects {
     ///   dropped.
     /// - `retractAttention` marks read the terminal's unread `.attentionNeeded`
     ///   notifications that carry one of `ProgramStatusAttention.messages`,
-    ///   leaving other producers' rows alone; a failed update is logged and
-    ///   dropped. It broadcasts nothing: the app replaces its unread summary
-    ///   from `notifications.list` on its poll.
+    ///   leaving other producers' rows alone, in one statement that also
+    ///   checks the terminal's column and marks nothing while it holds
+    ///   `.waitingForUser`; a failed update is logged and dropped. It
+    ///   broadcasts nothing: the app replaces its unread summary from
+    ///   `notifications.list` on its poll.
     /// - `recordAgentEvent` stamps `ledger`.
     public static func live(
         db: TBDDatabase,
