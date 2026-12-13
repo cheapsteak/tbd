@@ -22,12 +22,16 @@ Design: [`specs/2026-11-22-daemon-launch-helper-design.md`](specs/2026-11-22-dae
 
 ```bash
 tbd config set daemon-launch-helper on
-tbd update            # or scripts/restart.sh, in a checkout
+scripts/restart.sh    # in a checkout; or a tbd update that installs a build
 ```
 
 The flag takes effect at the next daemon launch and never moves a running daemon, so the second
-command launches one. Then grant TBD Server the permissions below, and check the result with
-`tbd doctor sessions`.
+command launches one. `tbd update` launches a daemon only when it installs a build: when the
+running build is already the newest, it installs nothing and the daemon keeps running. In that
+case, with the TBD app running, stop the daemon with `kill "$(cat ~/tbd/tbdd.pid)"`, and the app
+launches a new one through TBD Server within a few seconds. Sessions keep running in their pty
+holders, and the new daemon adopts them. Then grant TBD Server the permissions below, and check
+the result with `tbd doctor sessions`.
 
 Every `tbd update` that installs a build, and every `scripts/restart.sh` that restarts the daemon,
 installs TBD Server first, whatever the flag says. Each helper version is installed once, at
@@ -216,7 +220,7 @@ processes need no reconciler: each runs only while another process in its coalit
 tbd config set daemon-launch-helper off
 ```
 
-This too takes effect at the next daemon launch; `tbd update` or `scripts/restart.sh` launches one
-now. Sessions already under TBD Server keep its coalition, and its protection, until they end.
-Sessions the new daemon starts join the coalition of whatever launched it. TBD Server stays
-installed, since every update installs it whatever the flag says.
+This too takes effect at the next daemon launch; `scripts/restart.sh`, or a `tbd update` that
+installs a build, launches one now. Sessions already under TBD Server keep its coalition, and its
+protection, until they end. Sessions the new daemon starts join the coalition of whatever launched
+it. TBD Server stays installed, since every update installs it whatever the flag says.

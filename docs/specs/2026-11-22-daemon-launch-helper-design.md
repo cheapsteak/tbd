@@ -585,9 +585,10 @@ are recorded in the implementing PR.
 
 ## Rollout
 
-**Soak.** Enable with `tbd config set daemon-launch-helper on`, then `scripts/restart.sh` or
-`tbd update`. Run these checks on macOS 27 and record each result in this spec. A session started
-before the restart stays in the old coalition, and a quit check can kill it. So before each quit,
+**Soak.** Enable with `tbd config set daemon-launch-helper on`, then `scripts/restart.sh` or a
+`tbd update` that installs a build. Run these checks on macOS 27 and record each result in this
+spec. A session started before the restart stays in the old coalition, and a quit check can kill
+it. So before each quit,
 `tbd doctor sessions` must report every live session protected, not only the ones under test.
 Park and wake, or end, each session it reports exposed.
 
