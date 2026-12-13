@@ -16,16 +16,18 @@ struct DoctorSessionsCommand: AsyncParsableCommand {
         Reports how the running daemon was launched (through TBD Server or
         directly), the resource coalition of the daemon and of every live
         session's holder, and whether each holder is protected: a TBD Server
-        is in its coalition and no GUI app is. An exposed session ends when the
-        app it shares a coalition with quits. When the daemon was launched
-        through TBD Server, park and wake an exposed session to move it under
-        the current daemon; when it was launched directly, no session it starts
-        is protected, and the report says how to turn protection on.
+        is in its coalition and no running application is. An exposed session
+        ends when the app it shares a coalition with quits. When the daemon was
+        launched through TBD Server, the report says how to move each exposed
+        session under the current daemon, which depends on its tab; when it was
+        launched directly, no session it starts is protected, and the report
+        says how to turn protection on.
 
-        It also reports this process's responsible process, whether ~/Documents
-        and ~/Desktop can be listed, and whether a TCP connect to the default
-        gateway is allowed. Those answers describe the context doctor runs in,
-        so run it in a TBD tab to learn what your sessions can reach.
+        It also reports this process's responsible process, whether ~/Documents,
+        ~/Desktop and ~/Downloads can be listed, and whether a TCP connect to
+        the default gateway is allowed. Those answers describe the context
+        doctor runs in, so run it in a TBD tab to learn what your sessions can
+        reach.
         """
     )
 
@@ -58,7 +60,7 @@ struct DoctorSessionsCommand: AsyncParsableCommand {
             status: status,
             daemonPID: DoctorSessions.daemonPID(environment: ProcessInfo.processInfo.environment),
             terminals: terminals,
-            probes: SystemSessionsProbes()
+            probes: SystemSessionsProbes(runningApplications: await RunningApplications.read())
         )
         print(SessionsDiagnosisReport.render(diagnosis))
     }
@@ -72,19 +74,55 @@ struct CoalitionMember: Equatable {
     let coalition: UInt64?
 }
 
-/// Who else shares a coalition: whether any TBD Server `--serve` does, and the GUI apps that do.
+/// Who else shares a coalition: whether any TBD Server `--serve` does, and the
+/// GUI apps that do. `apps` is nil when LaunchServices' list of running
+/// applications could not be read, so no member could be told apart.
 struct CoalitionCompany: Equatable {
     let hasServe: Bool
-    let apps: [String]
+    let apps: [String]?
+}
+
+/// A member of a coalition: its pid and the path of its executable.
+struct CoalitionProcess: Equatable {
+    let pid: Int32
+    let executablePath: String
+}
+
+/// How an exposed session moves under the current daemon, by its tab. A wake
+/// spawns a new holder under the current daemon, so every move that ends in a
+/// wake works; a tab nothing can resume cannot move.
+enum SessionMove: Equatable {
+    /// A Claude tab a manual park accepts: park and wake it.
+    case parkAndWake
+    /// A Claude tab mid-turn or with a permission prompt up, which a park
+    /// refuses until it is idle.
+    case parkAndWakeWhenIdle
+    /// A Codex tab with a session to resume. It has no manual park, but
+    /// exiting Codex parks it, and a wake resumes it.
+    case exitAndWake
+    /// A shell, or an agent tab with no session to resume.
+    case closeAndReopen
+
+    /// The move a live session's tab allows, by the rules the park and the
+    /// wake themselves follow (`Terminal.isManuallyHibernatable`,
+    /// `Terminal.hasRecoverableAgentSession`).
+    static func of(_ terminal: Terminal) -> SessionMove {
+        if terminal.isManuallyHibernatable() { return .parkAndWake }
+        if terminal.isClaudeResumable { return .parkAndWakeWhenIdle }
+        if terminal.hasRecoverableAgentSession { return .exitAndWake }
+        return .closeAndReopen
+    }
 }
 
 /// One live session's holder and its coalition's company; `company` is nil
-/// when the coalition, or the process listing, could not be read.
+/// when the coalition, or the process listing, could not be read. `move` says
+/// how the session can move under the current daemon if it is exposed.
 struct HolderPlacement: Equatable {
     let terminalID: UUID
     let label: String?
     let holder: CoalitionMember
     let company: CoalitionCompany?
+    var move: SessionMove = .parkAndWake
 }
 
 enum FolderAccess: Equatable {
@@ -117,7 +155,7 @@ enum ConnectOutcome: Equatable {
 enum HolderExposure: Equatable {
     case protected
     case exposed(String)
-    case unknown
+    case unknown(String)
 }
 
 struct SessionsDiagnosis: Equatable {
@@ -128,7 +166,7 @@ struct SessionsDiagnosis: Equatable {
     var holders: [HolderPlacement]
     /// "TBD Server (pid 4242)"; nil renders "unknown".
     var responsibleProcess: String?
-    /// "~/Documents", then "~/Desktop".
+    /// "~/Documents", "~/Desktop", then "~/Downloads".
     var folders: [FolderReach]
     var localNetwork: LocalNetworkAccess
     /// A `--serve` shares doctor's own coalition, so its privacy answers are
@@ -140,17 +178,22 @@ struct SessionsDiagnosis: Equatable {
 
 enum SessionsDiagnosisReport {
     /// A holder is protected when a `--serve` of any helper version shares its
-    /// coalition and no GUI app does. The daemon's own coalition does not
-    /// enter into it: after a handover a holder stays under the previous
-    /// `--serve`, and it is protected there.
+    /// coalition and no GUI app, a process LaunchServices lists as a running
+    /// application, does. The daemon's own coalition does not enter into it:
+    /// after a handover a holder stays under the previous `--serve`, and it is
+    /// protected there. Without LaunchServices' list a holder beside a
+    /// `--serve` is unknown, since no app can be ruled out.
     static func exposure(of holder: HolderPlacement) -> HolderExposure {
-        guard holder.holder.coalition != nil, let company = holder.company else { return .unknown }
-        if !company.apps.isEmpty {
-            return .exposed("shares a coalition with \(company.apps.joined(separator: ", "))")
+        guard holder.holder.coalition != nil, let company = holder.company else {
+            return .unknown("its coalition could not be read")
+        }
+        if let apps = company.apps, !apps.isEmpty {
+            return .exposed("shares a coalition with \(apps.joined(separator: ", "))")
         }
         if !company.hasServe {
             return .exposed("no TBD Server in its coalition")
         }
+        guard company.apps != nil else { return .unknown("the running applications could not be listed") }
         return .protected
     }
 
@@ -164,10 +207,27 @@ enum SessionsDiagnosisReport {
         path.hasSuffix(serveExecutableSuffix)
     }
 
-    /// A GUI app: an executable inside some `<name>.app/Contents/MacOS/`, other
-    /// than TBD Server.
-    static func isAppExecutable(_ path: String) -> Bool {
-        appName(ofExecutable: path) != nil && !isServeExecutable(path)
+    /// Who shares a coalition, from its members. A TBD Server executable is a
+    /// `--serve`. Any other member is a GUI app only when LaunchServices lists
+    /// it as a running application: that is the process loginwindow polices,
+    /// whose quit or force-quit can take the whole coalition with it. An
+    /// executable that merely sits in an `.app` bundle, such as a framework's
+    /// `Python.app` run as a command, never checked in and does not count.
+    ///
+    /// With no list (`runningApplications` nil), `apps` is nil: a `--serve`
+    /// can still be seen, but no app can be ruled out.
+    static func company(members: [CoalitionProcess], runningApplications: Set<Int32>?) -> CoalitionCompany {
+        var hasServe = false
+        var apps: [String] = []
+        for member in members {
+            if isServeExecutable(member.executablePath) {
+                hasServe = true
+            } else if let runningApplications, runningApplications.contains(member.pid) {
+                let name = processName(ofExecutable: member.executablePath)
+                if !apps.contains(name) { apps.append(name) }
+            }
+        }
+        return CoalitionCompany(hasServe: hasServe, apps: runningApplications == nil ? nil : apps.sorted())
     }
 
     /// The name of the innermost `.app` bundle whose `Contents/MacOS` holds
@@ -227,7 +287,11 @@ enum SessionsDiagnosisReport {
                 lines.append("    " + holderLine(holder, daemon: diagnosis.daemon, helperLaunch: helperLaunch))
             }
             if !helperLaunch {
-                lines.append(directLaunchRemedy(fallbackReason: diagnosis.fallbackReason))
+                let exposedMoves = diagnosis.holders.compactMap { holder -> SessionMove? in
+                    if case .exposed = exposure(of: holder) { return holder.move }
+                    return nil
+                }
+                lines.append(directLaunchRemedy(fallbackReason: diagnosis.fallbackReason, exposedMoves: exposedMoves))
             }
         }
 
@@ -252,15 +316,41 @@ enum SessionsDiagnosisReport {
     }
 
     /// The one line a direct or fallback launch prints after its holder list.
-    /// The fallback's reason is already on the `Daemon launch:` line.
-    private static func directLaunchRemedy(fallbackReason: String?) -> String {
+    /// The fallback's reason is already on the `Daemon launch:` line. A
+    /// `tbd update` that finds nothing newer installs nothing and launches no
+    /// daemon, so the line names only the update that installs a build.
+    private static func directLaunchRemedy(fallbackReason: String?, exposedMoves: [SessionMove]) -> String {
+        let relaunch = "scripts/restart.sh, or a tbd update that installs a build"
+        let move = movesSentence(exposedMoves)
         if fallbackReason != nil {
             return "TBD Server could not launch the daemon, so no session it starts is protected. "
-                + "Once that is fixed, run scripts/restart.sh or tbd update, then park and wake each exposed session."
+                + "Once that is fixed, run \(relaunch). Then \(move)."
         }
         return "No session the daemon starts is protected while it runs outside TBD Server. "
-            + "To turn protection on, run tbd config set daemon-launch-helper on, "
-            + "then scripts/restart.sh or tbd update, then park and wake each exposed session."
+            + "To turn protection on, run tbd config set daemon-launch-helper on, then \(relaunch). "
+            + "Then \(move)."
+    }
+
+    /// How to move the exposed sessions once a helper launch has run: the
+    /// plain "park and wake" when every one allows it, otherwise one clause for
+    /// each kind of tab among them.
+    static func movesSentence(_ moves: [SessionMove]) -> String {
+        let kinds = Set(moves)
+        if kinds.isSubset(of: [.parkAndWake]) { return "park and wake each exposed session" }
+        if kinds == [.closeAndReopen] { return "close each exposed session's tab and open a new one" }
+        var clauses: [String] = []
+        if kinds.contains(.parkAndWakeWhenIdle) {
+            clauses.append("park and wake a Claude tab once it is idle")
+        } else if kinds.contains(.parkAndWake) {
+            clauses.append("park and wake a Claude tab")
+        }
+        if kinds.contains(.exitAndWake) {
+            clauses.append("exit Codex in a Codex tab, then wake it")
+        }
+        if kinds.contains(.closeAndReopen) {
+            clauses.append("close any other tab and open a new one")
+        }
+        return "move each exposed session: " + clauses.joined(separator: "; ")
     }
 
     private static func launchLine(_ diagnosis: SessionsDiagnosis) -> String {
@@ -289,19 +379,46 @@ enum SessionsDiagnosisReport {
         switch exposure(of: holder) {
         case .protected:
             return "\(placement): protected"
-        case .unknown:
-            return "\(placement): unknown (its coalition could not be read)"
+        case .unknown(let reason):
+            return "\(placement): unknown (\(reason))"
         case .exposed(let reason):
             // A direct launch's remedy is the one line after the holder list.
             guard helperLaunch else { return "\(placement): exposed (\(reason))" }
             // An app an agent started inside the current daemon's own
-            // coalition: a wake lands the new holder beside it again.
+            // coalition: a new holder lands beside it again.
             if inDaemonsCoalition, let apps = holder.company?.apps, !apps.isEmpty {
                 let subject = apps.count == 1 ? "that app runs" : "those apps run"
                 return "\(placement): exposed (\(reason)); \(subject) in the current daemon's own coalition, "
-                    + "so parking and waking does not move the session away from it"
+                    + "so \(staysBeside(holder.move))"
             }
-            return "\(placement): exposed (\(reason)); park and wake it to move it under the current daemon"
+            return "\(placement): exposed (\(reason)); \(advice(holder.move))"
+        }
+    }
+
+    /// How one exposed session moves under the current daemon.
+    static func advice(_ move: SessionMove) -> String {
+        switch move {
+        case .parkAndWake:
+            return "park and wake it to move it under the current daemon"
+        case .parkAndWakeWhenIdle:
+            return "once it is idle, park and wake it to move it under the current daemon"
+        case .exitAndWake:
+            return "exit Codex in it, then wake it to move it under the current daemon"
+        case .closeAndReopen:
+            return "it cannot move: close it and open a new tab, which starts under the current daemon"
+        }
+    }
+
+    /// Why moving a session does not take it away from an app in the current
+    /// daemon's own coalition.
+    private static func staysBeside(_ move: SessionMove) -> String {
+        switch move {
+        case .parkAndWake, .parkAndWakeWhenIdle:
+            return "parking and waking does not move the session away from it"
+        case .exitAndWake:
+            return "exiting and waking does not move the session away from it"
+        case .closeAndReopen:
+            return "a new tab in its place starts beside it too"
         }
     }
 
@@ -344,6 +461,10 @@ struct SystemSessionsProbes: SessionsProbing {
     static let gatewayPort: UInt16 = 80
     static let connectTimeoutMilliseconds: Int32 = 2000
 
+    /// The pids LaunchServices lists as running applications, read once per
+    /// run; nil when the list could not be read.
+    let runningApplications: Set<Int32>?
+
     var ownPID: Int32 { getpid() }
 
     func coalition(of pid: Int32) -> UInt64? {
@@ -352,19 +473,14 @@ struct SystemSessionsProbes: SessionsProbing {
 
     func company(ofCoalition id: UInt64, excluding pid: Int32) -> CoalitionCompany? {
         guard let all = ProcessCoalition.allProcessIDs() else { return nil }
-        var hasServe = false
-        var apps: [String] = []
+        var members: [CoalitionProcess] = []
         for member in all where member != pid && ProcessCoalition.resourceCoalitionID(of: member) == id {
             // A member that exited, or whose path the kernel will not give, is
             // neither a --serve nor an app we can name.
             guard let path = ProcessLiveness.executablePath(pid: member) else { continue }
-            if SessionsDiagnosisReport.isServeExecutable(path) {
-                hasServe = true
-            } else if let name = SessionsDiagnosisReport.appName(ofExecutable: path), !apps.contains(name) {
-                apps.append(name)
-            }
+            members.append(CoalitionProcess(pid: member, executablePath: path))
         }
-        return CoalitionCompany(hasServe: hasServe, apps: apps.sorted())
+        return SessionsDiagnosisReport.company(members: members, runningApplications: runningApplications)
     }
 
     func responsibleProcess() -> String? {
@@ -497,7 +613,8 @@ enum DoctorSessions {
             return HolderPlacement(
                 terminalID: terminal.id, label: terminal.label,
                 holder: CoalitionMember(pid: pid, coalition: coalition),
-                company: coalition.flatMap { probes.company(ofCoalition: $0, excluding: pid) })
+                company: coalition.flatMap { probes.company(ofCoalition: $0, excluding: pid) },
+                move: SessionMove.of(terminal))
         }
 
         let ownPID = probes.ownPID
@@ -505,7 +622,7 @@ enum DoctorSessions {
             .flatMap { probes.company(ofCoalition: $0, excluding: ownPID) }?.hasServe ?? false
 
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let folders = ["Documents", "Desktop"].map { name in
+        let folders = ["Documents", "Desktop", "Downloads"].map { name in
             FolderReach(name: "~/\(name)", access: probes.listFolder(home.appendingPathComponent(name).path))
         }
 
@@ -529,5 +646,38 @@ enum DoctorSessions {
               ProcessLiveness.isLiveNamedProcess(pid: pid, name: ProcessLiveness.daemonExecutableName)
         else { return nil }
         return pid
+    }
+}
+
+// MARK: - Running applications
+
+/// The processes LaunchServices lists as running applications, read from
+/// `lsappinfo list`: one `pid = <n>` line per application, background-only
+/// ones included. `lsappinfo` rather than `NSRunningApplication`, which needs
+/// AppKit, and every `tbd` command, hooks included, would load it.
+enum RunningApplications {
+    static let lsappinfo = "/usr/bin/lsappinfo"
+    static let limit: Duration = .seconds(5)
+
+    /// nil when `lsappinfo` fails, is killed at `limit`, or lists nothing: a
+    /// GUI session always runs some application, loginwindow first, so an
+    /// empty list says nothing about which processes are applications.
+    static func read(clock: any Clock<Duration> = ContinuousClock()) async -> Set<Int32>? {
+        guard case .exited(0, let output, _) = await BoundedRun.run(
+            executable: lsappinfo, arguments: ["list"], limit: limit, clock: clock) else { return nil }
+        let pids = pids(fromList: output)
+        return pids.isEmpty ? nil : pids
+    }
+
+    /// Every pid on a line whose trimmed text begins `pid = `.
+    static func pids(fromList output: String) -> Set<Int32> {
+        var pids: Set<Int32> = []
+        for line in output.split(whereSeparator: \.isNewline) {
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            guard trimmed.hasPrefix("pid = ") else { continue }
+            let digits = trimmed.dropFirst("pid = ".count).prefix { $0.isNumber }
+            if let pid = Int32(digits), pid > 0 { pids.insert(pid) }
+        }
+        return pids
     }
 }

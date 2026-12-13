@@ -414,14 +414,22 @@ launcher falls back to a direct launch. The next shell launch installs the versi
   install. It reports:
   - how the daemon was launched, and why it fell back if it did;
   - the daemon's coalition, the coalition of each live holder TBD has a row for, and any GUI
-    app that shares a holder's coalition. A GUI app is a process whose executable sits in an
-    `.app` bundle's `Contents/MacOS`, other than TBD Server. A holder is protected when a
-    `--serve` of any helper version is in its coalition and no GUI app is. After a handover,
-    older holders stay under the previous `--serve`, and they are protected too. Any other holder
-    is exposed, and doctor suggests parking and waking it;
+    app that shares a holder's coalition. A GUI app is a process other than TBD Server that
+    LaunchServices lists as a running application, read once per run from `lsappinfo list`:
+    that is the process loginwindow polices, whose quit can take its coalition with it. An
+    executable that merely sits in an `.app` bundle's `Contents/MacOS`, such as a framework's
+    `Python.app` run as a command, never checks in with LaunchServices and is not one.
+    `NSRunningApplication` would answer the same question, but it needs AppKit, which the CLI
+    does not link and every `tbd` command, hooks included, would then load. A holder is protected
+    when a `--serve` of any helper version is in its coalition and no GUI app is. After a
+    handover, older holders stay under the previous `--serve`, and they are protected too. Any
+    other holder is exposed. Doctor says how to move each exposed holder under the current
+    daemon, which depends on its tab: park and wake an idle Claude tab, wait for a busy one to go
+    idle first, exit Codex in a Codex tab and wake it, and close any other tab and open a new one,
+    since nothing can resume it;
   - doctor's own responsible process, read through the private
     `responsibility_get_pid_responsible_for_pid` when it resolves, or "unknown";
-  - whether it can list `~/Documents` and `~/Desktop`;
+  - whether it can list `~/Documents`, `~/Desktop` and `~/Downloads`;
   - whether a TCP connect to the default gateway on port 80 is allowed, with a 2-second
     timeout: refused or connected means allowed, `EHOSTUNREACH` means denied, a timeout means
     unknown.
@@ -590,7 +598,7 @@ are recorded in the implementing PR.
 spec. A session started before the restart stays in the old coalition, and a quit check can kill
 it. So before each quit,
 `tbd doctor sessions` must report every live session protected, not only the ones under test.
-Park and wake, or end, each session it reports exposed.
+Move each session it reports exposed, as its line says, or end it.
 
 - Cmd-Q of TBD.app with live sessions: they survive.
 - Quitting the terminal app that ran the restart: they survive.

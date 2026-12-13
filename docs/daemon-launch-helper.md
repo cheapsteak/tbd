@@ -96,7 +96,8 @@ grants you gave TBD.app or your terminal app no longer reach your sessions. Each
   `~/tbd/helper/1/TBD Server.app`, and add it.
 
 To raise the Files & Folders and Local Network prompts, run `tbd doctor sessions` in a TBD tab. It
-lists `~/Documents` and `~/Desktop` and connects to the default gateway, as a session would.
+lists `~/Documents`, `~/Desktop` and `~/Downloads` and connects to the default gateway, as a
+session would.
 
 ## Checking it
 
@@ -112,19 +113,33 @@ order:
   `(the daemon's)` when the coalition is the daemon's own, and a verdict:
   - `protected` – a TBD Server `--serve` shares the holder's coalition and no GUI app does.
   - `exposed (no TBD Server in its coalition)` or `exposed (shares a coalition with <apps>)` – the
-    session ends when an app in its coalition quits. After a helper launch the line adds
-    `park and wake it to move it under the current daemon`. When the app is one an agent started
-    inside the daemon's own coalition, it says instead that parking and waking does not move the
-    session away from it.
-  - `unknown (its coalition could not be read)`.
+    session ends when an app in its coalition quits. An app here is a process LaunchServices lists
+    as a running application, the kind loginwindow can quit; a command that merely runs from an
+    `.app` bundle, such as a framework's `Python.app`, is not one. After a helper launch the line
+    adds how to move the session under the current daemon, which depends on its tab:
+    - **A Claude tab that is idle** – `park and wake it to move it under the current daemon`.
+    - **A Claude tab mid-turn or waiting on a permission prompt** – `once it is idle, park and wake
+      it …`, since a park refuses a running turn or a raised prompt.
+    - **A Codex tab** – `exit Codex in it, then wake it …`. Exiting parks the tab, and its Wake
+      button or `tbd terminal wake` resumes the session under the current daemon.
+    - **Any other tab**, a shell or an agent TBD has no session to resume for – `it cannot move:
+      close it and open a new tab, which starts under the current daemon`.
+
+    When the app is one an agent started inside the daemon's own coalition, it says instead that
+    moving the session does not take it away from that app.
+  - `unknown (its coalition could not be read)`, or `unknown (the running applications could not
+    be listed)` when it shares its coalition with a `--serve` but `lsappinfo` gave no answer.
 - **A remedy line, after a direct launch** – printed below the sessions when there are any. With
   no fallback, it says no session the daemon starts is protected while it runs outside TBD Server,
   and gives the commands under "Turning it on". After a fallback, it says to run
-  `scripts/restart.sh` or `tbd update` once the cause is fixed. Either way, it ends by telling you
-  to park and wake each exposed session.
+  `scripts/restart.sh`, or a `tbd update` that installs a build, once the cause is fixed. Either
+  way, it ends by saying how to move each exposed session: `park and wake each exposed session`
+  when every one is an idle Claude tab, `close each exposed session's tab and open a new one` when
+  none can move, and otherwise one clause for each kind of tab among them, as in the list above.
 - **`Responsible process:`** – the process macOS attributes doctor's own access to, such as
   `TBD Server (pid <n>)`, or `unknown` when it cannot be read.
-- **`~/Documents:`** and **`~/Desktop:`** – `listed`, `denied`, or `could not list (<reason>)`.
+- **`~/Documents:`**, **`~/Desktop:`** and **`~/Downloads:`** – `listed`, `denied`, or
+  `could not list (<reason>)`.
 - **`Local network:`** – the answer to a TCP connect to the default gateway on port 80, given 2
   seconds: `allowed` when it connects or is refused, `denied` on `EHOSTUNREACH`, `unknown` on a
   timeout or any other error, each with the gateway's address; or `no default gateway`.
@@ -139,10 +154,16 @@ Doctor exits 2, with an `error:` line, when it cannot reach the daemon or list i
 
 - **A session keeps its coalition for life.** After you turn the flag on and relaunch, a session
   that a directly launched daemon started stays in the coalition of the app or terminal that started
-  that daemon, until it ends or you park and wake it. A wake spawns a new holder under the current
-  daemon. `tbd doctor sessions` lists every such session as exposed. Park and wake each one before
-  you rely on the protection, for example before quitting the terminal that ran the restart. For a
-  Claude session, choose **Hibernate** and then **Wake** in its tab's context menu.
+  that daemon, until it ends or you move it. A wake spawns a new holder under the current daemon.
+  `tbd doctor sessions` lists every such session as exposed, and says how to move each one. Move
+  them before you rely on the protection, for example before quitting the terminal that ran the
+  restart:
+  - **A Claude tab** – once it is idle, choose **Hibernate** and then **Wake** in its tab's context
+    menu.
+  - **A Codex tab** – exit Codex in it. TBD parks the tab, and its **Wake** button, or
+    `tbd terminal wake --terminal <id>`, resumes the session under the current daemon.
+  - **A shell tab, or an agent tab TBD has no session for** – nothing can resume it, so close the
+    tab and open a new one.
 - **Sessions under an earlier `--serve` stay protected across a handover.** Every launch creates its
   own job, coalition and `--serve`. A handover's new daemon runs under a new `--serve`, and the
   holders the old daemon started stay under the old one, which runs until its last session ends.

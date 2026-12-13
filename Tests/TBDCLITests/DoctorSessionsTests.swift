@@ -51,10 +51,27 @@ struct DoctorSessionsTests {
 
     @Test func anUnreadableHolderIsUnknown() {
         let noCoalition = placement(coalition: nil, company: CoalitionCompany(hasServe: true, apps: []))
-        #expect(SessionsDiagnosisReport.exposure(of: noCoalition) == .unknown)
+        #expect(SessionsDiagnosisReport.exposure(of: noCoalition) == .unknown("its coalition could not be read"))
 
         let noCompany = placement(coalition: 900, company: nil)
-        #expect(SessionsDiagnosisReport.exposure(of: noCompany) == .unknown)
+        #expect(SessionsDiagnosisReport.exposure(of: noCompany) == .unknown("its coalition could not be read"))
+    }
+
+    /// Without LaunchServices' list no app can be ruled out, so a `--serve`
+    /// alone does not make a holder protected; a missing `--serve` still
+    /// exposes it.
+    @Test func anUnlistedCoalitionIsUnknownUnlessItLacksAServe() {
+        let withServe = placement(coalition: 900, company: CoalitionCompany(hasServe: true, apps: nil))
+        #expect(SessionsDiagnosisReport.exposure(of: withServe)
+            == .unknown("the running applications could not be listed"))
+
+        let withoutServe = placement(coalition: 900, company: CoalitionCompany(hasServe: false, apps: nil))
+        #expect(SessionsDiagnosisReport.exposure(of: withoutServe) == .exposed("no TBD Server in its coalition"))
+
+        let text = SessionsDiagnosisReport.render(SessionsDiagnosis(
+            launchMode: "helper", fallbackReason: nil, helperVersion: "1", daemon: nil, holders: [withServe],
+            responsibleProcess: nil, folders: [], localNetwork: .noGateway, insideTBDSession: true))
+        #expect(text.contains(": unknown (the running applications could not be listed)"))
     }
 
     // MARK: - executables
@@ -63,22 +80,110 @@ struct DoctorSessionsTests {
         for version in ["1", "7"] {
             let path = "/Users/acme/tbd/helper/\(version)/TBD Server.app/Contents/MacOS/TBDServer"
             #expect(SessionsDiagnosisReport.isServeExecutable(path))
-            #expect(!SessionsDiagnosisReport.isAppExecutable(path))
+            // A --serve is never counted as an app, even were it listed.
+            let company = SessionsDiagnosisReport.company(
+                members: [CoalitionProcess(pid: 70, executablePath: path)], runningApplications: [70])
+            #expect(company == CoalitionCompany(hasServe: true, apps: []))
         }
     }
 
-    @Test func aBundledExecutableIsAnApp() {
-        let path = "/Applications/iTerm.app/Contents/MacOS/iTerm2"
-        #expect(SessionsDiagnosisReport.isAppExecutable(path))
-        #expect(!SessionsDiagnosisReport.isServeExecutable(path))
-        #expect(SessionsDiagnosisReport.appName(ofExecutable: path) == "iTerm")
+    /// An executable inside an `.app` bundle that LaunchServices does not list,
+    /// such as a framework's `Python.app` run as a command, does not expose
+    /// the holder; one it lists as a running application does.
+    @Test func aBundleExecutableCountsOnlyWhenItIsARunningApplication() {
+        let python = CoalitionProcess(
+            pid: 50, executablePath: "/opt/acme/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python")
+        let iTerm = CoalitionProcess(pid: 60, executablePath: "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+
+        let notRunning = SessionsDiagnosisReport.company(members: [python], runningApplications: [1, 60])
+        #expect(notRunning == CoalitionCompany(hasServe: false, apps: []))
+        #expect(SessionsDiagnosisReport.exposure(of: placement(coalition: 900, company: CoalitionCompany(
+            hasServe: true, apps: notRunning.apps))) == .protected)
+
+        let running = SessionsDiagnosisReport.company(members: [python, iTerm], runningApplications: [1, 60])
+        #expect(running == CoalitionCompany(hasServe: false, apps: ["iTerm"]))
+        #expect(SessionsDiagnosisReport.exposure(of: placement(coalition: 900, company: CoalitionCompany(
+            hasServe: true, apps: running.apps))) == .exposed("shares a coalition with iTerm"))
+    }
+
+    @Test func aRunningApplicationOutsideABundleIsNamedByItsFile() {
+        let agent = CoalitionProcess(pid: 80, executablePath: "/usr/libexec/acme-agent")
+        let company = SessionsDiagnosisReport.company(members: [agent], runningApplications: [80])
+        #expect(company == CoalitionCompany(hasServe: false, apps: ["acme-agent"]))
+    }
+
+    @Test func withoutTheListAServeIsStillSeen() {
+        let serve = CoalitionProcess(
+            pid: 70, executablePath: "/Users/acme/tbd/helper/1/TBD Server.app/Contents/MacOS/TBDServer")
+        let iTerm = CoalitionProcess(pid: 60, executablePath: "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        let company = SessionsDiagnosisReport.company(members: [serve, iTerm], runningApplications: nil)
+        #expect(company == CoalitionCompany(hasServe: true, apps: nil))
     }
 
     @Test func aPlainExecutableIsNeither() {
         let path = "/usr/bin/zsh"
         #expect(!SessionsDiagnosisReport.isServeExecutable(path))
-        #expect(!SessionsDiagnosisReport.isAppExecutable(path))
         #expect(SessionsDiagnosisReport.appName(ofExecutable: path) == nil)
+        #expect(SessionsDiagnosisReport.appName(ofExecutable: "/Applications/iTerm.app/Contents/MacOS/iTerm2") == "iTerm")
+    }
+
+    // MARK: - running applications
+
+    @Test func runningApplicationPidsAreReadFromLsappinfoList() {
+        let output = """
+         1) "loginwindow" ASN:0x0-0x1001:
+            bundleID="com.apple.loginwindow"
+            executable path="/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"
+            pid = 620 token=[sess=100014 pid=620 uid:0,0,4294967295] type="UIElement" flavor=3
+            coalition: 382  { 620 991 }
+         2) "iTerm2" ASN:0x0-0x2002:
+            pid = 4310 token=[sess=100014 pid=4310] type="Foreground"
+        """
+        #expect(RunningApplications.pids(fromList: output) == [620, 4310])
+        #expect(RunningApplications.pids(fromList: "").isEmpty)
+        #expect(RunningApplications.pids(fromList: "    pid = abc\n").isEmpty)
+    }
+
+    // MARK: - moves
+
+    @Test func theMoveFollowsTheTab() {
+        func move(kind: TerminalKind?, session: String?, activity: TerminalActivityState = .idle) -> SessionMove {
+            SessionMove.of(Terminal(
+                worktreeID: UUID(), tmuxWindowID: "", tmuxPaneID: "", claudeSessionID: session, kind: kind,
+                activityState: activity, transport: .holder, holderPID: getpid()))
+        }
+        #expect(move(kind: .claude, session: "acme-session") == .parkAndWake)
+        #expect(move(kind: .claude, session: "acme-session", activity: .unknown) == .parkAndWake)
+        #expect(move(kind: .claude, session: "acme-session", activity: .working) == .parkAndWakeWhenIdle)
+        #expect(move(kind: .claude, session: "acme-session", activity: .waitingForUser) == .parkAndWakeWhenIdle)
+        #expect(move(kind: .codex, session: "acme-thread") == .exitAndWake)
+        #expect(move(kind: .codex, session: nil) == .closeAndReopen)
+        #expect(move(kind: .claude, session: nil) == .closeAndReopen)
+        // A session id on a shell tab is not one anything may resume there.
+        #expect(move(kind: .shell, session: "acme-session") == .closeAndReopen)
+    }
+
+    @Test func eachMoveHasItsAdvice() {
+        #expect(SessionsDiagnosisReport.advice(.parkAndWake) == parkAndWake)
+        #expect(SessionsDiagnosisReport.advice(.parkAndWakeWhenIdle)
+            == "once it is idle, park and wake it to move it under the current daemon")
+        #expect(SessionsDiagnosisReport.advice(.exitAndWake)
+            == "exit Codex in it, then wake it to move it under the current daemon")
+        #expect(SessionsDiagnosisReport.advice(.closeAndReopen)
+            == "it cannot move: close it and open a new tab, which starts under the current daemon")
+    }
+
+    @Test func theRemedyNamesTheMovesOfTheExposedTabs() {
+        #expect(SessionsDiagnosisReport.movesSentence([]) == "park and wake each exposed session")
+        #expect(SessionsDiagnosisReport.movesSentence([.parkAndWake, .parkAndWake])
+            == "park and wake each exposed session")
+        #expect(SessionsDiagnosisReport.movesSentence([.closeAndReopen])
+            == "close each exposed session's tab and open a new one")
+        #expect(SessionsDiagnosisReport.movesSentence([.parkAndWake, .parkAndWakeWhenIdle])
+            == "move each exposed session: park and wake a Claude tab once it is idle")
+        #expect(SessionsDiagnosisReport.movesSentence([.closeAndReopen, .exitAndWake, .parkAndWake])
+            == "move each exposed session: park and wake a Claude tab; exit Codex in a Codex tab, then wake it; "
+            + "close any other tab and open a new one")
     }
 
     // MARK: - local network
@@ -155,10 +260,11 @@ struct DoctorSessionsTests {
         probes.companies = [900: CoalitionCompany(hasServe: true, apps: [])]
         let diagnosis = DoctorSessions.diagnose(
             status: status(), daemonPID: nil, terminals: [live, parked, gone], probes: probes)
+        // A tab with no session to resume.
         #expect(diagnosis.holders == [HolderPlacement(
             terminalID: live.id, label: "acme-build",
             holder: CoalitionMember(pid: getpid(), coalition: 900),
-            company: CoalitionCompany(hasServe: true, apps: []))])
+            company: CoalitionCompany(hasServe: true, apps: []), move: .closeAndReopen)])
         #expect(probes.excludedPIDs.isEmpty)
     }
 
@@ -178,6 +284,7 @@ struct DoctorSessionsTests {
         #expect(diagnosis.folders == [
             FolderReach(name: "~/Documents", access: .listed),
             FolderReach(name: "~/Desktop", access: .denied),
+            FolderReach(name: "~/Downloads", access: .listed),
         ])
         #expect(diagnosis.localNetwork == .denied("10.0.0.1"))
     }
@@ -275,6 +382,64 @@ struct DoctorSessionsTests {
         #expect(!text.contains(enableRemedy))
         #expect(text.contains(firstRunLine))
         #expect(!text.contains(shellContextLine))
+    }
+
+    /// After a helper launch each exposed holder's line says how its tab
+    /// moves; an app in the daemon's own coalition says a new tab starts
+    /// beside it.
+    @Test func rendersAMoveForEachKindOfTab() {
+        func exposed(_ pid: Int32, _ move: SessionMove, coalition: UInt64 = 700, apps: [String] = []) -> HolderPlacement {
+            HolderPlacement(
+                terminalID: UUID(), label: "acme-\(pid)", holder: CoalitionMember(pid: pid, coalition: coalition),
+                company: CoalitionCompany(hasServe: false, apps: apps), move: move)
+        }
+        let diagnosis = SessionsDiagnosis(
+            launchMode: "helper", fallbackReason: nil, helperVersion: "1",
+            daemon: CoalitionMember(pid: 4100, coalition: 900),
+            holders: [
+                exposed(4201, .parkAndWake), exposed(4202, .parkAndWakeWhenIdle),
+                exposed(4203, .exitAndWake), exposed(4204, .closeAndReopen),
+                exposed(4205, .closeAndReopen, coalition: 900, apps: ["Chromium"]),
+            ],
+            responsibleProcess: nil, folders: [], localNetwork: .noGateway, insideTBDSession: true)
+        let lines = SessionsDiagnosisReport.render(diagnosis).components(separatedBy: "\n")
+        let noServe = "exposed (no TBD Server in its coalition); "
+        #expect(lines.contains("    holder pid 4201, coalition 700: \(noServe)\(parkAndWake)"))
+        #expect(lines.contains("    holder pid 4202, coalition 700: \(noServe)"
+            + "once it is idle, park and wake it to move it under the current daemon"))
+        #expect(lines.contains("    holder pid 4203, coalition 700: \(noServe)"
+            + "exit Codex in it, then wake it to move it under the current daemon"))
+        #expect(lines.contains("    holder pid 4204, coalition 700: \(noServe)"
+            + "it cannot move: close it and open a new tab, which starts under the current daemon"))
+        #expect(lines.contains("    holder pid 4205, coalition 900 (the daemon's): exposed (shares a coalition with Chromium); "
+            + "that app runs in the current daemon's own coalition, so a new tab in its place starts beside it too"))
+    }
+
+    /// A direct launch's remedy names only the moves of exposed tabs: a
+    /// protected holder under an earlier `--serve` adds none.
+    @Test func rendersADirectLaunchWhoseTabsCannotPark() {
+        let diagnosis = SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil,
+            daemon: CoalitionMember(pid: 4100, coalition: 500),
+            holders: [
+                HolderPlacement(
+                    terminalID: UUID(), label: "acme-shell", holder: CoalitionMember(pid: 4200, coalition: 500),
+                    company: CoalitionCompany(hasServe: false, apps: ["iTerm"]), move: .closeAndReopen),
+                HolderPlacement(
+                    terminalID: UUID(), label: "acme-codex", holder: CoalitionMember(pid: 4300, coalition: 500),
+                    company: CoalitionCompany(hasServe: false, apps: ["iTerm"]), move: .exitAndWake),
+                HolderPlacement(
+                    terminalID: UUID(), label: "acme-old", holder: CoalitionMember(pid: 4400, coalition: 700),
+                    company: CoalitionCompany(hasServe: true, apps: []), move: .parkAndWakeWhenIdle),
+            ],
+            responsibleProcess: nil, folders: [], localNetwork: .noGateway, insideTBDSession: false)
+        let text = SessionsDiagnosisReport.render(diagnosis)
+        #expect(text.contains("No session the daemon starts is protected while it runs outside TBD Server. "
+            + "To turn protection on, run tbd config set daemon-launch-helper on, "
+            + "then scripts/restart.sh, or a tbd update that installs a build. "
+            + "Then move each exposed session: exit Codex in a Codex tab, then wake it; "
+            + "close any other tab and open a new one."))
+        #expect(!text.contains("park and wake"))
     }
 
     /// A direct launch: a wake spawns the new holder under the same direct
@@ -399,9 +564,10 @@ struct DoctorSessionsTests {
 private let parkAndWake = "park and wake it to move it under the current daemon"
 private let enableRemedy = "No session the daemon starts is protected while it runs outside TBD Server. "
     + "To turn protection on, run tbd config set daemon-launch-helper on, "
-    + "then scripts/restart.sh or tbd update, then park and wake each exposed session."
+    + "then scripts/restart.sh, or a tbd update that installs a build. Then park and wake each exposed session."
 private let fallbackRemedy = "TBD Server could not launch the daemon, so no session it starts is protected. "
-    + "Once that is fixed, run scripts/restart.sh or tbd update, then park and wake each exposed session."
+    + "Once that is fixed, run scripts/restart.sh, or a tbd update that installs a build. "
+    + "Then park and wake each exposed session."
 private let shellContextLine =
     "These privacy answers describe this shell's context, not the sessions'. Run tbd doctor sessions in a TBD tab for theirs."
 private let firstRunLine =
