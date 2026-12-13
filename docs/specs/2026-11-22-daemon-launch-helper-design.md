@@ -381,7 +381,8 @@ launcher falls back to a direct launch. The next shell launch installs the versi
   - Booting out a finished job must leave `--serve` and the daemon running, and a live test
     proves it before this ships. If the test shows otherwise, nothing boots out finished jobs:
     they are inert and vanish at logout, and `OrphanGC` removes only the directories.
-- **Helper version directories.** `OrphanGC`, under `gcEnabled`, removes one only when no running
+- **Helper version directories.** `OrphanGC`, under `gcEnabled`, never removes the one named for
+  `HelperVersion.current`, which nothing stamps while the flag is off, and removes any other only when no running
   process executes from it and its `last-used` stamp is 30 days old. A directory with no stamp is
   dated by its own modification time. A process listing that fails, or a TBD Server process
   whose executable path cannot be read, counts as in use. Only TBD Server executes from a

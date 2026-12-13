@@ -235,6 +235,7 @@ public actor OrphanGC {
         processTableReader: (@Sendable () -> ProcessTableSnapshot?)? = nil,
         gcKeepListPath: String? = nil,
         helperBase: URL? = nil,
+        currentHelperVersion: Int = HelperVersion.current,
         launchctl: (any TBDKernel.LaunchctlRunning)? = nil,
         launchServices: (any LaunchServicesUnregistering)? = nil,
         helperProcessUse: (@Sendable () -> HelperProcessUse)? = nil,
@@ -324,7 +325,8 @@ public actor OrphanGC {
             launchServices: launchServices,
             userID: launchUserID ?? getuid(),
             processUse: helperProcessUse ?? { HelperProcessUse.read() },
-            now: resolvedNow)
+            now: resolvedNow,
+            currentVersion: currentHelperVersion)
     }
 
     // MARK: - Sweep

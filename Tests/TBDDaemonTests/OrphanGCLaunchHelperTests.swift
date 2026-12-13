@@ -124,7 +124,8 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
         db: TBDDatabase,
         launchctl: FakeLaunchctl?,
         launchServices: FakeLaunchServices? = nil,
-        processUse: ProcessUseScript = ProcessUseScript(.known(executablePaths: []))
+        processUse: ProcessUseScript = ProcessUseScript(.known(executablePaths: [])),
+        currentVersion: Int = 999
     ) -> OrphanGC {
         let fixed = clock
         let environment = ["TBD_HOME": home.path]
@@ -147,6 +148,7 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
             worktreesBase: TBDConstants.worktreesDir(environment: environment),
             gcKeepListPath: home.appendingPathComponent("gc-keep").path,
             helperBase: helper,
+            currentHelperVersion: currentVersion,
             launchctl: launchctl,
             launchServices: launchServices,
             helperProcessUse: { processUse.read() },
@@ -350,6 +352,26 @@ struct OrphanGCLaunchHelperTests: ~Copyable {
         #expect(try reclaimLeftovers().isEmpty)
         // The lock file is created for the pass and never removed.
         #expect(fm.fileExists(atPath: helper.appendingPathComponent(KernelPaths.helperVersionsLockName).path))
+    }
+
+    /// With the flag off nothing stamps the current version, so it ages like
+    /// any other; it is still the one directory the arm never reclaims.
+    @Test func theCurrentVersionIsKeptWhateverItsAge() async throws {
+        let db = try TBDDatabase(inMemory: true)
+        let current = try makeVersionDirectory("2", stampAge: 31 * day)
+        let unstamped = try makeVersionDirectory("3", directoryAge: 31 * day)
+        let older = try makeVersionDirectory("1", stampAge: 31 * day)
+        let result = await makeGC(db: db, launchctl: FakeLaunchctl(), currentVersion: 2).sweep()
+        #expect(fm.fileExists(atPath: current))
+        #expect(result.planned.contains("KEEP current-version \(current)"))
+        #expect(!fm.fileExists(atPath: older))
+        #expect(result.planned.contains("REAP helper-version \(older)"))
+        #expect(!fm.fileExists(atPath: unstamped))
+
+        let unstampedCurrent = try makeVersionDirectory("4", directoryAge: 31 * day)
+        let again = await makeGC(db: db, launchctl: FakeLaunchctl(), currentVersion: 4).sweep()
+        #expect(fm.fileExists(atPath: unstampedCurrent))
+        #expect(again.planned.contains("KEEP current-version \(unstampedCurrent)"))
     }
 
     /// An install registers each version with `lsregister -f`. The record is

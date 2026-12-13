@@ -424,7 +424,8 @@ judged on their own:
   without its directory. Any other is removed (`REAP launch-dir`).
 
 **The version arm** treats every directory directly under `~/tbd/helper/` as a version directory,
-except `launches` and `.reclaim-*`; `.install-*` temporaries are judged by the same rule. A
+except `launches`, `.reclaim-*` and the directory named for the build's own helper version, which
+it never reclaims (`KEEP current-version`) because with the flag off nothing stamps it; `.install-*` temporaries are judged by the same rule. A
 directory is removed only when both of these hold:
 
 - **Unused for 30 days** – its `last-used` stamp, which every `--launch` touches, or the directory's

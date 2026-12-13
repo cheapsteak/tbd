@@ -88,7 +88,9 @@ public struct SystemLaunchServicesUnregistering: LaunchServicesUnregistering {
 /// - **The version arm** – `<helperBase>/<version>/` directories, and the
 ///   `.install-*` temporaries an interrupted install leaves, once no TBD Server
 ///   process executes from them and their `last-used` stamp is
-///   `versionRetention` old. Before it removes a version, it unregisters the
+///   `versionRetention` old. The directory named for `HelperVersion.current` is
+///   never reclaimed, stamped or not: with the flag off nothing stamps it, and
+///   turning the flag on would otherwise find it gone. Before it removes a version, it unregisters the
 ///   bundle from LaunchServices when it was given a way to.
 ///
 /// Every doubt keeps. No `ReapRecord` is written: nothing here can be
@@ -106,11 +108,14 @@ struct LaunchHelperCollector: Sendable {
     let userID: uid_t
     let processUse: @Sendable () -> HelperProcessUse
     let now: @Sendable () -> Date
+    /// The version directory the version arm never reclaims.
+    let currentVersion: Int
 
     init(
         helperBase: URL, launchctl: (any TBDKernel.LaunchctlRunning)?,
         launchServices: (any LaunchServicesUnregistering)? = nil, userID: uid_t,
-        processUse: @escaping @Sendable () -> HelperProcessUse, now: @escaping @Sendable () -> Date
+        processUse: @escaping @Sendable () -> HelperProcessUse, now: @escaping @Sendable () -> Date,
+        currentVersion: Int = HelperVersion.current
     ) {
         self.helperBase = helperBase
         self.launchctl = launchctl
@@ -118,6 +123,7 @@ struct LaunchHelperCollector: Sendable {
         self.userID = userID
         self.processUse = processUse
         self.now = now
+        self.currentVersion = currentVersion
     }
 
     private var launchesBase: URL {
@@ -273,6 +279,10 @@ struct LaunchHelperCollector: Sendable {
                 planned.append("REAP reclaim-leftover \(directory.path)")
                 guard !dryRun else { continue }
                 if remove(directory) { reaped += 1 }
+                continue
+            }
+            if name == String(currentVersion) {
+                planned.append("KEEP current-version \(directory.path)")
                 continue
             }
             versions.append(directory)
