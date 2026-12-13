@@ -2325,10 +2325,11 @@ test_describe_daemon_handover_decides_each_outcome() {
 # retires its predecessor; `exits` exits at once; `gate` passes the pid gate
 # the way a real successor does: it exits 1 when the home's pid file names a
 # live process other than the daemon it was told to hand over from, and
-# otherwise writes its own pid there and kills that daemon three seconds
-# later, as a predecessor's shutdown takes time, long enough for a waiter to
-# see a refused successor exit first; anything else leaves the old daemon
-# alone. Unless it exits, it then becomes a copy of sleep named TBDDaemon, a
+# otherwise writes its own pid there and kills that daemon once the file
+# <dir>/retire exists, as a predecessor's shutdown takes time. The test
+# creates it when the waiter has seen the refused successor exit, so the
+# predecessor outlives that observation; a test that never creates it leaves
+# the predecessor running. Anything else leaves the old daemon alone. Unless it exits, it then becomes a copy of sleep named TBDDaemon, a
 # daemon that stays up.
 #
 # The stand-in TBD Server, at FIXTURE_HELPER under the home, records its
@@ -2375,7 +2376,13 @@ case "\${STUB_SUCCESSOR-}" in
             exit 1
         fi
         printf '%s\n' "\$\$" > "$dir/acme home/tbdd.pid"
-        [ "\$TBD_HANDOVER_FROM_PID" = 0 ] || ( sleep 3; kill "\$TBD_HANDOVER_FROM_PID" ) > /dev/null 2>&1 &
+        # The predecessor retires only once the test creates <dir>/retire,
+        # after the waiter has reported the adoption (release_when_reported).
+        [ "\$TBD_HANDOVER_FROM_PID" = 0 ] || (
+            ticks=0
+            while [ ! -e "$dir/retire" ] && [ "\$ticks" -lt 600 ]; do sleep 0.1; ticks=\$((ticks + 1)); done
+            [ ! -e "$dir/retire" ] || kill "\$TBD_HANDOVER_FROM_PID"
+        ) > /dev/null 2>&1 &
         ;;
 esac
 exec "$dir/bin/TBDDaemon" 60
@@ -2436,9 +2443,30 @@ run_restart() {
             export "${assignment?}"
         done
         restart_daemon_by_handover "$dir/acme home" "$dir/new-daemon" "$dir/tbdd.log" \
-            "$timeout" 1 "$dir/probe" 2>&1
-        printf 'rc=%s\n' "$?"
+            "$timeout" 1 "$dir/probe" > "$dir/restart.out" 2>&1
+        rc=$?
+        cat "$dir/restart.out"
+        printf 'rc=%s\n' "$rc"
     )
+}
+
+# In the background, create <dir>/retire once <dir>/restart.out holds <text>,
+# the waiter's report that it has seen the fallback exit and adopted the
+# daemon TBD Server started. The poll is bounded to a minute.
+release_when_reported() {
+    local dir="$1" text="$2"
+    (
+        ticks=0
+        while [ "$ticks" -lt 600 ]; do
+            if grep -qF -- "$text" "$dir/restart.out" 2>/dev/null; then
+                : > "$dir/retire"
+                exit 0
+            fi
+            sleep 0.1
+            ticks=$((ticks + 1))
+        done
+    ) > /dev/null 2>&1 &
+    RELEASER_PID=$!
 }
 
 # restart.sh's daemon step, every branch: the pid it hands over from, a cold
@@ -2798,8 +2826,10 @@ test_a_daemon_the_helper_started_after_all_takes_over_the_handover() {
     old_pid="$STARTED_PID"
     printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
 
+    release_when_reported "$dir" "gave way to the daemon TBD Server started after all"
     out="$(run_launch "$dir" "STUB_LAUNCH_MODE=helper $dir/acme home/$FIXTURE_HELPER" \
         STUB_HELPER=startsthenfails STUB_SUCCESSOR=gate)"
+    kill "$RELEASER_PID" 2>/dev/null
     helper_pid="$(head -1 "$dir/acme home/tbdd.pid" 2>/dev/null | tr -dc '0-9')"
 
     assert_contains "the restart goes on" "rc=0" "$out"

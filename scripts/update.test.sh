@@ -5653,8 +5653,9 @@ EOF
 # home <home> the way a real one does. One that finds <home>/tbdd.pid naming
 # a live process other than the TBD_HANDOVER_FROM_PID it was given is refused:
 # it records its pid in <path>.refused and exits 1. Otherwise it writes its
-# pid to the pid file and to <path>.pid, retires that predecessor three
-# seconds later, as a predecessor's shutdown takes time, and becomes a copy of
+# pid to the pid file and to <path>.pid, retires that predecessor once
+# <path>.retire exists, as a predecessor's shutdown takes time (a test that
+# never creates it leaves the predecessor running), and becomes a copy of
 # sleep named TBDDaemon. Asked how to launch it, it answers $STUB_LAUNCH_MODE.
 mkgatedsuccessor() {
     local path="$1" home="$2"
@@ -5676,10 +5677,35 @@ if [ -n "\$current" ] && [ "\$current" != "\${TBD_HANDOVER_FROM_PID-}" ] &&
 fi
 printf '%s\n' "\$\$" > "$home/tbdd.pid"
 printf '%s\n' "\$\$" > "$path.pid"
-[ "\${TBD_HANDOVER_FROM_PID:-0}" = 0 ] || ( sleep 3; kill "\$TBD_HANDOVER_FROM_PID" ) > /dev/null 2>&1 &
+# The predecessor retires only once the test creates $path.retire, after the
+# handover has logged that it adopted this daemon (release_when_adopted).
+[ "\${TBD_HANDOVER_FROM_PID:-0}" = 0 ] || (
+    ticks=0
+    while [ ! -e "$path.retire" ] && [ "\$ticks" -lt 600 ]; do sleep 0.1; ticks=\$((ticks + 1)); done
+    [ ! -e "$path.retire" ] || kill "\$TBD_HANDOVER_FROM_PID"
+) > /dev/null 2>&1 &
 exec "$bin" 60
 EOF
     chmod +x "$path"
+}
+
+# In the background, create <successor>.retire once update.log under <root>
+# says the handover adopted the daemon TBD Server started, so the predecessor
+# outlives the waiter's sight of the refused fallback. Bounded to a minute.
+release_when_adopted() {
+    local root="$1"
+    (
+        ticks=0
+        while [ "$ticks" -lt 600 ]; do
+            if grep -qF -- "the handover continues with daemon pid" "$root/updates/update.log" 2>/dev/null; then
+                : > "$root/newdaemon.retire"
+                exit 0
+            fi
+            sleep 0.1
+            ticks=$((ticks + 1))
+        done
+    ) > /dev/null 2>&1 &
+    RELEASER_PID=$!
 }
 
 # Drive install_new_bundle and then hand_over_to_new_daemon, as main does with
@@ -6306,8 +6332,10 @@ test_a_daemon_the_helper_started_after_all_takes_over_the_handover() {
     root="$TEST_TMP/handover-helper-after-all"
     mkuncertainhelperhandover "$root"
 
+    release_when_adopted "$root"
     out="$(STUB_LAUNCH_MODE="helper $root/TBDServer" STUB_HELPER=startsthenfails \
         run_install_and_handover "$root" "$root/newdaemon" 10)"
+    kill "$RELEASER_PID" 2>/dev/null
     log="$(cat "$root/updates/update.log" 2>/dev/null)"
     pid="$(head -1 "$root/newdaemon.pid" 2>/dev/null | tr -dc '0-9')"
     kill -KILL "$OLD_DAEMON_PID" 2>/dev/null
@@ -6334,8 +6362,10 @@ test_a_daemon_the_helper_started_after_all_is_stopped_when_it_fails() {
 
     # The status names another executable, so the daemon that answers is
     # never the one installed.
+    release_when_adopted "$root"
     out="$(STUB_LAUNCH_MODE="helper $root/TBDServer" STUB_HELPER=startsthenfails \
         run_install_and_handover "$root" "$root/olddaemon" 10)"
+    kill "$RELEASER_PID" 2>/dev/null
     log="$(cat "$root/updates/update.log" 2>/dev/null)"
     pid="$(head -1 "$root/newdaemon.pid" 2>/dev/null | tr -dc '0-9')"
     kill -KILL "$OLD_DAEMON_PID" 2>/dev/null
