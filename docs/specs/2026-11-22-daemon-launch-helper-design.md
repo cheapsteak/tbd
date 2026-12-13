@@ -599,6 +599,10 @@ Park and wake, or end, each session it reports exposed.
 - Full Disk Access: before TBD Server has the grant, a command in a TBD tab is refused a folder
   that only Full Disk Access opens. After the grant it reads that folder, and still can after an
   update that leaves `HelperVersion` unchanged.
+- A voice-input (microphone) request from an agent in a TBD tab prompts under TBD Server's name,
+  and after Allow the input works.
+- Across a week of launches, no "Background Items Added" notification appears for a launch, and
+  neither Login Items in System Settings nor the entries `sfltool dumpbtm` lists grow.
 - A launch over SSH falls back to a direct launch and says why.
 - Nothing TBD started remains after logout.
 
