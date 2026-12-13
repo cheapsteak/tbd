@@ -97,8 +97,18 @@ struct BoundedRunTests {
             await BoundedRun.run(executable: child.script, arguments: [], limit: .seconds(2), clock: clock)
         }
 
-        let pid = try await child.pid()
-        try await clock.requireSleeperArmed(timeout: TestDeadlines.saturatedPass)
+        let pid: pid_t
+        do {
+            pid = try await child.pid()
+            try await clock.requireSleeperArmed(timeout: TestDeadlines.saturatedPass)
+        } catch {
+            // The run is an unstructured task nothing else ends, and its
+            // virtual limit is never advanced: cancelling it is what kills the
+            // child, and awaiting it is what waits for that.
+            run.cancel()
+            _ = await run.value
+            throw error
+        }
         run.cancel()
 
         #expect(await run.value == .cutOff)
