@@ -1458,6 +1458,17 @@ pin_harness_runs() {
     [ -n "$(step_lines "$1" lint-macos "run: $run")" ] || { echo "lint-macos does not run [$run]"; return 1; }
   done
 }
+# The canary and its harness run in lint-linux, and neither step chooses its
+# own SwiftLint: both take SWIFTLINT_IMAGE from the workflow's env, the image
+# the SwiftLint step lints with.
+pin_canary_runs() {
+  local run step
+  for run in "bash scripts/check-swiftlint-rules-fire.sh" "bash scripts/check-swiftlint-rules-fire.test.sh"; do
+    step="$(step_lines "$1" lint-linux "run: $run")"
+    [ -n "$step" ] || { echo "lint-linux does not run [$run]"; return 1; }
+    want_empty "a SwiftLint chosen by the step that runs [$run]" "$(printf '%s\n' "$step" | grep 'SWIFTLINT_')" || return 1
+  done
+}
 pin_swiftlint() {
   want_line "SwiftLint runs strict from the pinned image" \
     "$(step_lines "$1" lint-linux 'name: SwiftLint (strict)')" \
@@ -1567,6 +1578,24 @@ test_7_wiring_of_the_workflow() {
     "lint-linux does not run this harness" '        run: bash scripts/ci/lint-macos-needed.test.sh' "        run: 'true'" \
     "lint-macos runs this harness under the runner's bash" \
     '        run: /bin/bash scripts/ci/lint-macos-needed.test.sh' '        run: bash scripts/ci/lint-macos-needed.test.sh'
+  verify_wf "lint-linux runs the SwiftLint canary and its harness, on the workflow's image" pin_canary_runs \
+    "lint-linux does not run the canary" '        run: bash scripts/check-swiftlint-rules-fire.sh' "        run: 'true'" \
+    "lint-linux does not run the canary's harness" \
+    '        run: bash scripts/check-swiftlint-rules-fire.test.sh' "        run: 'true'" \
+    "the canary's step picks its own image" '      - name: Check that every SwiftLint custom rule fires
+        if: ${{ !cancelled() }}
+' '      - name: Check that every SwiftLint custom rule fires
+        if: ${{ !cancelled() }}
+        env:
+          SWIFTLINT_IMAGE: ghcr.io/realm/swiftlint:latest
+' \
+    "the canary's harness runs a local binary" '      - name: Test the SwiftLint canary
+        if: ${{ !cancelled() }}
+' '      - name: Test the SwiftLint canary
+        if: ${{ !cancelled() }}
+        env:
+          SWIFTLINT_BIN: /usr/local/bin/swiftlint
+'
   verify_wf "SwiftLint runs strict from an image pinned by digest" pin_swiftlint \
     "the image has no digest" '@sha256:' '-sha256-' \
     "SwiftLint is not strict" '"$SWIFTLINT_IMAGE" --strict' '"$SWIFTLINT_IMAGE"'

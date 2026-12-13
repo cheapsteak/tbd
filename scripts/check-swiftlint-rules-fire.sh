@@ -106,12 +106,14 @@ cp "$REPO/.swiftlint.yml" "$TREE/" || die "cannot copy the root config"
 for config in "$REPO"/Tests/*/.swiftlint.yml; do
   [ -f "$config" ] || continue
   rel="${config#"$REPO"/}"
-  mkdir -p "$TREE/$(dirname "$rel")" && cp "$config" "$TREE/$rel" || die "cannot copy $rel"
+  mkdir -p "$TREE/$(dirname "$rel")" || die "cannot copy $rel"
+  cp "$config" "$TREE/$rel" || die "cannot copy $rel"
 done
 while IFS= read -r fixture; do
   rel="${fixture#"$FIXTURES"/}"
   rel="${rel%.fixture}"
-  mkdir -p "$TREE/$(dirname "$rel")" && cp "$fixture" "$TREE/$rel" || die "cannot place $rel"
+  mkdir -p "$TREE/$(dirname "$rel")" || die "cannot place $rel"
+  cp "$fixture" "$TREE/$rel" || die "cannot place $rel"
 done < <(find "$FIXTURES" -type f -name '*.swift.fixture')
 # Readable by whichever user the image runs SwiftLint as.
 chmod -R a+rX "$WORK" || die "cannot open $WORK to the container"

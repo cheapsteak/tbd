@@ -4,8 +4,8 @@
 # MACOS ONLY, AND LOUDLY SO. `mode_of` reads the file mode with BSD `stat -f`,
 # which GNU `stat` spells differently, so on Linux the mode comes back empty and
 # the decoy cases fail rather than passing vacuously. That is why this file runs
-# in the `lint-macos` job (.github/workflows/lint.yml) rather than on
-# `ubuntu-latest`.
+# on macOS, in the `lint-macos` job (.github/workflows/lint.yml), rather than
+# with the script harnesses that run on `ubuntu-latest`.
 #
 # AND IT MUST BE VERIFIED WITH `/bin/bash`, WHICH ON MACOS IS 3.2. A developer
 # with Homebrew's bash first on `PATH` is running 5.x, where several constructs

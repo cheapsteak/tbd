@@ -73,8 +73,9 @@ concurrency:
 permissions:
   contents: read
 
-# The SwiftLint image, by tag and digest, read by the SwiftLint step and by
-# the canary, `scripts/check-swiftlint-rules-fire.sh`. It is SwiftLint's
+# The SwiftLint image, by tag and digest, read by the SwiftLint step, by the
+# canary, `scripts/check-swiftlint-rules-fire.sh`, and by the canary's
+# harness. It is SwiftLint's
 # official image, built on Ubuntu with SourceKit, and its entrypoint is
 # `swiftlint`, so the arguments after the image are SwiftLint's. 0.65.1 is the
 # version `brew install swiftlint` resolves to on the `macos-26-arm64` image
@@ -133,9 +134,10 @@ jobs:
   lint-linux:
     name: Lint on Linux
     runs-on: ubuntu-latest
-    # 10: the steps take about two minutes together, most of it the image
-    # pull, SwiftLint's 13 to 19 s and the Lint gate's harness, about 30 s on
-    # a Mac.
+    # 10: the steps take two to three minutes together, most of it the image
+    # pull, SwiftLint's 13 to 19 s, the canary's harness, which starts the
+    # image about a dozen times, and the Lint gate's harness, about 30 s on a
+    # Mac.
     timeout-minutes: 10
     steps:
       # `fetch-depth: 0` is load-bearing for the migration lint below: its
@@ -177,11 +179,22 @@ jobs:
       # SwiftLint runs the custom regex rules through SourceKit, and a
       # SwiftLint that cannot load SourceKit skips them with only a warning:
       # on a clean tree, a silent pass. The canary lints a fixture tree with
-      # the same image and fails unless every custom rule fires and every
-      # planted negative case stays quiet.
+      # the same image and fails unless every rule a SwiftLint config names
+      # fires, every planted line fires its rule, and every negative case
+      # stays quiet.
       - name: Check that every SwiftLint custom rule fires
         if: ${{ !cancelled() }}
         run: bash scripts/check-swiftlint-rules-fire.sh
+
+      # The canary's own harness: it removes fixtures, adds rules without one,
+      # turns planted lines and negative cases, disables SourceKit, and fails
+      # unless the canary fails each time, naming the miss. Here because this
+      # is the one place the canary's guards are checked against the image CI
+      # lints with: the harness takes SWIFTLINT_IMAGE from the workflow's env,
+      # as the canary does. It runs the image about a dozen times.
+      - name: Test the SwiftLint canary
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-swiftlint-rules-fire.test.sh
 
       # Two independent halves. The sources hash catches "sources changed, .a
       # not rebuilt"; the archive hash catches stamp/archive desync (stamp

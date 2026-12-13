@@ -32,8 +32,8 @@ if [ -z "${SWIFTLINT_BIN:-}" ] && [ -z "${SWIFTLINT_IMAGE:-}" ]; then
 fi
 
 FAIL=0
-assert_rc()       { if [[ "$3" == "$2" ]]; then echo "ok   - $1"; else echo "FAIL - $1: expected exit $2, got $3"; echo "$4" | sed 's/^/       /'; FAIL=1; fi; }
-assert_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output lacks [$3]"; echo "$2" | sed 's/^/       /'; FAIL=1; fi; }
+assert_rc()       { if [[ "$3" == "$2" ]]; then echo "ok   - $1"; else echo "FAIL - $1: expected exit $2, got $3"; printf '%s\n' "$4" | sed 's/^/       /'; FAIL=1; fi; }
+assert_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; else echo "FAIL - $1: output lacks [$3]"; printf '%s\n' "$2" | sed 's/^/       /'; FAIL=1; fi; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/check-swiftlint-rules-fire-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
