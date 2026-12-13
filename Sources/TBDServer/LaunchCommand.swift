@@ -257,8 +257,13 @@ struct LaunchCommand: Sendable {
     }
 
     /// Polls the `pid` file every `pollInterval`, raced against `limit`.
+    ///
+    /// When the limit wins, the file is read once more before the wait times
+    /// out: a result written while the poll slept its last interval is a
+    /// result, not a timeout, and reporting it as one would send the launcher
+    /// to a direct launch beside a daemon that is starting.
     private func waitForResult(in directory: URL, within limit: Duration) async -> Wait {
-        await withTaskGroup(of: Wait.self) { group in
+        let first = await withTaskGroup(of: Wait.self) { group in
             group.addTask { await pollForResult(in: directory) }
             group.addTask {
                 try? await clock.sleep(for: limit)
@@ -268,17 +273,28 @@ struct LaunchCommand: Sendable {
             group.cancelAll()
             return first
         }
+        if case .timedOut = first, let result = Self.readResult(in: directory) {
+            return .reported(result)
+        }
+        return first
+    }
+
+    /// The launch's result, if the `pid` file holds one.
+    private static func readResult(in directory: URL) -> LaunchResult? {
+        switch LaunchDirectory.readPid(in: directory) {
+        case .pid(let pid):
+            return .launched(pid)
+        case .error(let reason):
+            return .failed(reason)
+        case .malformed, nil:
+            return nil
+        }
     }
 
     private func pollForResult(in directory: URL) async -> Wait {
         while true {
-            switch LaunchDirectory.readPid(in: directory) {
-            case .pid(let pid):
-                return .reported(.launched(pid))
-            case .error(let reason):
-                return .reported(.failed(reason))
-            case .malformed, nil:
-                break
+            if let result = Self.readResult(in: directory) {
+                return .reported(result)
             }
             do {
                 try await clock.sleep(for: Self.pollInterval)

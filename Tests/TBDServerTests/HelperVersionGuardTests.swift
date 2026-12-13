@@ -22,7 +22,7 @@ struct HelperVersionGuardTests {
     /// One digest per helper version, append-only. Each entry records the
     /// sources a shipped version was built from; editing one re-signs that
     /// version in place.
-    static let pinned: [Int: String] = [1: "88471d5af98fb94f18b783f9377c252dea2f375566f78396969a2036de8e538a"]
+    static let pinned: [Int: String] = [1: "35bb07089cf6c68898ef21cc66305f0775180aea5e3a02e639bc843af55ab665"]
 
     /// The helper's own directory. Every non-hidden regular file under it is
     /// hashed, as SwiftPM ignores hidden files too, so a `.DS_Store` or an

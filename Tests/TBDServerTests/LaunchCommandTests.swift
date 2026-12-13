@@ -508,6 +508,34 @@ struct LaunchCommandTests {
         #expect(fixture.launchEntries.isEmpty)
     }
 
+    /// A pid written while the poll sleeps its last interval, so that the
+    /// deadline fires before the poll reads again: the deadline's own read
+    /// finds it, and the launch succeeds rather than timing out.
+    @Test func aResultWrittenDuringTheLastPollIsReported() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let launchctl = FakeLaunchctl(bootstrap: .claimAsServe)
+        let clock = EventDrivenTestClock()
+        let command = fixture.command(launchctl: launchctl, clock: clock)
+        let launch = Task { await command.run() }
+        defer { launch.cancel() }
+
+        try await clock.requireSleepersArmed(count: 2)
+        await clock.advance(by: .seconds(5))
+        // Phase two, 5 s from now. Step to 10 ms short of its deadline: the
+        // poll reads nothing and sleeps until 10 ms past it.
+        try await clock.requireSleepersArmed(count: 2)
+        await clock.advance(by: .milliseconds(4990))
+        try await clock.requireSleepersArmed(count: 2)
+        let directory = try #require(await launchctl.launchDirectory)
+        try LaunchDirectory.writePid(4242, in: directory)
+        // Only the deadline fires.
+        await clock.advance(by: .milliseconds(10))
+
+        #expect(await launch.value == .launched(4242))
+        #expect(await launchctl.verbs == ["bootstrap", "print", "bootout"])
+    }
+
     @Test func aClaimHeldByServeThatNeverReportsFails() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
