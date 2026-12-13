@@ -1350,6 +1350,14 @@ wait_for_handover() {
 # live daemon in that file from the first instant and starts no daemon of its
 # own to race us.
 #
+# It is launched as it says to for TBD_HOME_DIR (launch_daemon_for_handover,
+# shared with scripts/restart.sh): directly, as a background job of this
+# shell, or through TBD Server when daemon_launch_helper_enabled is on, so
+# that it runs outside the coalition of whatever started this run. A launch
+# TBD Server cannot make falls back to the direct one, and the log says why.
+# Either way the waits after the launch watch the successor by its pid, never
+# by `wait`.
+#
 # It returns once the successor is the daemon that answers
 # (wait_for_handover), never while the predecessor is still shutting down:
 # the app relaunch and the wake stage that follow must reach the new daemon.
@@ -1359,8 +1367,9 @@ wait_for_handover() {
 # and would go on to bind and serve from the new build long after the caller
 # rolled the installed bundle back to the previous one. Installed bundle and
 # running daemon would then disagree about which build is live. So the
-# successor's pid is captured at the moment it is backgrounded, and a handover
-# that fails stops it before it returns — see stop_handover_successor.
+# successor's pid is captured at the moment it is launched — the background
+# job's, or the one TBD Server prints — and a handover that fails stops it
+# before it returns — see stop_handover_successor.
 handover() {
     local new_daemon="${1-}"
     local old_pid new_pid
@@ -1384,8 +1393,9 @@ handover() {
     # Preserve the predecessor's log. The daemon does not persist os.Logger
     # output, so this file is the only record of a crash before the handover.
     [ -f "$DAEMON_LOG" ] && mv "$DAEMON_LOG" "$DAEMON_LOG.1"
-    TBD_HANDOVER_FROM_PID="$old_pid" "$new_daemon" > "$DAEMON_LOG" 2>&1 &
-    new_pid=$!
+    launch_daemon_for_handover "$new_daemon" "$DAEMON_LOG" "$old_pid" "$TBD_HOME_DIR"
+    [ -z "$DAEMON_LAUNCH_REPORT" ] || log "$DAEMON_LAUNCH_REPORT"
+    new_pid="$LAUNCHED_DAEMON_PID"
 
     if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
         log "daemon is serving from $new_daemon"
@@ -2749,6 +2759,14 @@ main() {
     [ "$(json_field "$status_json" buildIdentity.origin)" = worktreeHead ] ||
         RUNNING_BUILD="$(build_key_of "$status_json" buildIdentity || true)"
     local handed_over=false kept_key tree
+    # TBD Server, from the build being installed, goes in first, so that the
+    # handover's launch can go through it when daemon_launch_helper_enabled
+    # is on. Its version is installed once and left alone after that
+    # (install_launch_helper). It moves nothing the app or the daemon runs
+    # from, so it comes before INSTALL_IN_FLIGHT goes up, and it never fails
+    # the run: without it every launch is direct.
+    log "helper: $(install_launch_helper "$TBD_HOME_DIR" "$build_dir/TBDServer" \
+        "$UPDATE_SRC/Sources/TBDServer/Info.plist" 2>&1)" || true
     INSTALL_IN_FLIGHT=true
     if install_new_bundle "$bundle_dir" "$INSTALLED_BUNDLE"; then
         stop_app_before_handover

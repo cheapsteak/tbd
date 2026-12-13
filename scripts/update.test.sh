@@ -67,6 +67,11 @@ source "$HERE/restart-bundle-lib.sh"
 # shellcheck source=/dev/null
 source "$HERE/update-release-lib.sh"
 OPT_AUTO=true   # keep the sourced log() out of the harness output
+# The function-level handover cases make the launch-mode probe's fence
+# (read_daemon_launch_mode) in the harness's scratch rather than in /tmp. A
+# run of main sources the library afresh, which puts it back in /tmp; the
+# probe removes its fence either way.
+DAEMON_LAUNCH_PROBE_TMP="$TEST_TMP"
 
 # Nothing in this harness may signal a real process. The app stage resolves its
 # target from INSTALLED_BUNDLE, so point that at a scratch path for every case
@@ -170,14 +175,19 @@ assert_not_contains() {
 # A bare-ish repo that stands in for upstream. Its working tree carries the
 # pieces update.sh reaches for in a fetched checkout: the script itself, the
 # two libraries it sources, a swift-safe that fakes a build, the sources the
-# build identity's dirty check looks at, and the SchemaEpoch.swift it reads
-# the schema epoch from.
+# build identity's dirty check looks at, the SchemaEpoch.swift it reads the
+# schema epoch from, and the Info.plist it installs TBD Server with.
+#
+# The fake build's TBDDaemon answers `--launch-mode` before anything else: it
+# appends its arguments to FAKE_LAUNCH_MODE_LOG, prints FAKE_LAUNCH_MODE
+# (`direct` when unset) and exits, recording no pid. Its TBDServer prints
+# FAKE_HELPER_VERSION (1 when unset) for `--helper-version`.
 #
 #   mkremote <dir> [alternate-update-script]
 mkremote() {
     local d="$1"
     local alternate="${2-}"
-    mkdir -p "$d/scripts" "$d/Sources/TBDShared" "$d/Resources"
+    mkdir -p "$d/scripts" "$d/Sources/TBDShared" "$d/Sources/TBDServer" "$d/Resources"
     if [ -n "$alternate" ]; then
         cp "$alternate" "$d/scripts/update.sh"
     else
@@ -209,18 +219,33 @@ fi
 mkdir -p ".build/arm64-apple-macosx/$config"
 ln -sfn "arm64-apple-macosx/$config" ".build/$config.tmp" && mv -f ".build/$config.tmp" ".build/$config"
 if [ "$product" = TBDDaemon ]; then
-    # Launched as a handover's successor, it stays up the way a daemon that
-    # started does when FAKE_SUCCESSOR_BIN names a copy of sleep called
-    # TBDDaemon, recording its pid beside that copy; otherwise it exits at
-    # once, like a daemon that failed to start.
+    # Asked how to launch it, it answers before it records any pid, so the
+    # probe never stands in for the successor. Launched as a handover's
+    # successor, it stays up the way a daemon that started does when
+    # FAKE_SUCCESSOR_BIN names a copy of sleep called TBDDaemon, recording its
+    # pid beside that copy; otherwise it exits at once, like a daemon that
+    # failed to start.
     cat > ".build/$config/$product" << 'DAEMON'
 #!/bin/sh
+if [ "${1-}" = --launch-mode ]; then
+    printf '%s\n' "$*" >> "${FAKE_LAUNCH_MODE_LOG:-/dev/null}"
+    printf '%s\n' "${FAKE_LAUNCH_MODE:-direct}"
+    exit 0
+fi
 if [ -n "${FAKE_SUCCESSOR_BIN-}" ]; then
     printf '%s\n' "$$" > "$FAKE_SUCCESSOR_BIN.pid"
     exec "$FAKE_SUCCESSOR_BIN" 60
 fi
 exit 0
 DAEMON
+elif [ "$product" = TBDServer ]; then
+    cat > ".build/$config/$product" << 'SERVER'
+#!/bin/sh
+if [ "${1-}" = --helper-version ]; then
+    printf '%s\n' "${FAKE_HELPER_VERSION-1}"
+fi
+exit 0
+SERVER
 else
     printf '#!/bin/sh\nexit 0\n' > ".build/$config/$product"
 fi
@@ -244,6 +269,7 @@ EOF
     # The real source plist, so a fixture build can be assembled into a bundle
     # the way an install does.
     cp "$REPO_ROOT/Resources/TBDApp.Info.plist" "$d/Resources/TBDApp.Info.plist"
+    cp "$REPO_ROOT/Sources/TBDServer/Info.plist" "$d/Sources/TBDServer/Info.plist"
     git -C "$d" init -q -b main
     git -C "$d" config user.email t@t.t
     git -C "$d" config user.name t
@@ -259,7 +285,8 @@ EOF
 #   wake.log              every wake, appended, one id per line
 #
 # Beside it, stubs for open, pkill and pgrep that record their arguments and
-# never touch a real process. With FAKE_APP_STATE naming a file, that file is
+# never touch a real process, and a codesign that succeeds and appends its
+# arguments to FAKE_CODESIGN_LOG. With FAKE_APP_STATE naming a file, that file is
 # a running app: pkill matches it and the app exits (the file goes), pgrep
 # reports it while the file exists, and open starts it (the file comes back).
 # Unset, nothing is ever running.
@@ -356,6 +383,7 @@ exit 1
 EOF
     cat > "$bin/codesign" << 'EOF'
 #!/bin/sh
+printf 'codesign %s\n' "$*" >> "${FAKE_CODESIGN_LOG:-/dev/null}"
 exit 0
 EOF
     cat > "$bin/security" << 'EOF'
@@ -1245,7 +1273,13 @@ test_dry_run_builds_but_installs_nothing() {
     assert_contains "--dry-run builds the CLI" "building TBDCLI" "$out"
     assert_contains "--dry-run builds the pty holder" "building TBDHolder" "$out"
     assert_contains "--dry-run builds the peer helper" "building TBDPeerHelper" "$out"
+    assert_contains "--dry-run builds the helper" "building TBDServer" "$out"
     assert_contains "--dry-run says it installs nothing" "installing nothing" "$out"
+    if [ -e "$case_dir/home/tbd/helper" ]; then
+        fail "--dry-run does not install TBD Server"
+    else
+        pass "--dry-run does not install TBD Server"
+    fi
     assert_not_contains "--dry-run does not assemble a bundle" \
         "assembling and installing" "$out"
     assert_not_contains "--dry-run does not hand over" "handing over" "$out"
@@ -5380,6 +5414,78 @@ test_a_cold_start_hands_over_without_a_predecessor() {
     assert_before "the app is launched, then the wake runs" "$launch" "$wake"
 }
 
+# An update installs TBD Server from the build it installs, into the TBD home,
+# before the handover, whose launch may then go through it. A version is
+# installed once: the next update finds it and leaves it alone, signing
+# nothing, so the privacy grants the user gave it stay with it.
+test_an_update_installs_the_helper_once() {
+    local case_dir out rc log app codesign_log
+    case_dir="$(mkcase update-installs-helper)"
+    mkdir -p "$case_dir/Applications"
+    report_installed_executable "$case_dir"
+    rm -f "$case_dir/home/tbd/tbdd.pid"
+    log="$case_dir/home/tbd/updates/update.log"
+    app="$case_dir/home/tbd/helper/1/TBD Server.app"
+    codesign_log="$case_dir/codesign.log"
+
+    out="$(FAKE_REAL_HANDOVER=1 FAKE_HANDOVER_TIMEOUT=5 FAKE_CODESIGN_LOG="$codesign_log" \
+        FAKE_LAUNCH_MODE_LOG="$case_dir/launch-mode.log" \
+        run_update_around_handover "$case_dir")"; rc=$?
+
+    assert_eq "an update that installs TBD Server succeeds" "0" "$rc"
+    if [ -f "$app/Contents/Info.plist" ]; then
+        pass "TBD Server is installed into the TBD home"
+    else
+        fail "TBD Server is installed into the TBD home: no $app/Contents/Info.plist"
+    fi
+    assert_eq "with the update clone's Info.plist" \
+        "$(cat "$REPO_ROOT/Sources/TBDServer/Info.plist")" \
+        "$(cat "$app/Contents/Info.plist" 2>/dev/null)"
+    assert_eq "and the TBDServer the update built" "1" \
+        "$("$app/Contents/MacOS/TBDServer" --helper-version 2>/dev/null)"
+    assert_contains_literal "the log says where it was installed" \
+        "helper: TBD Server 1 installed at $app" "$(cat "$log" 2>/dev/null)"
+    assert_contains_literal "it is signed as it is installed" "TBD Server.app" \
+        "$(cat "$codesign_log" 2>/dev/null)"
+    assert_before "it is installed before the handover starts the new daemon" \
+        "$(first_line_containing "$log" "helper: TBD Server 1 installed")" \
+        "$(first_line_containing "$log" "starting the new one cold")"
+    assert_contains_literal "the handover asks the new daemon how to launch it, for the TBD home" \
+        "--launch-mode --home $case_dir/home/tbd" "$(cat "$case_dir/launch-mode.log" 2>/dev/null)"
+    assert_contains "and hands over to it" "daemon is serving from" "$out"
+
+    : > "$codesign_log"
+    out="$(FAKE_REAL_HANDOVER=1 FAKE_HANDOVER_TIMEOUT=5 FAKE_CODESIGN_LOG="$codesign_log" \
+        run_update_around_handover "$case_dir")"; rc=$?
+
+    assert_eq "a second update succeeds" "0" "$rc"
+    assert_contains "and logs that TBD Server is already installed" \
+        "helper: TBD Server 1 already installed" "$out"
+    assert_not_contains "and signs nothing for it" "TBD Server.app" "$(cat "$codesign_log" 2>/dev/null)"
+}
+
+# TBD Server is never worth failing an update over: without it every launch is
+# direct. A build whose TBDServer names no version installs no helper, logs
+# why, and the install and the handover go ahead.
+test_a_helper_that_cannot_be_installed_never_fails_the_update() {
+    local case_dir out rc events
+    case_dir="$(mkcase update-helper-not-installed)"
+    events="$case_dir/events.log"
+
+    out="$(FAKE_HELPER_VERSION=none run_update_around_handover "$case_dir")"; rc=$?
+
+    assert_eq "an update whose TBD Server cannot be installed succeeds" "0" "$rc"
+    assert_contains "the log says why TBD Server is not installed" \
+        "helper: warning: .*printed no helper version; TBD Server is not installed" "$out"
+    if [ -e "$case_dir/home/tbd/helper/none" ] || [ -e "$case_dir/home/tbd/helper/1" ]; then
+        fail "no TBD Server is installed"
+    else
+        pass "no TBD Server is installed"
+    fi
+    assert_contains "the bundle is still installed" "^install " "$(cat "$events")"
+    assert_contains "and the daemon still handed over" "^handover " "$(cat "$events")"
+}
+
 # MARK: - Installing and handing over
 
 # A directory that looks enough like an assembled bundle for install and
@@ -5472,9 +5578,14 @@ mv_refusals() {
 }
 
 # Write a stand-in successor daemon at <path>: a script that records its pid
-# in <path>.pid and then becomes a copy of sleep named TBDDaemon, so that it
-# stays up the way a daemon that started does, and daemon_process_is_running
-# (and so stop_daemon_process) takes it for one.
+# in <path>.pid and its environment in <path>.env, and then becomes a copy of
+# sleep named TBDDaemon, so that it stays up the way a daemon that started
+# does, and daemon_process_is_running (and so stop_daemon_process) takes it
+# for one.
+#
+# Asked how to launch it (`--launch-mode`), it answers first and records no
+# pid: its arguments go to <path>.probe-args and its environment to
+# <path>.probe-env, and it prints $STUB_LAUNCH_MODE, `direct` when unset.
 mksuccessor() {
     local path="$1"
     local bin
@@ -5483,8 +5594,45 @@ mksuccessor() {
     cp "$(command -v sleep)" "$bin"
     cat > "$path" << EOF
 #!/bin/sh
+if [ "\${1-}" = --launch-mode ]; then
+    printf '%s\n' "\$@" > "$path.probe-args"
+    env > "$path.probe-env"
+    printf '%s\n' "\${STUB_LAUNCH_MODE:-direct}"
+    exit 0
+fi
 printf '%s\n' "\$\$" > "$path.pid"
+env > "$path.env"
 exec "$bin" 60
+EOF
+    chmod +x "$path"
+}
+
+# Write a stand-in TBD Server at <path>, the counterpart of the one in
+# scripts/restart-bundle-lib.test.sh. Called as `--launch <daemon> <log>`, it
+# records its arguments in <path>.args and the TBD_HANDOVER_FROM_PID it was
+# given in <path>.from, then does what $STUB_HELPER says. `ok` starts <daemon>
+# with its output to <log>, waits up to five seconds for the pid a successor
+# made by mksuccessor records in <daemon>.pid, and prints it; `fails` fails
+# the way a refused launchctl bootstrap does.
+mkstubhelper() {
+    local path="$1"
+    mkdir -p "$(dirname "$path")"
+    cat > "$path" << EOF
+#!/bin/sh
+printf '%s\n' "\$@" > "$path.args"
+printf '%s\n' "\${TBD_HANDOVER_FROM_PID-unset}" > "$path.from"
+case "\${STUB_HELPER-}" in
+    ok)
+        "\$2" > "\$3" 2>&1 &
+        ticks=0
+        while [ ! -s "\$2.pid" ] && [ "\$ticks" -lt 50 ]; do
+            sleep 0.1
+            ticks=\$((ticks + 1))
+        done
+        head -1 "\$2.pid"
+        ;;
+    fails) echo 'TBDServer: launchctl bootstrap failed (exit 5): stub' >&2; exit 1 ;;
+esac
 EOF
     chmod +x "$path"
 }
@@ -5493,7 +5641,8 @@ EOF
 # the app stop between them (there is no app here), against scratch paths,
 # with a stub `tbd` whose reported executable decides whether the handover
 # completes. The successor is <case_root>/newdaemon (mksuccessor), killed
-# afterwards if it is still up.
+# afterwards if it is still up. <case_root> is the TBD home the handover runs
+# against, so it is also the home the launch-mode probe is asked about.
 run_install_and_handover() {
     local case_root="$1" reports="$2" timeout="$3"
     local state="$case_root/state"
@@ -6017,6 +6166,125 @@ test_a_failed_first_install_records_that_nothing_was_restored() {
         "$(cat "$root/Applications/TBD.app/Contents/SourceWorktreePath.txt")"
 }
 
+# MARK: - Launching through TBD Server
+#
+# handover() asks the new daemon how to launch it and launches it that way
+# (launch_daemon_for_handover, shared with scripts/restart.sh): directly, or
+# through TBD Server, falling back to the direct launch when TBD Server
+# cannot. scripts/restart-bundle-lib.test.sh covers every branch of the launch
+# itself; these cases cover what update.sh hands it and what it does with the
+# answer.
+
+# A fixture for a handover through TBD Server in <root>: stubs, a new bundle,
+# a stand-in successor at <root>/newdaemon (mksuccessor) and a stand-in TBD
+# Server at <root>/TBDServer (mkstubhelper).
+mkhelperhandover() {
+    local root="$1"
+    mkdir -p "$root/bin" "$root/Applications"
+    mkstub_tbd "$root/bin"
+    mkbundle "$root/new/TBD.app" "new-clone" >/dev/null
+    mksuccessor "$root/newdaemon"
+    mkstubhelper "$root/TBDServer"
+}
+
+test_the_handover_launches_through_the_helper() {
+    local root out log pid
+    root="$TEST_TMP/handover-through-helper"
+    mkhelperhandover "$root"
+
+    out="$(STUB_LAUNCH_MODE="helper $root/TBDServer" STUB_HELPER=ok \
+        run_install_and_handover "$root" "$root/newdaemon" 5)"
+    log="$(cat "$root/updates/update.log" 2>/dev/null)"
+    pid="$(head -1 "$root/newdaemon.pid" 2>/dev/null | tr -dc '0-9')"
+
+    assert_contains "a handover through TBD Server succeeds" "rc=0" "$out"
+    assert_eq "TBD Server is asked to launch the new daemon into the daemon log" \
+        "$(printf '%s\n' --launch "$root/newdaemon" "$root/tbdd.log")" \
+        "$(cat "$root/TBDServer.args" 2>/dev/null)"
+    assert_eq "and is told which daemon to hand over from" "0" \
+        "$(cat "$root/TBDServer.from" 2>/dev/null)"
+    assert_contains_literal "the log says TBD Server launched the daemon, and its pid" \
+        "launched through TBD Server (PID ${pid:-none})" "$log"
+    assert_contains_literal "and that the new daemon is serving" \
+        "daemon is serving from $root/newdaemon" "$log"
+    assert_not_contains "with no warning" "WARNING" "$log"
+}
+
+# A failed launch through TBD Server falls back to a direct launch that names
+# why, in the log and in the daemon's environment, and the handover goes on.
+test_a_failed_helper_launch_falls_back_in_the_handover() {
+    local root out log
+    root="$TEST_TMP/handover-helper-fails"
+    mkhelperhandover "$root"
+
+    out="$(STUB_LAUNCH_MODE="helper $root/TBDServer" STUB_HELPER=fails \
+        run_install_and_handover "$root" "$root/newdaemon" 5)"
+    log="$(cat "$root/updates/update.log" 2>/dev/null)"
+
+    assert_contains "a handover whose TBD Server launch fails still succeeds" "rc=0" "$out"
+    assert_contains_literal "the log warns that TBD Server could not launch the daemon, and why" \
+        "WARNING: TBD Server could not launch the daemon (launchctl bootstrap failed (exit 5): stub); launching it directly" \
+        "$log"
+    assert_eq "the daemon launched directly carries the reason" \
+        "TBD_LAUNCH_FALLBACK_REASON=launchctl bootstrap failed (exit 5): stub" \
+        "$(grep '^TBD_LAUNCH_FALLBACK_REASON=' "$root/newdaemon.env" 2>/dev/null)"
+    assert_contains_literal "and is serving" "daemon is serving from $root/newdaemon" "$log"
+}
+
+# The launch mode is read for the TBD home the update runs against, passed as
+# an argument, while the probe itself runs fenced: its own TBD_HOME is a
+# scratch one, and an inherited TBD_HANDOVER_FROM_PID is removed, so a daemon
+# from before --launch-mode retires nothing. The daemon launched afterwards is
+# told the real predecessor, here none, not the inherited value.
+test_the_handover_probe_reads_the_real_home() {
+    local root out home
+    root="$TEST_TMP/handover-probe-home"
+    mkhelperhandover "$root"
+
+    out="$(TBD_HANDOVER_FROM_PID=99 run_install_and_handover "$root" "$root/newdaemon" 5)"
+
+    assert_contains "the handover succeeds" "rc=0" "$out"
+    assert_eq "the new daemon is asked how to launch it for the TBD home" \
+        "$(printf '%s\n' --launch-mode --home "$root")" \
+        "$(cat "$root/newdaemon.probe-args" 2>/dev/null)"
+    home="$(sed -n 's/^TBD_HOME=//p' "$root/newdaemon.probe-env" 2>/dev/null)"
+    case "$home" in
+        "$TEST_TMP/tbd-probe."*) pass "the probe's own TBD_HOME is a fenced one" ;;
+        *) fail "the probe's own TBD_HOME is a fenced one: [$home]" ;;
+    esac
+    if [ -f "$root/newdaemon.probe-env" ]; then
+        assert_eq "the probe is given no TBD_HANDOVER_FROM_PID" "" \
+            "$(grep '^TBD_HANDOVER_FROM_PID=' "$root/newdaemon.probe-env")"
+    else
+        fail "the probe is given no TBD_HANDOVER_FROM_PID: it recorded no environment"
+    fi
+    assert_eq "the daemon launched is told the real predecessor, not the inherited one" \
+        "TBD_HANDOVER_FROM_PID=0" "$(grep '^TBD_HANDOVER_FROM_PID=' "$root/newdaemon.env" 2>/dev/null)"
+}
+
+# An --auto run inherits the daemon's environment from UpdateLauncher, and a
+# daemon TBD Server launched carries TBD_LAUNCH_MODE and TBD_HELPER_VERSION in
+# it. A direct launch from there must not pass the label on.
+test_a_direct_handover_drops_inherited_launch_labels() {
+    local root out name
+    root="$TEST_TMP/handover-drops-labels"
+    mkhelperhandover "$root"
+
+    out="$(TBD_LAUNCH_MODE=helper TBD_HELPER_VERSION=1 TBD_LAUNCH_FALLBACK_REASON=stale \
+        run_install_and_handover "$root" "$root/newdaemon" 5)"
+
+    assert_contains "a direct handover with inherited labels succeeds" "rc=0" "$out"
+    if [ ! -f "$root/newdaemon.env" ]; then
+        fail "the new daemon recorded its environment"
+        return
+    fi
+    pass "the new daemon recorded its environment"
+    for name in TBD_LAUNCH_MODE TBD_HELPER_VERSION TBD_LAUNCH_FALLBACK_REASON; do
+        assert_eq "a direct handover drops an inherited $name" "" \
+            "$(grep "^$name=" "$root/newdaemon.env")"
+    done
+}
+
 # MARK: - Handover helpers
 
 test_paths_match_resolves_symlinks() {
@@ -6437,6 +6705,8 @@ test_the_app_and_the_wake_wait_for_the_predecessor_to_exit
 test_a_predecessor_that_never_exits_fails_the_handover
 test_a_successor_that_dies_fails_the_handover_at_once
 test_a_cold_start_hands_over_without_a_predecessor
+test_an_update_installs_the_helper_once
+test_a_helper_that_cannot_be_installed_never_fails_the_update
 test_a_failed_handover_restores_the_previous_bundle
 test_a_rollback_says_when_the_restored_bundle_is_not_registered
 test_a_rollback_never_deletes_the_kept_bundle_in_place
@@ -6450,6 +6720,10 @@ test_an_interruption_between_the_keeps_renames_with_the_link_stuck_puts_the_kept
 test_a_completed_handover_keeps_the_previous_bundle
 test_a_first_install_has_no_previous_bundle
 test_a_failed_first_install_records_that_nothing_was_restored
+test_the_handover_launches_through_the_helper
+test_a_failed_helper_launch_falls_back_in_the_handover
+test_the_handover_probe_reads_the_real_home
+test_a_direct_handover_drops_inherited_launch_labels
 test_paths_match_resolves_symlinks
 test_a_daemon_that_reports_another_binary_fails_the_handover
 test_the_answer_that_ends_the_wait_decides
