@@ -261,10 +261,12 @@ ledger_cat() {
 # The scan blanks the comments and string literals of each Swift file that
 # names `flaky`, delimiting them as Swift's lexer does, so a doc-comment
 # example, a trait commented out and a trait quoted in a message make no row:
-#   - Block comments nest. A `#/` regex runs to `/` and its `#`s, and a `\`
-#     in it makes the character after it part of the pattern.
+#   - A line comment ends at a CR or an LF. Block comments nest. A `#/`
+#     regex runs to `/` and its `#`s, and a `\` in it makes the character
+#     after it part of the pattern.
 #   - A backticked name is a name, whatever it holds: in `` `says "hi"` ``
-#     the quotes open no string.
+#     the quotes open no string, and in `` `cases (` `` the parenthesis
+#     opens none.
 #   - A string's opener, `"` or `"""` after any number of `#`s, sets its
 #     closer; an escape is `\` and those `#`s, and `\(…)` holds code read the
 #     same way. `"""` opens a multi-line string, except that after `#`s it
@@ -290,7 +292,8 @@ ledger_cat() {
 # adopts no issue through the row, and flake-verify, finding no row for a
 # target quarantined only through it, reads the target's retry records as
 # unexpected and fails every iteration rather than pass a fix. F6 names the
-# row.
+# row. A row whose backticked name holds a `(` gets a line on stderr too: the
+# flake tools end a test's name at its first `(`, so they match no test to it.
 #
 # The scan does not see a trait made through a stored reference to
 # `.flaky(issue:)`, or a Swift file reached through a symbolic link, and a
@@ -300,8 +303,8 @@ ledger_cat() {
 # stderr naming where it opens, and fails the command when a `.flaky(` follows
 # it, since that may be a quarantine the rows leave out. A misread that a later
 # delimiter closes again is silent. A file or directory under Tests/ it cannot
-# read, or a missing Tests/, fails the command, which every caller treats as
-# fatal.
+# look up or read, or a missing Tests/, fails the command, which every caller
+# treats as fatal.
 inventory() {
   local out="" root="."
   while [[ $# -gt 0 ]]; do
@@ -315,20 +318,24 @@ inventory() {
   : > "$out" || die "inventory: cannot write $out"
 
   python3 -I -S -B - "$root" > "$out" <<'PY' || exit 2
-import os, re, sys
+import os, re, stat, sys
 
 # What opens a comment, a string or a #/ regex, and a backticked name, read
 # whole; INNER adds the parentheses of an interpolation.
 TOP = re.compile(r'//|/\*|#*"|#+/|`[^`\r\n]*`')
 INNER = re.compile(r'//|/\*|#*"|#+/|[()]|`[^`\r\n]*`')
 BLOCK = re.compile(r'/\*|\*/')
+# A line ends at a CR, an LF or a CRLF, as a Swift line does.
 EOL = re.compile(r'[\r\n]|\Z')
-PAREN = re.compile(r'[()]')
+LINE_BREAK = re.compile(r'\r\n?|\n')
+# A parenthesis, a brace or a semicolon, and a backticked name, read whole so
+# that what it holds counts as none of them.
+DELIMITER = re.compile(r'`[^`\r\n]*`|[(){};]')
 TEST = re.compile(r'@(?:Testing\.)?Test[ \t]*\(')
 FLAKY = re.compile(r'\.`?flaky`?\s*\(')
 ISSUE = re.compile(r'\s*`?issue`?\s*:\s*(?:([0-9][0-9_]*)\s*[,)]|\))')
 FUNC = re.compile(r'\bfunc\b')
-NAME = re.compile(r'\s+(`[^`\n]+`|[^\W\d]\w*)\s*[(<]')
+NAME = re.compile(r'\s+(`[^`\r\n]+`|[^\W\d]\w*)\s*[(<]')
 PLAIN = re.compile(r'[^\W\d]\w*\Z')
 
 
@@ -371,7 +378,7 @@ def code_of(text):
                 i = code_end(i + 1, INNER) if text.startswith("(", i) else i + 1
                 if i < 0:
                     return -1
-            elif text[i] == "\n" and not multi:
+            elif text[i] in "\r\n" and not multi:
                 return i
             else:
                 i += 1
@@ -405,8 +412,7 @@ def code_of(text):
                 pass  # a backticked name is a name, whatever it holds
             else:
                 if token == "//":
-                    i = text.find("\n", start)
-                    i = n if i < 0 else i
+                    i = EOL.search(text, start).start()
                 elif token == "/*":
                     i = block_end(start)
                 elif token.endswith("/"):
@@ -423,12 +429,17 @@ def code_of(text):
     return "".join(out), unclosed
 
 
+def line_of(text, offset):
+    """The number of the line that `offset` is on, counted from 1."""
+    return len(LINE_BREAK.findall(text, 0, offset)) + 1
+
+
 def lost(between):
     """Whether a `{`, `}` or `;` stands outside parentheses between an
     attribute and the `func` after it, where only attributes and modifiers
     may stand."""
     depth = 0
-    for ch in between:
+    for ch in DELIMITER.findall(between):
         if ch == "(":
             depth += 1
         elif ch == ")":
@@ -458,7 +469,7 @@ def rows_of(path, text):
     hidden = False
     if unclosed is not None:
         start, token = unclosed
-        line = text.count("\n", 0, start) + 1
+        line = line_of(text, start)
         if token == "/*":
             kind = "block comment"
         elif token.endswith("/"):
@@ -477,11 +488,14 @@ def rows_of(path, text):
     spans = []
     for m in TEST.finditer(code):
         depth, close = 0, -1
-        for p in PAREN.finditer(code, m.end() - 1):
-            depth += 1 if p.group() == "(" else -1
-            if depth == 0:
-                close = p.start()
-                break
+        for p in DELIMITER.finditer(code, m.end() - 1):
+            if p.group() == "(":
+                depth += 1
+            elif p.group() == ")":
+                depth -= 1
+                if depth == 0:
+                    close = p.start()
+                    break
         spans.append((m.end() - 1, close))
     rows = []
     for m in FLAKY.finditer(code):
@@ -497,11 +511,14 @@ def rows_of(path, text):
             if open_ < m.start() and (close < 0 or m.start() < close):
                 func = test_function(code, close) if close >= 0 else "?"
                 break
+        line = line_of(text, m.start())
         unread = [what for what, value in (("test function", func), ("issue", number)) if value == "?"]
         if unread:
-            line = code.count("\n", 0, m.start()) + 1
             sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: cannot read the "
                              f"{' and '.join(unread)} of this .flaky(, so its row says ?\n")
+        if "(" in func:
+            sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: the flake tools end a "
+                             f"test's name at its first (, so no test ID they read matches {func}\n")
         rows.append(f"{path}\t{func}\t{number}\n")
     return rows, hidden
 
@@ -518,8 +535,9 @@ def main(root):
             subdirectories.sort()
             for name in sorted(files):
                 full = os.path.join(directory, name)
-                if not name.endswith(".swift") or os.path.islink(full) or not os.path.isfile(full):
-                    continue
+                # A file it cannot look up fails the command, as one it cannot read does.
+                if not name.endswith(".swift") or not stat.S_ISREG(os.lstat(full).st_mode):
+                    continue  # a symbolic link is not followed
                 with open(full, "rb") as f:
                     text = f.read().decode("utf-8", "surrogateescape")
                 if "flaky" in text:

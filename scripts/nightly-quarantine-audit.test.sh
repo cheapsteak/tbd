@@ -1705,7 +1705,7 @@ SWIFT
   assert_each_mutation_changes_its_row "$tree" <<< "2001|$LINE_READER"
   # shellcheck disable=SC2016 # the sed expressions must reach sed unexpanded
   assert_each_mutation_changes_its_row "$tree" <<'MUTATIONS'
-2006|s/(NAME = re\.compile\(r.\\s\+\()`\[\^`\\n\]\+`\|/\1/
+2006|s/(NAME = re\.compile\(r.\\s\+\()`\[\^`\\r\\n\]\+`\|/\1/
 2005|s/if name\.startswith\("`"\) and PLAIN/if False and PLAIN/
 2007|s/^(TOP = re\.compile\(r.\/\/\|\/\\\*\|)#\*"\|/\1/
 2008|s/`\?issue`\?\\s\*:\\s\*/`?issue`?:\\s*/
@@ -1818,8 +1818,12 @@ SWIFT
   local no_top='s/^(TOP = .*)\|`\[\^`\\r\\n\]\*`/\1/' no_inner='s/^(INNER = .*)\|`\[\^`\\r\\n\]\*`/\1/'
   assert_each_mutation_changes_its_row "$tree" <<< "2901|$no_top
 2902|$no_top"
+  # The mutant reads the name's quote as opening a string, so it fails on
+  # purpose; its exit status and stderr show that it ran.
   inventory_of "$(mk_mutant "$no_inner")" "$tree"
-  assert_lacks "interpolation mutation -> #2903 lost, so this case can fail" "$INV_OUT" \
+  assert_eq "interpolation mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+  assert_contains "interpolation mutation -> stderr names the interpolation's line" "$INV_ERR" "$file:4:"
+  assert_lacks "interpolation mutation -> #2903 lost" "$INV_OUT" \
     "$(rows_in "$file" 'afterAnInterpolation|2903')"
 
   tree="$(mktmpd)"
@@ -1833,6 +1837,81 @@ SWIFT
     "$(rows_in "$file" '`matches a/*b`|2905' 'next|2906')" "$INV_OUT"
   inventory_of "$(mk_mutant "$no_top")" "$tree"
   assert_eq "name-as-code mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+
+  # A parenthesis in a backticked name opens none: it neither keeps an
+  # attribute open nor hides the brace of a lost declaration.
+  tree="$(mktmpd)"
+  swift_fixture "$tree" RawNames.swift <<'SWIFT'
+struct RawArguments {
+    @Test(.flaky(issue: 2907)) @Tagged(`(`) var notATest: Int { 0 }
+    func later() {}
+    @Test(.flaky(issue: 2908), arguments: Self.`cases (`)
+    func overRawArguments(_ n: Int) {}
+}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "parentheses in backticked names -> the lost declaration's ?, and the test's row" \
+    "$(rows_in "$file" '?|2907' 'overRawArguments|2908')" "$INV_OUT"
+  assert_eq "parentheses in backticked names -> only the lost declaration on stderr" \
+    "nightly-quarantine-audit: inventory: $file:2: cannot read the test function of this .flaky(, so its row says ?" \
+    "$INV_ERR"
+  # MUTATIONS: count the parentheses in a name, past the attribute and in it.
+  assert_each_mutation_changes_its_row "$tree" <<'MUTATIONS'
+2907|s/DELIMITER\.findall\(between\)/re.findall("[(){};]", between)/
+2908|s/DELIMITER\.finditer\(code,/re.compile("[()]").finditer(code,/
+MUTATIONS
+
+  # The flake tools end a test's name at its first `(`, so a row whose name
+  # holds one matches no test of theirs, and stderr says so.
+  tree="$(mktmpd)"
+  swift_fixture "$tree" RawNames.swift <<'SWIFT'
+@Test(.flaky(issue: 2909)) func `runs (fast)`() {}
+SWIFT
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "a parenthesis in a test's name -> exit 0" "0" "$INV_RC"
+  # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
+  assert_eq "a parenthesis in a test's name -> its row" "$(rows_in "$file" '`runs (fast)`|2909')" "$INV_OUT"
+  assert_eq "a parenthesis in a test's name -> a line on stderr" \
+    "nightly-quarantine-audit: inventory: $file:1: the flake tools end a test's name at its first (, so no test ID they read matches \`runs (fast)\`" \
+    "$INV_ERR"
+  inventory_of "$(mk_mutant 's/^( *)if "\(" in func:$/\1if False:/')" "$tree"
+  assert_eq "quiet mutation -> nothing on stderr, so this case can fail" "" "$INV_ERR"
+}
+
+test_inventory_ends_a_line_at_a_carriage_return() {
+  # Swift ends a line at a CR, an LF or a CRLF. A line comment ends at a
+  # lone CR, a string that a line end cuts off ends there too, and the lines
+  # stderr names are counted the same way.
+  local dir=Tests/AcmeTests tree
+  tree="$(mktmpd)"; mkdir -p "$tree/$dir"
+  printf '// a note\r@Test(.flaky(issue: 3001))\nfunc afterAComment() {}\n' > "$tree/$dir/Comment.swift"
+  printf 'let r = /"/\r@Test(.flaky(issue: 3002)) func afterABareRegex() {}\r' > "$tree/$dir/Bare.swift"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "a CR ends a comment and a cut-off string -> the traits after them" \
+    "$(rows_in "$dir/Bare.swift" 'afterABareRegex|3002'; rows_in "$dir/Comment.swift" 'afterAComment|3001')" \
+    "$INV_OUT"
+  assert_eq "a CR ends a comment and a cut-off string -> nothing on stderr" "" "$INV_ERR"
+  # MUTATIONS: end a line comment at an LF only; end a string the same way.
+  assert_each_mutation_changes_its_row "$tree" <<< '3001|s/^EOL = re\.compile\(.*$/EOL = re.compile(r"\\n|\\Z")/'
+  inventory_of "$(mk_mutant 's/elif text\[i\] in "\\r\\n" and not multi:/elif text[i] == "\\n" and not multi:/')" "$tree"
+  assert_eq "LF-only string mutation -> exit 2, so this case can fail" "2" "$INV_RC"
+  assert_contains "LF-only string mutation -> stderr names the string" "$INV_ERR" "$dir/Bare.swift:1:"
+
+  tree="$(mktmpd)"; mkdir -p "$tree/$dir"
+  printf 'struct A {\r    static let issue = 1\r    @Test(.flaky(issue: Self.issue)) func underCR() {}\r}\r' \
+    > "$tree/$dir/CR.swift"
+  printf 'struct B {\r\n    static let issue = 1\r\n    @Test(.flaky(issue: Self.issue)) func underCRLF() {}\r\n}\r\n' \
+    > "$tree/$dir/CRLF.swift"
+  inventory_of "$SCRIPT" "$tree"
+  assert_contains "a CR -> stderr counts it as a line break" "$INV_ERR" "$dir/CR.swift:3: cannot read"
+  assert_contains "a CRLF -> stderr counts it as one" "$INV_ERR" "$dir/CRLF.swift:3: cannot read"
+  # MUTATIONS: count LFs only; count a CRLF as two breaks.
+  inventory_of "$(mk_mutant 's/^LINE_BREAK = re\.compile\(.*$/LINE_BREAK = re.compile(r"\\n")/')" "$tree"
+  assert_contains "LF-only count mutation -> CR.swift's line is 1, so this case can fail" \
+    "$INV_ERR" "$dir/CR.swift:1: cannot read"
+  inventory_of "$(mk_mutant 's/^LINE_BREAK = re\.compile\(.*$/LINE_BREAK = re.compile(r"[\\r\\n]")/')" "$tree"
+  assert_contains "CR-or-LF count mutation -> CRLF.swift's line is 5, so this case can fail" \
+    "$INV_ERR" "$dir/CRLF.swift:5: cannot read"
 }
 
 # MUTATION shared by the cases below: read every `"""` as a multi-line opener.
@@ -1964,7 +2043,7 @@ SWIFT
     "$(rows_in "$file" 'afterEveryLiteral|2703')" "$INV_OUT"
   assert_eq "every literal closed -> nothing on stderr" "" "$INV_ERR"
   # MUTATION: read a line comment that the end of the file ends as open.
-  inventory_of "$(mk_mutant '/^ *i = n if i < 0 else i$/d')" "$tree"
+  inventory_of "$(mk_mutant 's/^( *i = )EOL\.search\(text, start\)\.start\(\)$/\1text.find("\\n", start)/')" "$tree"
   assert_contains "open-comment mutation -> a line on stderr, so this case can fail" "$INV_ERR" "$file:16:"
 }
 
@@ -2041,8 +2120,23 @@ test_inventory_fails_when_it_cannot_read_the_tree() {
   assert_eq "no-onerror mutation: no Tests/ -> exit 0, so this case can fail" "0" "$INV_RC"
   inventory_of "$(mk_mutant "$swallow")" "$tree"
   assert_eq "swallow mutation: no Tests/ -> exit 0, so this case can fail" "0" "$INV_RC"
+  # A symbolic link is skipped, not followed, whether or not it resolves.
+  local isfile='s/not stat\.S_ISREG\(os\.lstat\(full\)\.st_mode\)/not os.path.isfile(full)/'
+  tree="$(mktmpd)"
+  swift_fixture "$tree" Case.swift <<'SWIFT'
+@Test(.flaky(issue: 1201)) func t() {}
+SWIFT
+  mv "$tree/Tests/AcmeTests/Case.swift" "$tree/Case.swift"
+  ln -s ../../Case.swift "$tree/Tests/AcmeTests/Link.swift"
+  ln -s ../../Missing.swift "$tree/Tests/AcmeTests/Dangling.swift"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "symbolic links -> exit 0" "0" "$INV_RC"
+  assert_eq "symbolic links -> no row" "" "$INV_OUT"
+  inventory_of "$(mk_mutant "$isfile")" "$tree"
+  assert_eq "isfile mutation: a link -> followed, so this case can fail" \
+    "$(rows_in Tests/AcmeTests/Link.swift 't|1201')" "$INV_OUT"
   if [[ "$(id -u)" -eq 0 ]]; then
-    echo "skip - unreadable file: root reads it anyway"
+    echo "skip - unreadable file and directory: root reads them anyway"
     return
   fi
   tree="$(mktmpd)"
@@ -2056,6 +2150,15 @@ SWIFT
   inventory_of "$(mk_mutant "$swallow")" "$tree"
   assert_eq "swallow mutation: an unreadable file -> exit 0, so this case can fail" "0" "$INV_RC"
   chmod 644 "$tree/Tests/AcmeTests/Case.swift"
+  # A directory it can list but not search: the walk names the file, and
+  # looking the file up fails.
+  chmod 400 "$tree/Tests/AcmeTests"
+  inventory_of "$SCRIPT" "$tree"
+  assert_eq "a file it cannot look up -> exit 2" "2" "$INV_RC"
+  assert_contains "a file it cannot look up -> its error on stderr" "$INV_ERR" "Case.swift"
+  inventory_of "$(mk_mutant "$isfile")" "$tree"
+  assert_eq "isfile mutation: a file it cannot look up -> exit 0, so this case can fail" "0" "$INV_RC"
+  chmod 755 "$tree/Tests/AcmeTests"
 }
 
 # Copies each Swift file under $1/Tests into $2/tree, planting
@@ -2063,31 +2166,43 @@ SWIFT
 # names: a line that opens with `@Test` and holds `func NAME(`, or one that
 # opens with `@Test` above a line that opens with `func NAME(`. The rule skips
 # a candidate with a `"` or `//` before its `func`, and one inside a `/* */` or
-# `"""` region, which it finds by counting `/*` and `*/` on each line and by
-# taking a line that ends with `"""` to open a string and one that starts with
-# it to close one; a file whose regions do not pair up gets no trait. Its job
-# is to be right whenever it plants, not to plant everywhere. Writes one row
-# per planted trait to $2/planted.tsv: file, function, issue, line. It shares
-# nothing with the inventory's reader.
+# `"""` region. It finds those by counting `/*` and `*/` on each line, and by
+# taking a line that ends with `"""` after any number of `#`s to open a string
+# that only a line starting with `"""` and the same `#`s closes. A file gets no
+# trait when its regions do not pair up, or when the rule cannot be sure of
+# them: a line with `//` that opens a string, a string opened in an
+# interpolation, a closer that opens another string, a multi-line `#/` regex.
+# Its job is to be right whenever it plants, not to plant everywhere. Writes
+# one row per planted trait to $2/planted.tsv: file, function, issue, line.
+# It shares nothing with the inventory's reader. $3, if given, is a sed
+# program run over the planter's source first, for a mutation proof.
 plant_every_test_file() {
-  python3 -I - "$1" "$2" <<'PY'
+  sed -E "${3-}" <<'PY' | python3 -I - "$1" "$2"
 import os, re, sys
 
 source, work = sys.argv[1], sys.argv[2]
 ATTRIBUTE = re.compile(r'\s*@Test\b')
 FUNC = re.compile(r'\bfunc\s+(`[^`]+`|[A-Za-z_]\w*)\s*[(<]')
 QUOTES = '"""'
+OPENER = re.compile(r'(#*)"""$')
+REGEX_OPENER = re.compile(r'#+/$')
 
 
 def last_test(lines):
-    last, depth, in_string = None, 0, False
+    last, depth, closer = None, 0, None
     for k, line in enumerate(lines):
-        if in_string:
-            if line.lstrip().startswith(QUOTES):
-                in_string = False
-                if line.rstrip().endswith(QUOTES) and line.strip() != QUOTES:
+        end = line.rstrip()
+        if closer:
+            rest = line.lstrip()
+            if rest.startswith(closer) and not rest[len(closer):].startswith("#"):
+                if OPENER.search(end) and line.strip() != closer:
                     return None  # a closer that opens another string
+                closer = None
+            elif end.endswith(QUOTES) and "\\" + closer[3:] + "(" in line:
+                return None  # a string opened in an interpolation
             continue
+        if REGEX_OPENER.search(end):
+            return None  # a multi-line regex
         if depth == 0 and ATTRIBUTE.match(line) and not any(s in line for s in ("/*", "*/", QUOTES)):
             func = FUNC.search(line)
             before = line[:func.start()] if func else ""
@@ -2098,8 +2213,14 @@ def last_test(lines):
         depth += line.count("/*") - line.count("*/")
         if depth < 0:
             return None
-        in_string = depth == 0 and line.rstrip().endswith(QUOTES)
-    return None if depth or in_string else last
+        opener = OPENER.search(end)
+        if opener and depth:
+            return None  # comment text, or a string after a `/*` in text
+        if opener and "//" in line:
+            return None  # the quotes may be in a comment
+        if opener:
+            closer = QUOTES + opener.group(1)
+    return None if depth or closer else last
 
 
 issue, rows = 900000, []
@@ -2135,10 +2256,12 @@ PY
 
 # Runs `inventory` from $1 over the planted tree in $2 and prints what it gets
 # wrong. When the inventory fails, that is its stderr and what the failure
-# means. Otherwise it is each planted trait it does not find on its own test,
-# each row that neither a planted trait nor the unplanted tree ($2/own.tsv)
-# accounts for, and each stderr line the unplanted tree ($2/own.err) does not
-# give. Sets INV_OUT, INV_ERR and INV_RC as `inventory_of` does.
+# means. Otherwise its rows must be the unplanted tree's ($2/own.tsv) and one
+# for each planted trait, each as many times as those give it: it is each
+# planted trait it does not find on its own test, each of the unplanted
+# tree's rows it loses, each row neither accounts for, and each stderr line
+# the unplanted tree ($2/own.err) does not give. Sets INV_OUT, INV_ERR and
+# INV_RC as `inventory_of` does.
 misreads_of() {
   inventory_of "$1" "$2/tree"
   if [[ "$INV_RC" -ne 0 ]]; then
@@ -2150,12 +2273,18 @@ misreads_of() {
   printf '%s\n' "$INV_ERR" > "$2/err.txt"
   {
     awk -F'\t' -v why="$why" '
-      FILENAME == ARGV[1] { at[$1 FS $2 FS $3] = $1 ":" $4 ": #" $3 ", planted on " $2 ", is not on it in the rows: "; next }
-      FILENAME == ARGV[2] { own[$0]; next }
+      FILENAME == ARGV[1] { k = $1 FS $2 FS $3; want[k]++; at[k] = $1 ":" $4 ": #" $3 ", planted on " $2 ", is not on it in the rows: "; next }
       $0 == "" { next }
-      $0 in at { found[$0]++; next }
-      !($0 in own) { print $1 ": a row the planting does not account for, " $2 " #" $3 ": " why }
-      END { for (k in at) if (found[k] != 1) print at[k] why }
+      FILENAME == ARGV[2] { want[$0]++; next }
+      { got[$0]++ }
+      END {
+        for (k in want) if (got[k] < want[k]) {
+          split(k, f, FS)
+          if (k in at) print at[k] why
+          else print f[1] ": the unplanted tree gives the row " f[2] " #" f[3] ", and the planted tree loses it: " why
+        }
+        for (k in got) if (got[k] > want[k]) { split(k, f, FS); print f[1] ": a row the planting does not account for, " f[2] " #" f[3] ": " why }
+      }
     ' "$2/planted.tsv" "$2/own.tsv" "$2/rows.tsv"
     awk -v why="$why" '
       FILENAME == ARGV[1] { own[$0]; next }
@@ -2241,18 +2370,130 @@ struct ConstantIssue {
     @Test func other() {}
 }
 SWIFT
+  # A raw string's own `"""` lines do not close it; only `"""#` does.
+  swift_fixture "$root" RawFixtureNestedString.swift <<'SWIFT'
+struct RawFixtureNestedString {
+    @Test func scansSource() { #expect(Self.source.contains("inner")) }
+    static let source = #"""
+        let message = """
+            hello
+            """
+        @Test func inner() {}
+        """#
+}
+SWIFT
+  # Regions the rule cannot be sure of, so the file gets no trait: quotes
+  # that may be in a comment, a string opened in an interpolation or after a
+  # `/*` in text, a multi-line regex.
+  swift_fixture "$root" CommentThenRawFixture.swift <<'SWIFT'
+struct CommentThenRawFixture {
+    @Test func outer() {}
+    // a multi-line string opens with """
+    static let source = #"""
+        let message = """
+            hello
+            """
+        @Test func afterTheComment() {}
+        """#
+}
+SWIFT
+  swift_fixture "$root" StringInAnInterpolation.swift <<'SWIFT'
+struct StringInAnInterpolation {
+    @Test func outer() {}
+    static let text = """
+        \(Self.items.map { """
+            - \($0)
+            """ }.joined())
+        @Test func inTheText() {}
+        """
+    static let other = """
+        x
+        """
+}
+SWIFT
+  swift_fixture "$root" GlobThenFixture.swift <<'SWIFT'
+struct GlobThenFixture {
+    @Test func outer() {}
+    static let glob = "Sources/*.swift"
+    static let source = """
+        */
+        @Test func afterTheGlob() {}
+        """
+    static let other = """
+        x
+        """
+}
+SWIFT
+  swift_fixture "$root" MultiLineRegex.swift <<'SWIFT'
+struct MultiLineRegex {
+    @Test func matches() {}
+    static let pattern = #/
+        @Test func notATest(.*)
+        /#
+}
+SWIFT
+  # A one-line regex is one the rule can classify: its file gets a trait.
+  swift_fixture "$root" OneLineRegex.swift <<'SWIFT'
+struct OneLineRegex {
+    static let pattern = #/@Test func notATest\(\)/#
+    @Test func matches() {}
+}
+SWIFT
   planted_misreads "$root" "$SCRIPT" "$d" > "$d/report"
   assert_eq "fixtures -> the inventory reads each, so nothing to report" "" "$(cat "$d/report")"
   assert_eq "fixtures -> a trait on each test the line rule can name for certain" \
     "$(printf 'Tests/AcmeTests/BlockCommentedLast.swift\tstillRuns\t900001\t2
 Tests/AcmeTests/ConstantIssue.swift\tother\t900002\t4
-Tests/AcmeTests/SourceFixture.swift\tscansSource\t900003\t2')" "$(cat "$d/planted.tsv")"
+Tests/AcmeTests/OneLineRegex.swift\tmatches\t900003\t3
+Tests/AcmeTests/RawFixtureNestedString.swift\tscansSource\t900004\t2
+Tests/AcmeTests/SourceFixture.swift\tscansSource\t900005\t2')" "$(cat "$d/planted.tsv")"
+  # MUTATIONS of the line rule, one per region it reads: each plants a trait
+  # in text, which the inventory rightly does not find. The first closes a
+  # raw string at any `"""`.
+  local w file func mutation
+  while IFS='|' read -r file func mutation; do
+    w="$(mktmpd)"
+    plant_every_test_file "$root" "$w" "$mutation"
+    assert_contains "line-rule mutation [$mutation] -> a trait on $func, so this case can fail" \
+      "$(cat "$w/planted.tsv")" "$(printf 'Tests/AcmeTests/%s\t%s\t' "$file" "$func")"
+  done <<'MUTATIONS'
+RawFixtureNestedString.swift|inner|s/closer = QUOTES \+ opener\.group\(1\)/closer = QUOTES/
+CommentThenRawFixture.swift|afterTheComment|s/if opener and "\/\/" in line:/if False:/
+StringInAnInterpolation.swift|inTheText|s/elif end\.endswith\(QUOTES\) and .*:$/elif False:/
+GlobThenFixture.swift|afterTheGlob|s/return None  # comment text/opener = None  # comment text/
+MultiLineRegex.swift|notATest|s/if REGEX_OPENER\.search\(end\):/if False:/
+MUTATIONS
   # The unplanted tree's stderr is what the planted tree's is held to: held
   # to empty, the constant's line reads as a misread.
   : > "$d/own.err"
   misreads_of "$SCRIPT" "$d" > "$d/report"
   assert_contains "empty-baseline variant -> the constant's stderr line reported, so this case can fail" \
     "$(cat "$d/report")" "a line on stderr the unplanted tree does not give"
+}
+
+test_inventory_planting_keeps_the_tree_s_own_rows() {
+  # Planted on a test that already carries a quarantine, the trait goes
+  # first in its attribute; the tree's own row must still be read.
+  local root d file=Tests/AcmeTests/AlreadyQuarantined.swift
+  root="$(mktmpd)"; d="$(mktmpd)"
+  swift_fixture "$root" AlreadyQuarantined.swift <<'SWIFT'
+struct AlreadyQuarantined {
+    @Test(.flaky(issue: 1234)) func retried() {}
+}
+SWIFT
+  planted_misreads "$root" "$SCRIPT" "$d" > "$d/report"
+  assert_eq "a quarantined last test -> a trait planted on it" \
+    "$(printf '%s\tretried\t900001\t2' "$file")" "$(cat "$d/planted.tsv")"
+  assert_eq "a quarantined last test -> both traits read, so nothing to report" "" "$(cat "$d/report")"
+  # MUTATION: keep only each test's first row in a file, as a reader that
+  # reads only the first trait of an attribute does.
+  # shellcheck disable=SC2016 # the sed expression must reach sed unexpanded
+  local first='s/^( *)rows \+= file_rows$/\1rows += [r for k, r in enumerate(file_rows) if r.split(chr(9))[1] not in [s.split(chr(9))[1] for s in file_rows[:k]]]/'
+  misreads_of "$(mk_mutant "$first")" "$d" > "$d/report"
+  assert_eq "first-trait mutation -> the mutant runs" "0" "$INV_RC"
+  assert_contains "first-trait mutation -> the tree's own row reported lost, so this case can fail" \
+    "$(cat "$d/report")" "$file: the unplanted tree gives the row retried #1234, and the planted tree loses it: "
+  assert_eq "first-trait mutation -> and nothing else" "1" "$(wc -l < "$d/report" | tr -d ' ')"
 }
 
 # ---------------------------------------------------------------------------
