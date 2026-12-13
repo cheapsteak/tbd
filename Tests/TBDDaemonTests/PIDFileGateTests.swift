@@ -55,11 +55,20 @@ struct PIDFileGateTests {
     private func passOnThreads(
         _ gates: [PIDFileGate], handoverEnv: String?
     ) async throws -> [HandoverDecision] {
-        let runs = gates.map { gate -> GateRun in
+        try await awaitPasses(startPasses(gates, handoverEnv: handoverEnv))
+    }
+
+    /// Starts every gate's pass, each on a thread of its own, without waiting.
+    private func startPasses(_ gates: [PIDFileGate], handoverEnv: String?) -> [GateRun] {
+        gates.map { gate -> GateRun in
             let run = GateRun()
             Thread { run.finish(Result { try gate.pass(handoverEnv: handoverEnv) }) }.start()
             return run
         }
+    }
+
+    /// Waits, bounded, for every pass `startPasses` started to return.
+    private func awaitPasses(_ runs: [GateRun]) async throws -> [HandoverDecision] {
         let returned = try await waitFor(
             "every gate's pass to return",
             observed: { "\(runs.filter { $0.result != nil }.count) of \(runs.count) returned" }
@@ -82,36 +91,84 @@ struct PIDFileGateTests {
 
     // MARK: - The race
 
+    /// Whether another open file description holds an exclusive `flock` on
+    /// `path`: a fresh descriptor's non-blocking try fails with
+    /// `EWOULDBLOCK`. A try that succeeds is released at once. `nil` when the
+    /// file cannot be opened or the try fails some other way.
+    private static func lockIsHeld(at path: String) -> Bool? {
+        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            flock(fd, LOCK_UN)
+            return false
+        }
+        return errno == EWOULDBLOCK ? true : nil
+    }
+
+    /// What each gate saw from inside its `afterDecision`, and how many have
+    /// got there.
+    private final class DecisionProbes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [Int: Bool?] = [:]
+
+        var arrivals: Int { lock.withLock { held.count } }
+        var results: [Int: Bool?] { lock.withLock { held } }
+
+        func record(gate index: Int, lockHeld: Bool?) {
+            // `updateValue`, because assigning a nil `Bool?` through the
+            // subscript would read as removing the entry.
+            lock.withLock { _ = held.updateValue(lockHeld, forKey: index) }
+        }
+    }
+
     /// A late helper-started daemon and the launcher's direct fallback both
-    /// carry `TBD_HANDOVER_FROM_PID` naming the same predecessor. Each gate
-    /// holds still after its decision until the other has decided too, or
-    /// 500 ms pass. Unlocked, both read the predecessor's pid inside that
-    /// window and both take over. Locked, the second cannot decide until the
-    /// first has written its claim and released, so the first's wait runs out,
-    /// and the second reads the winner's pid: a live daemon that is not its
-    /// predecessor.
+    /// carry `TBD_HANDOVER_FROM_PID` naming the same predecessor. Each gate,
+    /// once it has decided, looks at the lock from a descriptor of its own and
+    /// then holds still until the test releases it. Locked, every gate finds
+    /// the lock held at its decision, so the second cannot read the pid file
+    /// until the first has written its claim and let go, and reads the
+    /// winner's pid: a live daemon that is not its predecessor. Unlocked, the
+    /// probe finds the lock free whatever order the threads ran in.
     @Test func twoSuccessorsForOnePredecessorLeaveOneTakingOver() async throws {
         let dir = try makeScratchDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let pidFile = PIDFile(path: dir + "/tbdd.pid")
+        let lockPath = dir + "/tbdd.pid.lock"
         try pidFile.write(pid: Self.predecessor)
 
         let ownPIDs: [pid_t] = [2001, 2002]
-        let arrived = [DispatchSemaphore(value: 0), DispatchSemaphore(value: 0)]
+        let probes = DecisionProbes()
+        let release = DispatchSemaphore(value: 0)
         let gates = ownPIDs.indices.map { index in
             PIDFileGate(
                 pidFile: pidFile,
-                lockPath: dir + "/tbdd.pid.lock",
+                lockPath: lockPath,
                 ownPID: ownPIDs[index],
                 isLiveDaemon: Self.isLiveDaemon,
                 afterDecision: { _ in
-                    arrived[index].signal()
-                    _ = arrived[1 - index].wait(timeout: .now() + .milliseconds(500))
+                    probes.record(gate: index, lockHeld: Self.lockIsHeld(at: lockPath))
+                    _ = release.waitForGate("gate \(index) held after its decision")
                 })
         }
 
-        let decisions = try await passOnThreads(gates, handoverEnv: "\(Self.predecessor)")
+        let runs = startPasses(gates, handoverEnv: "\(Self.predecessor)")
+        // Release one gate per arrival, so a locked second gate can reach its
+        // decision only after the first has been let go.
+        for arrival in 1...ownPIDs.count {
+            let arrived = try await waitFor(
+                "gate decision \(arrival) of \(ownPIDs.count)",
+                observed: { "\(probes.arrivals) decided, probes \(probes.results)" }
+            ) {
+                probes.arrivals >= arrival
+            }
+            release.signal()
+            try #require(arrived)
+        }
+        let decisions = try await awaitPasses(runs)
 
+        let held = probes.results
+        #expect(held == [0: true, 1: true], "every gate must decide under the lock, probes \(held)")
         let takingOver = decisions.indices.filter { decisions[$0] == .takeOver(predecessor: Self.predecessor) }
         #expect(takingOver.count == 1, "expected exactly one gate to take over, got \(decisions)")
         let winner = try #require(takingOver.first)
