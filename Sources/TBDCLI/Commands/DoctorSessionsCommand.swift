@@ -148,9 +148,9 @@ struct FolderReach: Equatable {
 }
 
 /// The answer to a TCP connect to the default gateway. `allowed`, `denied`
-/// and `unknown` carry the gateway's address. `noGateway` means the routing
-/// table has no default route; `lookupFailed` means it could not be asked,
-/// and carries why. `notLocal` is a default route through a VPN interface,
+/// and `unknown` carry the gateway's address. `noGateway` means no default
+/// route, or one that names no gateway; `lookupFailed` means the routing
+/// table could not be asked, and carries why. `notLocal` is a default route through a VPN interface,
 /// which Local Network privacy does not cover, so no connect is tried; its
 /// gateway is nil when the route names none, as a full-tunnel `utun` can.
 enum LocalNetworkAccess: Equatable {
