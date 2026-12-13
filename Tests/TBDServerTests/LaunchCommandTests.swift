@@ -250,9 +250,9 @@ struct LaunchCommandTests {
         defer { launch.cancel() }
 
         // Each poll: the 2 s deadline plus the loop's 20 ms sleep.
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: LaunchCommand.pollInterval)
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: LaunchCommand.pollInterval)
 
         #expect(await launch.value == .launched(4242))
@@ -269,7 +269,7 @@ struct LaunchCommandTests {
         let launch = Task { await command.run() }
         defer { launch.cancel() }
 
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: LaunchCommand.jobFinishWait)
 
         #expect(await launch.value == .launched(4242))
@@ -292,7 +292,7 @@ struct LaunchCommandTests {
         // Once `print` is under way the pid wait is over, so the one sleeper
         // left to arm is the finish wait's deadline.
         try await Self.awaitCall("print", on: launchctl)
-        try await clock.requireAdvanceWhenArmed(by: LaunchCommand.jobFinishWait)
+        try await clock.requireAdvanceWhenArmed(by: LaunchCommand.jobFinishWait, timeout: TestDeadlines.saturatedPass)
 
         #expect(await launch.value == .launched(4242))
         #expect(await launchctl.verbs == ["bootstrap", "print"])
@@ -310,7 +310,7 @@ struct LaunchCommandTests {
         defer { launch.cancel() }
 
         try await Self.awaitCall("bootout", on: launchctl)
-        try await clock.requireAdvanceWhenArmed(by: LaunchCommand.jobFinishWait)
+        try await clock.requireAdvanceWhenArmed(by: LaunchCommand.jobFinishWait, timeout: TestDeadlines.saturatedPass)
 
         #expect(await launch.value == .launched(4242))
         #expect(await launchctl.verbs == ["bootstrap", "print", "bootout"])
@@ -406,7 +406,7 @@ struct LaunchCommandTests {
         defer { launch.cancel() }
 
         // The claimed wait: its 5 s deadline plus the poll's 20 ms sleep.
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         let directory = try #require(await launchctl.launchDirectory)
         try LaunchDirectory.writePid(4242, in: directory)
         await clock.advance(by: .milliseconds(20))
@@ -425,7 +425,7 @@ struct LaunchCommandTests {
         let launch = Task { await command.run() }
         defer { launch.cancel() }
 
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: LaunchCommand.claimedResultWait)
 
         #expect(await launch.value == .failed("launchctl bootstrap did not finish within 2 seconds, and TBD "
@@ -456,7 +456,7 @@ struct LaunchCommandTests {
         defer { launch.cancel() }
 
         // The 5 s deadline plus the poll's 20 ms sleep.
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .seconds(5))
 
         #expect(await launch.value == .failed("the daemon's pid did not arrive within 5 seconds"))
@@ -474,10 +474,10 @@ struct LaunchCommandTests {
         let launch = Task { await command.run() }
         defer { launch.cancel() }
 
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .seconds(5))
         // Phase two: the further 5 s plus the poll's 20 ms sleep.
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         let directory = try #require(await launchctl.launchDirectory)
         try LaunchDirectory.writePid(4242, in: directory)
         await clock.advance(by: .milliseconds(20))
@@ -496,9 +496,9 @@ struct LaunchCommandTests {
         let launch = Task { await command.run() }
         defer { launch.cancel() }
 
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .seconds(5))
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         let directory = try #require(await launchctl.launchDirectory)
         try LaunchDirectory.writeError("posix_spawn failed", in: directory)
         await clock.advance(by: .milliseconds(20))
@@ -520,13 +520,13 @@ struct LaunchCommandTests {
         let launch = Task { await command.run() }
         defer { launch.cancel() }
 
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .seconds(5))
         // Phase two, 5 s from now. Step to 10 ms short of its deadline: the
         // poll reads nothing and sleeps until 10 ms past it.
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .milliseconds(4990))
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         let directory = try #require(await launchctl.launchDirectory)
         try LaunchDirectory.writePid(4242, in: directory)
         // Only the deadline fires.
@@ -545,9 +545,9 @@ struct LaunchCommandTests {
         let launch = Task { await command.run() }
         defer { launch.cancel() }
 
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .seconds(5))
-        try await clock.requireSleepersArmed(count: 2)
+        try await clock.requireSleepersArmed(count: 2, timeout: TestDeadlines.saturatedPass)
         await clock.advance(by: .seconds(5))
 
         #expect(await launch.value
