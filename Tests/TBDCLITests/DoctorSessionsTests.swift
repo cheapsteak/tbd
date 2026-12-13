@@ -1,0 +1,344 @@
+import Foundation
+import Testing
+@testable import TBDCLI
+@testable import TBDShared
+
+/// `tbd doctor sessions` reports facts: how the daemon was launched, whether
+/// each live session's holder is protected (a TBD Server `--serve` and no GUI
+/// app in its coalition), and what this shell can reach. These tests pin the
+/// pure report and `diagnose` against a fake probe; nothing here reads the
+/// process table, the network or the user's folders.
+@Suite("doctor sessions")
+struct DoctorSessionsTests {
+    // MARK: - exposure
+
+    @Test func aHolderWithServeAndNoAppIsProtected() {
+        let holder = placement(coalition: 900, company: CoalitionCompany(hasServe: true, apps: []))
+        #expect(SessionsDiagnosisReport.exposure(of: holder) == .protected)
+    }
+
+    @Test func aHolderUnderAPreviousServeIsProtected() throws {
+        // After a handover the daemon runs under a new --serve in coalition 800,
+        // while this holder stays under the previous --serve in coalition 700.
+        let terminal = makeTerminal(holderPID: getpid())
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [4100: 800, getpid(): 700]
+        probes.companies = [
+            800: CoalitionCompany(hasServe: true, apps: []),
+            700: CoalitionCompany(hasServe: true, apps: []),
+        ]
+        let diagnosis = DoctorSessions.diagnose(
+            status: status(), daemonPID: 4100, terminals: [terminal], probes: probes)
+        let holder = try #require(diagnosis.holders.first)
+        #expect(diagnosis.daemon?.coalition == 800)
+        #expect(holder.holder.coalition == 700)
+        let exposure = SessionsDiagnosisReport.exposure(of: holder)
+        #expect(exposure == .protected)
+    }
+
+    @Test func aHolderBesideAnAppIsExposed() {
+        let beside = placement(coalition: 900, company: CoalitionCompany(hasServe: true, apps: ["iTerm"]))
+        #expect(SessionsDiagnosisReport.exposure(of: beside) == .exposed("shares a coalition with iTerm"))
+
+        let besideTwo = placement(coalition: 900, company: CoalitionCompany(hasServe: false, apps: ["iTerm", "TBD"]))
+        #expect(SessionsDiagnosisReport.exposure(of: besideTwo) == .exposed("shares a coalition with iTerm, TBD"))
+    }
+
+    @Test func aHolderWithNoServeIsExposed() {
+        let holder = placement(coalition: 900, company: CoalitionCompany(hasServe: false, apps: []))
+        #expect(SessionsDiagnosisReport.exposure(of: holder) == .exposed("no TBD Server in its coalition"))
+    }
+
+    @Test func anUnreadableHolderIsUnknown() {
+        let noCoalition = placement(coalition: nil, company: CoalitionCompany(hasServe: true, apps: []))
+        #expect(SessionsDiagnosisReport.exposure(of: noCoalition) == .unknown)
+
+        let noCompany = placement(coalition: 900, company: nil)
+        #expect(SessionsDiagnosisReport.exposure(of: noCompany) == .unknown)
+    }
+
+    // MARK: - executables
+
+    @Test func aServeExecutableIsRecognizedInAnyVersionDirectory() {
+        for version in ["1", "7"] {
+            let path = "/Users/acme/tbd/helper/\(version)/TBD Server.app/Contents/MacOS/TBDServer"
+            #expect(SessionsDiagnosisReport.isServeExecutable(path))
+            #expect(!SessionsDiagnosisReport.isAppExecutable(path))
+        }
+    }
+
+    @Test func aBundledExecutableIsAnApp() {
+        let path = "/Applications/iTerm.app/Contents/MacOS/iTerm2"
+        #expect(SessionsDiagnosisReport.isAppExecutable(path))
+        #expect(!SessionsDiagnosisReport.isServeExecutable(path))
+        #expect(SessionsDiagnosisReport.appName(ofExecutable: path) == "iTerm")
+    }
+
+    @Test func aPlainExecutableIsNeither() {
+        let path = "/usr/bin/zsh"
+        #expect(!SessionsDiagnosisReport.isServeExecutable(path))
+        #expect(!SessionsDiagnosisReport.isAppExecutable(path))
+        #expect(SessionsDiagnosisReport.appName(ofExecutable: path) == nil)
+    }
+
+    // MARK: - local network
+
+    @Test func everyConnectOutcomeMapsToALocalNetworkAnswer() {
+        let gateway = "192.168.1.1"
+        #expect(SessionsDiagnosisReport.localNetwork(.connected, gateway: gateway) == .allowed(gateway))
+        #expect(SessionsDiagnosisReport.localNetwork(.refused, gateway: gateway) == .allowed(gateway))
+        #expect(SessionsDiagnosisReport.localNetwork(.failed(EHOSTUNREACH), gateway: gateway) == .denied(gateway))
+        #expect(SessionsDiagnosisReport.localNetwork(.timedOut, gateway: gateway) == .unknown(gateway))
+        #expect(SessionsDiagnosisReport.localNetwork(.failed(ENETUNREACH), gateway: gateway) == .unknown(gateway))
+    }
+
+    @Test func theGatewayIsReadFromRouteOutput() {
+        let output = """
+           route to: default
+        destination: default
+               mask: default
+            gateway: 192.168.1.1
+          interface: en0
+        """
+        #expect(SystemSessionsProbes.gateway(fromRouteOutput: output) == "192.168.1.1")
+        #expect(SystemSessionsProbes.gateway(fromRouteOutput: "route: writing to routing socket: not in table") == nil)
+    }
+
+    // MARK: - folders
+
+    @Test func aPermissionErrorIsDenied() {
+        let cocoaEPERM = NSError(
+            domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))])
+        #expect(SystemSessionsProbes.folderAccess(of: cocoaEPERM) == .denied)
+
+        let posixEACCES = NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
+        #expect(SystemSessionsProbes.folderAccess(of: posixEACCES) == .denied)
+
+        let missing = NSError(
+            domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))])
+        #expect(SystemSessionsProbes.folderAccess(of: missing) == .failed(String(cString: strerror(ENOENT))))
+    }
+
+    // MARK: - diagnose
+
+    @Test func insideASessionWhenAServeSharesDoctorsCoalition() {
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [probes.ownPID: 900]
+        probes.companies = [900: CoalitionCompany(hasServe: true, apps: [])]
+        let diagnosis = DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: probes)
+        #expect(diagnosis.insideTBDSession)
+    }
+
+    @Test func outsideASessionOtherwise() {
+        let noServe = FakeSessionsProbes()
+        noServe.coalitions = [noServe.ownPID: 900]
+        noServe.companies = [900: CoalitionCompany(hasServe: false, apps: ["iTerm"])]
+        #expect(!DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: noServe).insideTBDSession)
+
+        let noCompany = FakeSessionsProbes()
+        noCompany.coalitions = [noCompany.ownPID: 900]
+        #expect(!DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: noCompany).insideTBDSession)
+
+        let noCoalition = FakeSessionsProbes()
+        #expect(!DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: noCoalition).insideTBDSession)
+    }
+
+    @Test func onlyLiveHoldersWithRowsAreReported() {
+        let live = makeTerminal(holderPID: getpid(), label: "acme-build")
+        let parked = makeTerminal(holderPID: nil)
+        // Above PID_MAX, so no process can have it.
+        let gone = makeTerminal(holderPID: Int32.max)
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [getpid(): 900]
+        probes.companies = [900: CoalitionCompany(hasServe: true, apps: [])]
+        let diagnosis = DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [live, parked, gone], probes: probes)
+        #expect(diagnosis.holders == [HolderPlacement(
+            terminalID: live.id, label: "acme-build",
+            holder: CoalitionMember(pid: getpid(), coalition: 900),
+            company: CoalitionCompany(hasServe: true, apps: []))])
+        #expect(probes.excludedPIDs.isEmpty)
+    }
+
+    @Test func diagnoseCarriesTheStatusAndTheProbes() {
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [4100: 800]
+        probes.responsible = "TBD Server (pid 4242)"
+        probes.folders = ["Desktop": .denied]
+        probes.network = .denied("10.0.0.1")
+        let diagnosis = DoctorSessions.diagnose(
+            status: status(launchMode: "helper", helperVersion: "1"), daemonPID: 4100, terminals: [], probes: probes)
+        #expect(diagnosis.launchMode == "helper")
+        #expect(diagnosis.fallbackReason == nil)
+        #expect(diagnosis.helperVersion == "1")
+        #expect(diagnosis.daemon == CoalitionMember(pid: 4100, coalition: 800))
+        #expect(diagnosis.responsibleProcess == "TBD Server (pid 4242)")
+        #expect(diagnosis.folders == [
+            FolderReach(name: "~/Documents", access: .listed),
+            FolderReach(name: "~/Desktop", access: .denied),
+        ])
+        #expect(diagnosis.localNetwork == .denied("10.0.0.1"))
+    }
+
+    // MARK: - render
+
+    @Test func rendersAHelperLaunchOutsideASession() {
+        let protectedID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let exposedID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let diagnosis = SessionsDiagnosis(
+            launchMode: "helper", fallbackReason: nil, helperVersion: "1",
+            daemon: CoalitionMember(pid: 4100, coalition: 900),
+            holders: [
+                HolderPlacement(
+                    terminalID: protectedID, label: "acme-build",
+                    holder: CoalitionMember(pid: 4200, coalition: 900),
+                    company: CoalitionCompany(hasServe: true, apps: [])),
+                HolderPlacement(
+                    terminalID: exposedID, label: nil,
+                    holder: CoalitionMember(pid: 4300, coalition: 700),
+                    company: CoalitionCompany(hasServe: false, apps: ["iTerm"])),
+            ],
+            responsibleProcess: "iTerm2 (pid 300)",
+            folders: [
+                FolderReach(name: "~/Documents", access: .listed),
+                FolderReach(name: "~/Desktop", access: .denied),
+            ],
+            localNetwork: .allowed("192.168.1.1"),
+            insideTBDSession: false)
+        let text = SessionsDiagnosisReport.render(diagnosis)
+
+        #expect(text.contains("Daemon launch:  helper (TBD Server 1)"))
+        #expect(text.contains(": protected"))
+        #expect(text.contains(
+            "exposed (shares a coalition with iTerm); park and wake it to move it under the current daemon"))
+        #expect(text.contains("Responsible process: iTerm2 (pid 300)"))
+        #expect(text.contains("~/Documents: listed"))
+        #expect(text.contains("~/Desktop: denied"))
+        #expect(text.contains("Local network: allowed (gateway 192.168.1.1)"))
+        #expect(text.contains(
+            "These privacy answers describe this shell's context, not the sessions'. Run tbd doctor sessions in a TBD tab for theirs."))
+        #expect(!text.contains("The first run in a TBD tab"))
+
+        #expect(text == """
+        Daemon launch:  helper (TBD Server 1)
+        Daemon:         pid 4100, coalition 900
+        Sessions:       2 live
+          acme-build (00000000-0000-0000-0000-000000000001)
+            holder pid 4200, coalition 900 (the daemon's): protected
+          00000000-0000-0000-0000-000000000002
+            holder pid 4300, coalition 700: exposed (shares a coalition with iTerm); park and wake it to move it under the current daemon
+
+        Responsible process: iTerm2 (pid 300)
+        ~/Documents: listed
+        ~/Desktop: denied
+        Local network: allowed (gateway 192.168.1.1)
+
+        These privacy answers describe this shell's context, not the sessions'. Run tbd doctor sessions in a TBD tab for theirs.
+        """)
+    }
+
+    @Test func rendersAFallbackLaunchInsideASession() {
+        let diagnosis = SessionsDiagnosis(
+            launchMode: nil, fallbackReason: "TBD Server is not installed", helperVersion: nil,
+            daemon: CoalitionMember(pid: 4100, coalition: nil),
+            holders: [HolderPlacement(
+                terminalID: UUID(), label: "acme-shell",
+                holder: CoalitionMember(pid: 4200, coalition: nil), company: nil)],
+            responsibleProcess: "TBD Server (pid 4242)",
+            folders: [
+                FolderReach(name: "~/Documents", access: .listed),
+                FolderReach(name: "~/Desktop", access: .failed("No such file or directory")),
+            ],
+            localNetwork: .denied("10.0.0.1"),
+            insideTBDSession: true)
+        let text = SessionsDiagnosisReport.render(diagnosis)
+
+        #expect(text.contains("Daemon launch:  direct, after a failed helper launch: TBD Server is not installed"))
+        #expect(text.contains("Daemon:         pid 4100, coalition unreadable"))
+        #expect(text.contains("unknown (its coalition could not be read)"))
+        #expect(text.contains("Responsible process: TBD Server (pid 4242)"))
+        #expect(text.contains("~/Desktop: could not list (No such file or directory)"))
+        #expect(text.contains("Local network: denied (gateway 10.0.0.1)"))
+        #expect(text.contains(
+            "The first run in a TBD tab may raise macOS prompts naming TBD Server; allowing them grants your sessions access."))
+        #expect(!text.contains("These privacy answers describe this shell's context"))
+    }
+
+    @Test func rendersAnUnknownResponsibleProcess() {
+        let diagnosis = SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil,
+            daemon: nil, holders: [], responsibleProcess: nil,
+            folders: [
+                FolderReach(name: "~/Documents", access: .listed),
+                FolderReach(name: "~/Desktop", access: .listed),
+            ],
+            localNetwork: .noGateway,
+            insideTBDSession: false)
+        let text = SessionsDiagnosisReport.render(diagnosis)
+
+        #expect(text.contains("Daemon launch:  direct\n"))
+        #expect(text.contains("Sessions:       none live"))
+        #expect(text.contains("Responsible process: unknown"))
+        #expect(text.contains("Local network: no default gateway"))
+    }
+
+    @Test func rendersAnUnknownLocalNetworkAnswer() {
+        let diagnosis = SessionsDiagnosis(
+            launchMode: nil, fallbackReason: nil, helperVersion: nil,
+            daemon: nil, holders: [], responsibleProcess: nil, folders: [],
+            localNetwork: .unknown("192.168.1.1"), insideTBDSession: false)
+        #expect(SessionsDiagnosisReport.render(diagnosis).contains("Local network: unknown (gateway 192.168.1.1)"))
+    }
+}
+
+// MARK: - Fixtures
+
+private func placement(coalition: UInt64?, company: CoalitionCompany?) -> HolderPlacement {
+    HolderPlacement(
+        terminalID: UUID(), label: "acme",
+        holder: CoalitionMember(pid: 4200, coalition: coalition), company: company)
+}
+
+private func status(launchMode: String? = nil, fallbackReason: String? = nil, helperVersion: String? = nil)
+    -> DaemonStatusResult {
+    DaemonStatusResult(
+        version: "0.0.0", uptime: 1, connectedClients: 0,
+        launchMode: launchMode, launchFallbackReason: fallbackReason, helperVersion: helperVersion)
+}
+
+private func makeTerminal(holderPID: Int32?, label: String? = nil) -> Terminal {
+    Terminal(
+        worktreeID: UUID(), tmuxWindowID: "", tmuxPaneID: "", label: label,
+        transport: .holder, holderPID: holderPID)
+}
+
+/// Answers from fixed tables. `excludedPIDs` records any `company` call whose
+/// `excluding` pid is not one the test placed, which would mean `diagnose`
+/// excluded the wrong process.
+private final class FakeSessionsProbes: SessionsProbing {
+    var ownPID: Int32 = 9000
+    var coalitions: [Int32: UInt64] = [:]
+    var companies: [UInt64: CoalitionCompany] = [:]
+    var responsible: String?
+    /// Keyed by the folder's last path component; a missing key lists.
+    var folders: [String: FolderAccess] = [:]
+    var network: LocalNetworkAccess = .noGateway
+    private(set) var excludedPIDs: [Int32] = []
+
+    func coalition(of pid: Int32) -> UInt64? { coalitions[pid] }
+
+    func company(ofCoalition id: UInt64, excluding pid: Int32) -> CoalitionCompany? {
+        if coalitions[pid] != id { excludedPIDs.append(pid) }
+        return companies[id]
+    }
+
+    func responsibleProcess() -> String? { responsible }
+
+    func listFolder(_ path: String) -> FolderAccess {
+        folders[(path as NSString).lastPathComponent] ?? .listed
+    }
+
+    func localNetwork() -> LocalNetworkAccess { network }
+}

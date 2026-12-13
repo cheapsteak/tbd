@@ -25,7 +25,11 @@ struct DoctorCommand: AsyncParsableCommand {
         same filesystem. If they aren't (e.g. your project lives on a separate
         volume from your home directory), repair will fail with a cross-device
         error and you'll need to move the project or change the install location.
-        """
+
+        `tbd doctor sessions` reports whether each live session is protected
+        from a GUI app quitting, and what sessions can reach under macOS privacy.
+        """,
+        subcommands: [DoctorSessionsCommand.self]
     )
 
     @Flag(name: .long, help: "Inspect only; do not modify anything")
