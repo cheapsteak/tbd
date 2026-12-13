@@ -1485,7 +1485,9 @@ extension WorktreeLifecycle {
     ///
     /// The job's base is the daemon environment minus the identity of whatever
     /// launched the daemon — see `SpawnBaseEnvironment` for why a job that
-    /// inherits it unscrubbed is not the job the person asked for.
+    /// inherits it unscrubbed is not the job the person asked for. The daemon's
+    /// launch provenance is set last, from the daemon environment, so no
+    /// override in `sensitiveEnv` can relabel how the session was launched.
     static func holderLaunch(
         shellCommand: String,
         env: [String: String],
@@ -1501,8 +1503,9 @@ extension WorktreeLifecycle {
             executable: argv[0],
             arguments: Array(argv.dropFirst()),
             workingDirectory: workingDirectory,
-            environment: SpawnBaseEnvironment.inheriting(environment)
-                .merging(sensitiveEnv) { _, sensitive in sensitive },
+            environment: SpawnBaseEnvironment.withLaunchProvenance(
+                of: environment,
+                in: SpawnBaseEnvironment.inheriting(environment).merging(sensitiveEnv) { _, sensitive in sensitive }),
             // Clamped into `UInt16` the same way the pty's `winsize` is: a
             // caller-supplied size that could not fit would otherwise wrap to a
             // one-column terminal rather than fail.

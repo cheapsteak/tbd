@@ -110,6 +110,39 @@ struct SpawnBaseEnvironmentTests {
         #expect(request.environment == expected)
     }
 
+    /// The daemon's launch provenance is not a setting: a user's environment
+    /// override naming it reaches no job. A directly launched daemon has none,
+    /// so an override's `TBD_LAUNCH_MODE=helper` is removed rather than
+    /// passed on; otherwise doctor would send the tab to TBD Server's grants
+    /// instead of those of the app that launched the daemon.
+    @Test func anOverrideCannotSetTheLaunchProvenance() {
+        let request = Self.launch(sensitiveEnv: [
+            "TBD_LAUNCH_MODE": "helper",
+            "TBD_HELPER_VERSION": "1",
+            "TBD_LAUNCH_FALLBACK_REASON": "acme",
+            "EXAMPLE_TOKEN": "placeholder",
+        ])
+
+        let expected = Self.kept
+            .merging(Self.pinned) { _, pin in pin }
+            .merging(["EXAMPLE_TOKEN": "placeholder"]) { _, decided in decided }
+        #expect(request.environment == expected)
+    }
+
+    /// A helper-launched daemon's provenance reaches every job it spawns, and
+    /// an override cannot replace it.
+    @Test func theDaemonsLaunchProvenanceReachesTheJob() {
+        let provenance = ["TBD_LAUNCH_MODE": "helper", "TBD_HELPER_VERSION": "1"]
+        let request = Self.launch(
+            sensitiveEnv: ["TBD_LAUNCH_MODE": "direct", "TBD_LAUNCH_FALLBACK_REASON": "acme"],
+            environment: Self.daemonEnvironment.merging(provenance) { _, launched in launched })
+
+        let expected = Self.kept
+            .merging(Self.pinned) { _, pin in pin }
+            .merging(provenance) { _, launched in launched }
+        #expect(request.environment == expected)
+    }
+
     /// A daemon restarted from a session spawned with the session mod on
     /// carries the mod's three variables. A spawn sets all three or none, so
     /// none may reach a job through the inherited base: a fork, a carryover or
