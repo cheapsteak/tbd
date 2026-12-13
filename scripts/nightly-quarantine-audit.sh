@@ -252,8 +252,56 @@ ledger_cat() {
 
 # --- inventory: source-tree `.flaky(issue:)` sites ----------------------------
 
-# Emits: file \t funcName \t issue — one row per quarantined test in the tree.
-# Feeds F6 (informational): a quarantine the ledger has never seen.
+# Emits: file \t funcName \t issue — one row per `.flaky(` in the code of a
+# Swift file under Tests/. Feeds F6 (informational): a quarantine the ledger
+# has never seen. scripts/flake-verify.sh reads it to decide whether a target
+# is quarantined, and scripts/flake-ledger.py to find the issue a test's trait
+# names; both match a row to a test by its file and function name.
+#
+# The scan blanks the comments and string literals of each Swift file that
+# names `flaky`, delimiting them as Swift's lexer does, so a doc-comment
+# example, a trait commented out and a trait quoted in a message make no row:
+#   - Block comments nest. A `#/` regex runs to `/` and its `#`s, and a `\`
+#     in it makes the character after it part of the pattern.
+#   - A backticked name is a name, whatever it holds: in `` `says "hi"` ``
+#     the quotes open no string.
+#   - A string's opener, `"` or `"""` after any number of `#`s, sets its
+#     closer; an escape is `\` and those `#`s, and `\(…)` holds code read the
+#     same way. `"""` opens a multi-line string, except that after `#`s it
+#     opens a one-line string when a `"` and those `#`s follow later on its
+#     line: `#""""#` is the string `""`.
+# It reads what is left as Swift:
+#   - An attribute precedes its declaration, so a `.flaky(` inside the
+#     parentheses of a `@Test(` attribute belongs to the first `func` after
+#     the attribute's `)`, however the lines break and whatever attributes and
+#     modifiers stand between. A `{`, `}` or `;` outside parentheses before
+#     that `func` means the declaration was lost, not found.
+#   - The function is spelled as its test ID spells it: backticks around a
+#     plain identifier are dropped, and kept around a raw identifier.
+#   - The issue is `issue:` and a decimal literal, whitespace anywhere between
+#     the parts; `1_201` and `01201` read as 1201. `.flaky(issue:)` with
+#     nothing after the colon is the function's name, not a trait: no row.
+# A `.flaky(` the scan cannot attach for certain still gets a row, with `?` in
+# each column it cannot fill and a line on stderr saying where: the function
+# when the `.flaky(` is in code outside a `@Test(` attribute (a stored trait,
+# a helper) or the attribute's `func` is lost, the issue when it is given
+# another way (a constant, an expression, a hex literal). No function and no
+# issue is spelled `?`, so the consumers pass over that column: the ledger
+# adopts no issue through the row, and flake-verify, finding no row for a
+# target quarantined only through it, reads the target's retry records as
+# unexpected and fails every iteration rather than pass a fix. F6 names the
+# row.
+#
+# The scan does not see a trait made through a stored reference to
+# `.flaky(issue:)`, or a Swift file reached through a symbolic link, and a
+# bare `/…/` regex literal holding a quote or a comment opener can make it
+# misread what follows. A comment, string or regex it reads as open at the end
+# of a file, which in a file that compiles is such a misread, gets a line on
+# stderr naming where it opens, and fails the command when a `.flaky(` follows
+# it, since that may be a quarantine the rows leave out. A misread that a later
+# delimiter closes again is silent. A file or directory under Tests/ it cannot
+# read, or a missing Tests/, fails the command, which every caller treats as
+# fatal.
 inventory() {
   local out="" root="."
   while [[ $# -gt 0 ]]; do
@@ -264,20 +312,229 @@ inventory() {
     esac
   done
   [[ -n "$out" ]] || die "inventory: --out is required"
-  : > "$out"
+  : > "$out" || die "inventory: cannot write $out"
 
-  local file line_no issue func rest
-  # `.flaky(issue: N)` on a trait line, then the next `func NAME(` below it.
-  grep -rn '\.flaky(issue: *[0-9]\+)' "$root/Tests" --include='*.swift' 2>/dev/null \
-    | grep -v 'FlakyTestSupport.swift' \
-    | while IFS=: read -r file line_no rest; do
-        issue="$(printf '%s' "$rest" | sed -n 's/.*\.flaky(issue: *\([0-9]*\)).*/\1/p')"
-        [[ -n "$issue" ]] || continue
-        func="$(tail -n "+$line_no" "$file" 2>/dev/null \
-                  | sed -n 's/^[[:space:]]*func \([A-Za-z0-9_]*\)(.*/\1/p' | head -1)"
-        [[ -n "$func" ]] || continue
-        printf '%s\t%s\t%s\n' "${file#"$root"/}" "$func" "$issue" >> "$out"
-      done
+  python3 -I -S -B - "$root" > "$out" <<'PY' || exit 2
+import os, re, sys
+
+# What opens a comment, a string or a #/ regex, and a backticked name, read
+# whole; INNER adds the parentheses of an interpolation.
+TOP = re.compile(r'//|/\*|#*"|#+/|`[^`\r\n]*`')
+INNER = re.compile(r'//|/\*|#*"|#+/|[()]|`[^`\r\n]*`')
+BLOCK = re.compile(r'/\*|\*/')
+EOL = re.compile(r'[\r\n]|\Z')
+PAREN = re.compile(r'[()]')
+TEST = re.compile(r'@(?:Testing\.)?Test[ \t]*\(')
+FLAKY = re.compile(r'\.`?flaky`?\s*\(')
+ISSUE = re.compile(r'\s*`?issue`?\s*:\s*(?:([0-9][0-9_]*)\s*[,)]|\))')
+FUNC = re.compile(r'\bfunc\b')
+NAME = re.compile(r'\s+(`[^`\n]+`|[^\W\d]\w*)\s*[(<]')
+PLAIN = re.compile(r'[^\W\d]\w*\Z')
+
+
+def code_of(text):
+    """`text` with every comment and string literal blanked, newlines kept,
+    and the offset and token of the literal that the end of the text leaves
+    open, or None."""
+    n, out = len(text), list(text)
+    unclosed = None
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    # Each *_end returns the offset just past what it reads, or -1 when the
+    # end of the text comes first.
+    def block_end(i):
+        depth = 0
+        for m in BLOCK.finditer(text, i):
+            depth += 1 if m.group() == "/*" else -1
+            if depth == 0:
+                return m.end()
+        return -1
+
+    def string_end(i, hashes):
+        q = i + len(hashes)
+        # `#"""` opens a one-line string when a `"` and its `#`s follow later
+        # on the line, as `#""""#` does; otherwise `"""` opens a multi-line one.
+        line_end = EOL.search(text, q).start()
+        multi = text.startswith('"""', q) and not (hashes and '"' + hashes in text[q + 2:line_end])
+        close = ('"""' if multi else '"') + hashes
+        escape = "\\" + hashes
+        i = q + (3 if multi else 1)
+        while i < n:
+            if text.startswith(close, i):
+                return i + len(close)
+            if text.startswith(escape, i):
+                i += len(escape)
+                i = code_end(i + 1, INNER) if text.startswith("(", i) else i + 1
+                if i < 0:
+                    return -1
+            elif text[i] == "\n" and not multi:
+                return i
+            else:
+                i += 1
+        return -1
+
+    def regex_end(i, hashes):
+        close = "/" + hashes
+        while i < n:
+            if text.startswith(close, i):
+                return i + len(close)
+            i += 2 if text[i] == "\\" else 1  # `\` makes the next character part of the pattern
+        return -1
+
+    def code_end(i, tokens):
+        """Reads code from `i` to the end of the text or, in an interpolation,
+        to just past the `)` that closes it."""
+        nonlocal unclosed
+        depth = 0
+        while True:
+            m = tokens.search(text, i)
+            if m is None:
+                return n if tokens is TOP else -1
+            start, token, i = m.start(), m.group(), m.end()
+            if token == "(":
+                depth += 1
+            elif token == ")":
+                if depth == 0:
+                    return i
+                depth -= 1
+            elif token.startswith("`"):
+                pass  # a backticked name is a name, whatever it holds
+            else:
+                if token == "//":
+                    i = text.find("\n", start)
+                    i = n if i < 0 else i
+                elif token == "/*":
+                    i = block_end(start)
+                elif token.endswith("/"):
+                    i = regex_end(i, token[:-1])
+                else:
+                    i = string_end(start, token[:-1])
+                if i < 0:
+                    blank(start, n)
+                    unclosed = (start, token)  # the outermost is set last
+                    return -1
+                blank(start, i)
+
+    code_end(0, TOP)
+    return "".join(out), unclosed
+
+
+def lost(between):
+    """Whether a `{`, `}` or `;` stands outside parentheses between an
+    attribute and the `func` after it, where only attributes and modifiers
+    may stand."""
+    depth = 0
+    for ch in between:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch in "{};" and depth <= 0:
+            return True
+    return False
+
+
+def test_function(code, close):
+    """The function that the attribute whose `)` is at `close` belongs to."""
+    m = FUNC.search(code, close + 1)
+    if m is None or lost(code[close + 1:m.start()]):
+        return "?"
+    m = NAME.match(code, m.end())
+    if m is None:
+        return "?"
+    name = m.group(1)
+    if name.startswith("`") and PLAIN.match(name[1:-1]):
+        name = name[1:-1]
+    return name
+
+
+def rows_of(path, text):
+    """The file's rows, and whether a quarantine in it may be hidden."""
+    code, unclosed = code_of(text)
+    hidden = False
+    if unclosed is not None:
+        start, token = unclosed
+        line = text.count("\n", 0, start) + 1
+        if token == "/*":
+            kind = "block comment"
+        elif token.endswith("/"):
+            kind = "regex"
+        else:
+            kind = "string"
+        hidden = FLAKY.search(text, start) is not None
+        if hidden:
+            consequence = ("so a .flaky( after it may be a quarantine it cannot see; if the file compiles, "
+                           "the fix is in the inventory's reader in scripts/nightly-quarantine-audit.sh")
+        else:
+            consequence = "and no .flaky( follows it"
+        sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: "
+                         f"the inventory reads this {kind} as open to the end of the file, {consequence}\n")
+    # The `(` of each `@Test(` attribute and its matching `)`, or -1 if none.
+    spans = []
+    for m in TEST.finditer(code):
+        depth, close = 0, -1
+        for p in PAREN.finditer(code, m.end() - 1):
+            depth += 1 if p.group() == "(" else -1
+            if depth == 0:
+                close = p.start()
+                break
+        spans.append((m.end() - 1, close))
+    rows = []
+    for m in FLAKY.finditer(code):
+        issue = ISSUE.match(code, m.end())
+        if issue is None:
+            number = "?"
+        elif issue.group(1) is None:
+            continue
+        else:
+            number = str(int(issue.group(1).replace("_", "")))
+        func = "?"
+        for open_, close in spans:
+            if open_ < m.start() and (close < 0 or m.start() < close):
+                func = test_function(code, close) if close >= 0 else "?"
+                break
+        unread = [what for what, value in (("test function", func), ("issue", number)) if value == "?"]
+        if unread:
+            line = code.count("\n", 0, m.start()) + 1
+            sys.stderr.write(f"nightly-quarantine-audit: inventory: {path}:{line}: cannot read the "
+                             f"{' and '.join(unread)} of this .flaky(, so its row says ?\n")
+        rows.append(f"{path}\t{func}\t{number}\n")
+    return rows, hidden
+
+
+def main(root):
+    tests = os.path.join(root, "Tests")
+    rows, hidden = [], False
+
+    def fail(error):
+        raise error
+
+    try:
+        for directory, subdirectories, files in os.walk(tests, onerror=fail):
+            subdirectories.sort()
+            for name in sorted(files):
+                full = os.path.join(directory, name)
+                if not name.endswith(".swift") or os.path.islink(full) or not os.path.isfile(full):
+                    continue
+                with open(full, "rb") as f:
+                    text = f.read().decode("utf-8", "surrogateescape")
+                if "flaky" in text:
+                    file_rows, file_hidden = rows_of("Tests" + full[len(tests):], text)
+                    rows += file_rows
+                    hidden = hidden or file_hidden
+    except OSError as error:
+        sys.exit(f"nightly-quarantine-audit: inventory: {error}")
+    if hidden:
+        sys.exit(2)
+    sys.stdout.buffer.write("".join(rows).encode("utf-8", "surrogateescape"))
+
+
+main(sys.argv[1])
+PY
 }
 
 # --- trait-issues: every issue a `.flaky(` in the tree names ------------------
@@ -286,8 +543,8 @@ inventory() {
 # under Tests/ names, and a `?` line when the tree may quarantine an issue the
 # scan cannot read. `analyze` decides a lifted quarantine from this list, so a
 # trait it misses silences F1 and F2 for a quarantine still in force. It is
-# therefore looser than `inventory`, which keeps a trait only when a later line
-# starts with `func`.
+# therefore looser than `inventory`, which reads code alone, never a comment
+# or a string.
 #
 # The scan turns each byte Swift reads as whitespace (line break, tab, vertical
 # tab, form feed, NUL) into a space, so it reads the tree as one line of bytes
@@ -577,6 +834,10 @@ analyze() {
     local inv_file inv_func inv_issue
     while IFS=$'\t' read -r inv_file inv_func inv_issue; do
       [[ -n "$inv_func" ]] || continue
+      if [[ "$inv_func" == "?" ]]; then
+        informational+=("A \`.flaky(issue: $inv_issue)\` in \`$inv_file\` belongs to no test function the inventory can name: it is outside a \`@Test(...)\` attribute, or no \`func\` could be read after it. No test is known to be quarantined by it.")
+        continue
+      fi
       if ! printf '%s' "$agg" | jq -e --arg f "/$inv_func()" 'select(.testID | endswith($f))' >/dev/null 2>&1; then
         informational+=("\`$inv_func()\` in \`$inv_file\` is \`.flaky(issue: $inv_issue)\` but has NO records in the window — it never ran, or it is gated off. (\`alwaysFails()\` is expected here.)")
       fi
