@@ -152,6 +152,7 @@ INPUTS=(
   # Files the harnesses read as text, through `$REPO_ROOT/…` or `$HERE/…`.
   Package.swift
   Resources/TBDApp.Info.plist
+  Sources/TBDServer/Info.plist
   Sources/TBDShared/SchemaEpoch.swift
   docs/updating.md
   Tests/TestSupport/UserDefaultsTestSupport.swift
