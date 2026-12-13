@@ -2814,6 +2814,33 @@ test_a_daemon_the_helper_started_after_all_takes_over_the_handover() {
     wait "$old_pid" 2>/dev/null
 }
 
+# The daemon TBD Server started, when it then fails the handover, is the one
+# stopped before the restart gives up, so no daemon is left serving untracked.
+# The old daemon outlives a one-second budget, so the handover to the adopted
+# daemon times out with that daemon still running.
+test_a_daemon_the_helper_started_after_all_is_stopped_when_it_fails() {
+    local dir out old_pid helper_pid
+    dir="$TEST_TMP/launch-helper-after-all-fails"
+    mkrestartfixture "$dir"
+    start_fake_daemon "$dir/bin/TBDDaemon"
+    old_pid="$STARTED_PID"
+    printf '%s\n' "$old_pid" > "$dir/acme home/tbdd.pid"
+
+    out="$(run_restart "$dir" 1 DAEMON_LAUNCH_MODE_LIMIT=1 DAEMON_HELPER_LAUNCH_LIMIT=1 \
+        "STUB_LAUNCH_MODE=helper $dir/acme home/$FIXTURE_HELPER" STUB_HELPER=startsthenfails \
+        STUB_SUCCESSOR=gate)"
+    helper_pid="$(head -1 "$dir/acme home/tbdd.pid" 2>/dev/null | tr -dc '0-9')"
+
+    assert_contains "the restart fails" "rc=1" "$out"
+    assert_contains "the daemon TBD Server started is named as the successor" \
+        "gave way to the daemon TBD Server started after all (PID $helper_pid)" "$out"
+    assert_contains "and it is the one stopped" "Stopped the new daemon (PID $helper_pid)" "$out"
+    assert_fail "it is no longer running" daemon_process_is_running "$helper_pid"
+    kill -KILL "$helper_pid" 2>/dev/null
+    kill -KILL "$old_pid" 2>/dev/null
+    wait "$old_pid" 2>/dev/null
+}
+
 # A launch mode that fails, hangs, or answers something else reads as direct.
 # The hang is `ignores`, a daemon from before --launch-mode, cut off at the
 # one-second limit.
@@ -3437,6 +3464,7 @@ test_a_helper_launch_waits_on_the_pid_the_helper_prints
 test_a_failed_helper_launch_falls_back_with_its_reason
 test_helper_launched_successor_names_only_the_daemon_an_uncertain_launch_left
 test_a_daemon_the_helper_started_after_all_takes_over_the_handover
+test_a_daemon_the_helper_started_after_all_is_stopped_when_it_fails
 test_a_failing_launch_mode_launches_directly
 test_an_install_runs_only_when_the_version_is_missing
 test_an_install_that_loses_the_race_leaves_the_winners_copy
