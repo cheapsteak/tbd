@@ -170,6 +170,9 @@ struct SessionsDiagnosis: Equatable {
     var fallbackReason: String?
     var helperVersion: String?
     var daemon: CoalitionMember?
+    /// Who shares the daemon's coalition, where a wake starts every new
+    /// holder; nil when it could not be read.
+    var daemonCompany: CoalitionCompany?
     var holders: [HolderPlacement]
     /// "TBD Server (pid 4242)"; nil renders "unknown".
     var responsibleProcess: String?
@@ -299,7 +302,9 @@ enum SessionsDiagnosisReport {
             for holder in diagnosis.holders {
                 let id = holder.terminalID.uuidString
                 lines.append("  " + (holder.label.map { "\($0) (\(id))" } ?? id))
-                lines.append("    " + holderLine(holder, daemon: diagnosis.daemon, helperLaunch: helperLaunch))
+                lines.append("    " + holderLine(
+                    holder, daemon: diagnosis.daemon, daemonCompany: diagnosis.daemonCompany,
+                    helperLaunch: helperLaunch))
             }
             if !helperLaunch {
                 let exposedMoves = diagnosis.holders.compactMap { holder -> SessionMove? in
@@ -384,7 +389,7 @@ enum SessionsDiagnosisReport {
     }
 
     private static func holderLine(
-        _ holder: HolderPlacement, daemon: CoalitionMember?, helperLaunch: Bool
+        _ holder: HolderPlacement, daemon: CoalitionMember?, daemonCompany: CoalitionCompany?, helperLaunch: Bool
     ) -> String {
         var placement = "holder pid \(holder.holder.pid), coalition \(coalitionText(holder.holder.coalition))"
         let inDaemonsCoalition = holder.holder.coalition != nil && holder.holder.coalition == daemon?.coalition
@@ -405,6 +410,13 @@ enum SessionsDiagnosisReport {
                 let subject = apps.count == 1 ? "that app runs" : "those apps run"
                 return "\(placement): exposed (\(reason)); \(subject) in the current daemon's own coalition, "
                     + "so \(staysBeside(holder.move))"
+            }
+            // Any move ends in the current daemon's coalition, so an app there
+            // leaves the moved session exposed again.
+            if let apps = daemonCompany?.apps, !apps.isEmpty {
+                let verb = apps.count == 1 ? "runs" : "run"
+                return "\(placement): exposed (\(reason)); moving it under the current daemon would not protect it: "
+                    + "\(apps.joined(separator: ", ")) \(verb) in that daemon's own coalition"
             }
             return "\(placement): exposed (\(reason)); \(advice(holder.move))"
         }
@@ -652,6 +664,9 @@ enum DoctorSessions {
                 members: coalition.flatMap { probes.members(ofCoalition: $0, excluding: pid) })
         }
 
+        let daemonMembers = daemon.flatMap { daemon in
+            daemon.coalition.flatMap { probes.members(ofCoalition: $0, excluding: daemon.pid) }
+        }
         let ownPID = probes.ownPID
         let ownMembers = probes.coalition(of: ownPID).flatMap { probes.members(ofCoalition: $0, excluding: ownPID) }
 
@@ -676,6 +691,7 @@ enum DoctorSessions {
             fallbackReason: status.launchFallbackReason,
             helperVersion: status.helperVersion,
             daemon: daemon,
+            daemonCompany: company(daemonMembers),
             holders: holders,
             responsibleProcess: probes.responsibleProcess(),
             folders: folders,

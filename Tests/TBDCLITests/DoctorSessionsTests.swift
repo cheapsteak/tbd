@@ -329,6 +329,7 @@ struct DoctorSessionsTests {
     @Test func diagnoseCarriesTheStatusAndTheProbes() async {
         let probes = FakeSessionsProbes()
         probes.coalitions = [4100: 800]
+        probes.members = [800: [serveMember, iTermMember]]
         probes.responsible = "TBD Server (pid 4242)"
         probes.folders = ["Desktop": .denied]
         probes.network = .denied("10.0.0.1")
@@ -338,6 +339,7 @@ struct DoctorSessionsTests {
         #expect(diagnosis.fallbackReason == nil)
         #expect(diagnosis.helperVersion == "1")
         #expect(diagnosis.daemon == CoalitionMember(pid: 4100, coalition: 800))
+        #expect(diagnosis.daemonCompany == CoalitionCompany(hasServe: true, apps: ["iTerm"]))
         #expect(diagnosis.responsibleProcess == "TBD Server (pid 4242)")
         #expect(diagnosis.folders == [
             FolderReach(name: "~/Documents", access: .listed),
@@ -440,6 +442,34 @@ struct DoctorSessionsTests {
         #expect(!text.contains(enableRemedy))
         #expect(text.contains(firstRunLine))
         #expect(!text.contains(shellContextLine))
+    }
+
+    /// A holder outside the daemon's coalition still lands in it when it
+    /// moves, so an app there means no move protects it; with no app there,
+    /// the move's advice stands.
+    @Test func rendersAnAppInTheDaemonsCoalitionForAHolderOutsideIt() {
+        func diagnosis(daemonApps: [String]?) -> SessionsDiagnosis {
+            SessionsDiagnosis(
+                launchMode: "helper", fallbackReason: nil, helperVersion: "1",
+                daemon: CoalitionMember(pid: 4100, coalition: 900),
+                daemonCompany: daemonApps.map { CoalitionCompany(hasServe: true, apps: $0) },
+                holders: [HolderPlacement(
+                    terminalID: UUID(), label: "acme-old", holder: CoalitionMember(pid: 4200, coalition: 700),
+                    company: CoalitionCompany(hasServe: false, apps: []), move: .parkAndWake)],
+                responsibleProcess: nil, folders: [], localNetwork: .noGateway, insideTBDSession: true)
+        }
+        let noServe = "    holder pid 4200, coalition 700: exposed (no TBD Server in its coalition); "
+
+        let beside = SessionsDiagnosisReport.render(diagnosis(daemonApps: ["Chromium", "Preview"]))
+            .components(separatedBy: "\n")
+        #expect(beside.contains(noServe + "moving it under the current daemon would not protect it: "
+            + "Chromium, Preview run in that daemon's own coalition"))
+        #expect(!beside.joined().contains(parkAndWake))
+
+        for daemonApps in [[], nil] as [[String]?] {
+            let lines = SessionsDiagnosisReport.render(diagnosis(daemonApps: daemonApps)).components(separatedBy: "\n")
+            #expect(lines.contains(noServe + parkAndWake), "daemon apps \(String(describing: daemonApps))")
+        }
     }
 
     /// After a helper launch each exposed holder's line says how its tab
