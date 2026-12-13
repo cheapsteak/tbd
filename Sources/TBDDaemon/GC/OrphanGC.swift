@@ -155,6 +155,10 @@ public actor OrphanGC {
     /// `TBD_HOME`); tests pass a path inside their sandbox. Read once per
     /// phase, so an edit takes effect on the next sweep.
     private let gcKeepListPath: String
+    /// The reconciler for TBD Server's launch residue and stale helper
+    /// versions. Its job arm runs only when a `launchctl` runner was injected,
+    /// which only `Daemon.swift` does, so no test reaches real launchd.
+    private let launchHelperCollector: LaunchHelperCollector
 
     /// Production seam: an injected `lsofProvider` returns a non-optional
     /// `[String]` — by definition authoritative, it can't signal
@@ -170,7 +174,8 @@ public actor OrphanGC {
         hangStackBase: URL? = nil,
         credentialsKeychain: any ClaudeCredentialsKeychainDeleting = SecItemClaudeCredentialsKeychain(),
         signaller: any ProcessSignaller = ProductionProcessSignaller(),
-        holdersBase: URL? = nil
+        holdersBase: URL? = nil,
+        launchctl: (any TBDKernel.LaunchctlRunning)? = nil
     ) {
         var wrapped: (@Sendable () async -> [String]?)?
         if let lsofProvider {
@@ -181,7 +186,8 @@ public actor OrphanGC {
             scratchpadBase: scratchpadBase, now: now,
             profileDirBase: profileDirBase, hangStackBase: hangStackBase,
             credentialsKeychain: credentialsKeychain,
-            signaller: signaller, holdersBase: holdersBase
+            signaller: signaller, holdersBase: holdersBase,
+            launchctl: launchctl
         )
     }
 
@@ -225,7 +231,11 @@ public actor OrphanGC {
         processEnvironmentReader: (@Sendable (Int32) -> ProcessEnvironmentMarkers)? = nil,
         processStartTimeReader: (@Sendable (Int32) -> Date?)? = nil,
         processTableReader: (@Sendable () -> ProcessTableSnapshot?)? = nil,
-        gcKeepListPath: String? = nil
+        gcKeepListPath: String? = nil,
+        helperBase: URL? = nil,
+        launchctl: (any TBDKernel.LaunchctlRunning)? = nil,
+        helperProcessUse: (@Sendable () -> HelperProcessUse)? = nil,
+        launchUserID: uid_t? = nil
     ) {
         let resolvedNow = now ?? Date.init
         let resolvedScratchpadBase = scratchpadBase ?? TBDConstants.claudeScratchpadBase
@@ -304,6 +314,13 @@ public actor OrphanGC {
             pollInterval: orphanProcessPollInterval,
             clock: clock)
         self.gcKeepListPath = gcKeepListPath ?? TBDConstants.gcKeepProcessesPath
+        self.launchHelperCollector = LaunchHelperCollector(
+            helperBase: helperBase
+                ?? KernelPaths.helperDir(environment: ProcessInfo.processInfo.environment),
+            launchctl: launchctl,
+            userID: launchUserID ?? getuid(),
+            processUse: helperProcessUse ?? { HelperProcessUse.read() },
+            now: resolvedNow)
     }
 
     // MARK: - Sweep
@@ -348,11 +365,18 @@ public actor OrphanGC {
         // or deleted in the same sweep.
         await reclaimRemoteSessions(dryRun: dryRun, planned: &planned, reaped: &remoteSessionsReaped)
 
+        // Before the lsof gate too: whether a launch job runs comes from
+        // launchd, and whether a helper version is in use from the process
+        // table, so no live cwd bears on either. Counted apart from `reaped`
+        // for the same reason as `hangStacksReaped`: it writes no `ReapRecord`.
+        let launchHelperReaped = await launchHelperCollector.reclaim(
+            graceSeconds: config.gcGraceSeconds, dryRun: dryRun, planned: &planned)
+
         guard let live = await liveCWDs() else {
             logger.error("gc: lsof unavailable this sweep (timeout or spawn failure) — skipping the rest")
             return .init(
                 planned: planned + ["lsof unavailable - sweep skipped"],
-                reaped: notificationsReaped + remoteSessionsReaped)
+                reaped: notificationsReaped + remoteSessionsReaped + launchHelperReaped)
         }
 
         // nil when the read failed: the template leg must tell that apart
@@ -481,7 +505,8 @@ public actor OrphanGC {
                 + checkoutTemplatesReaped
                 + sessionDirectoriesReaped
                 + notificationsReaped
-                + remoteSessionsReaped)
+                + remoteSessionsReaped
+                + launchHelperReaped)
     }
 
     // MARK: - Notifications

@@ -1220,9 +1220,12 @@ public final class Daemon: Sendable {
         // periodic sweep task itself is started later, alongside the reaper,
         // inside the main `if mockMode == nil` block.
         if mockMode == nil {
+            // The one caller that hands the GC a `launchctl` runner, which
+            // turns on its TBD Server launch-residue arm.
             let gc = OrphanGC(
                 db: database, git: git,
-                broadcast: { [subs] delta in subs.broadcast(delta: delta) })
+                broadcast: { [subs] delta in subs.broadcast(delta: delta) },
+                launchctl: BoundedLaunchctl())
             self.orphanGC = gc
             lifecycle.onWorktreeRemoved = { [gc] worktreeID, path, repoPath in
                 await gc.removedWorktreeCleanup(
