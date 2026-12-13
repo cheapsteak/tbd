@@ -149,7 +149,7 @@ test_a_config_naming_another_config_fails() {
   perl -pi -e 'print "child_config: extra.yml\n" if $. == 1' "$d/.swiftlint.yml"
   run_canary --repo-root "$d"
   assert_rc "a root child_config: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names the key" "$RUN_OUT" ".swiftlint.yml:1: child_config names a config file this canary neither copies nor reads"
+  assert_contains "and names the key, saying what to write" "$RUN_OUT" ".swiftlint.yml:1: child_config names a config file this canary neither copies nor reads; write what that file holds into this one, or teach the canary to follow child_config first"
   assert_contains "and quotes SwiftLint ignoring the file" "$RUN_OUT" "SwiftLint warned: A local configuration at"
   assert_contains "the file it names" "$RUN_OUT" "extra.yml was not found. Ignoring this part of the configuration."
 
@@ -158,7 +158,7 @@ test_a_config_naming_another_config_fails() {
   perl -pi -e 'print "parent_config: ../../parent.yml\n" if $. == 1' "$d/Tests/TBDCLITests/.swiftlint.yml"
   run_canary --repo-root "$d"
   assert_rc "a nested parent_config: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names the key" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:1: parent_config names a config file this canary neither copies nor reads"
+  assert_contains "and names the key, saying what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:1: parent_config names a config file this canary neither copies nor reads; write what that file holds into this one, or teach the canary to follow parent_config first"
 }
 
 test_a_custom_rule_with_no_fixture_fails() {
@@ -247,21 +247,86 @@ test_config_forms_it_cannot_read_fail() {
   printf '%s\n' 'only_rules: [no_polling_test_clock]' > "$config"
   run_canary --repo-root "$d"
   assert_rc "a flow-style only_rules: fails rather than reading no rules" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:1: only_rules is read as a block"
+  assert_contains "and says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:1: only_rules is read in block style only, and its value here is '[no_polling_test_clock]'; write \`only_rules:\` followed by one indented \`- rule_name\` line per rule"
 
   d="$(copy_inputs)"
   config="$d/Tests/TBDCLITests/.swiftlint.yml"
   perl -pi -e 's/^only_rules:/"only_rules":/' "$config"
   run_canary --repo-root "$d"
   assert_rc "a quoted only_rules key: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is written in a form this canary does not read"
+  assert_contains "and says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is read only as a plain \`only_rules:\` at column 0, and is written here as '\"only_rules\":'; write it that way"
 
   d="$(copy_inputs)"
   config="$d/Tests/TBDCLITests/.swiftlint.yml"
   perl -pi -e 's/^/  /' "$config"
   run_canary --repo-root "$d"
   assert_rc "a config indented as a whole: fails" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and says why" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is written in a form this canary does not read"
+  assert_contains "and says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is read only as a plain \`only_rules:\` at column 0, and is written here as '  only_rules:'; write it that way"
+
+  d="$(copy_inputs)"
+  config="$d/Tests/TBDCLITests/.swiftlint.yml"
+  perl -pi -e 's/^  - no_polling_test_clock$/  - no_polling_test_clock extra/' "$config"
+  printf '%s\n' 'custom_rules:' '  - canary_listed_rule' >> "$config"
+  run_canary --repo-root "$d"
+  assert_rc "entries it cannot read: fail" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and an only_rules entry says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:9: cannot read '- no_polling_test_clock extra' as an entry of only_rules; write \`only_rules:\` followed by one indented \`- rule_name\` line per rule"
+  assert_contains "and a custom_rules entry says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:13: cannot read '- canary_listed_rule' as an entry of custom_rules; write \`custom_rules:\` followed by one indented \`rule_name:\` line per rule, its settings indented below it"
+}
+
+test_document_markers_pass() {
+  local d; d="$(copy_inputs)"
+  perl -0pi -e 's/\A/---\n/; s/\z/...\n/' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a config between --- and ... markers: passes" 0 "$RUN_RC" "$RUN_OUT"
+  assert_contains "with its rules read" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml
+  no_literal_time_limit_in_fast_pass"
+}
+
+# `flow_refusal <line> <text>`: what the canary says of the text at column 0
+# on that line of TBDCLITests's config, inside a flow collection that
+# `excluded:` opens on line 12.
+flow_refusal() {
+  echo "Tests/TBDCLITests/.swiftlint.yml:$1: cannot read '$2' at column 0, inside the flow collection that \`excluded:\` opens on line 12; a line at column 0 is read only as a plain \`key:\`, so write \`excluded:\` in block style, followed by one indented \`- item\` line per entry"
+}
+
+test_a_flow_list_reaching_column_0_fails() {
+  local d
+  d="$(copy_inputs)"
+  printf '%s\n' 'excluded: [' '  Nothing,' ']' >> "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a flow list closed at column 0: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says to write it in block style" "$RUN_OUT" "$(flow_refusal 14 ']')"
+
+  d="$(copy_inputs)"
+  printf '%s\n' 'excluded: [Nothing,' 'Other]' >> "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a flow list continued at column 0: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says to write it in block style" "$RUN_OUT" "$(flow_refusal 13 'Other]')"
+
+  d="$(copy_inputs)"
+  perl -pi -e 'print "excluded: [\n  Nothing,\n  ]\n" if /^only_rules:/' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "a flow list over indented lines, ahead of only_rules: passes" 0 "$RUN_RC" "$RUN_OUT"
+  assert_contains "with the rules after it read" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml
+  no_literal_time_limit_in_fast_pass"
+}
+
+test_a_section_in_flow_style_over_several_lines_fails() {
+  local d
+  d="$(copy_inputs)"
+  # The config ends with its only_rules block, so the list closes at the end.
+  perl -pi -e 's/^only_rules:$/only_rules: [/; s/^  - (.*)/  $1,/; $_ .= "]\n" if eof' "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "only_rules as a flow list over several lines: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: only_rules is read in block style only, and its value here is '['; write \`only_rules:\` followed by one indented \`- rule_name\` line per rule"
+  assert_lacks "once, not again for its closing line" "$RUN_OUT" "cannot read ']'"
+
+  d="$(copy_inputs)"
+  printf '%s\n' 'custom_rules: {' '  canary_flow_rule: {regex: canary_flow_token}' '}' >> "$d/Tests/TBDCLITests/.swiftlint.yml"
+  run_canary --repo-root "$d"
+  assert_rc "custom_rules as a flow mapping over several lines: fails" 1 "$RUN_RC" "$RUN_OUT"
+  assert_contains "and says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:12: custom_rules is read in block style only, and its value here is '{'; write \`custom_rules:\` followed by one indented \`rule_name:\` line per rule, its settings indented below it"
+  assert_lacks "once, not again for its closing line" "$RUN_OUT" "cannot read '}'"
 }
 
 # A copy whose TBDCLITests config names no_raw_userdefaults_suite and whose
@@ -287,7 +352,7 @@ test_a_complex_key_at_column_0_fails() {
   perl -pi -e 's/^only_rules:$/? only_rules\n:/' "$d/Tests/TBDCLITests/.swiftlint.yml"
   run_canary --repo-root "$d"
   assert_rc "only_rules written as a complex key: fails rather than reading no rules" 1 "$RUN_RC" "$RUN_OUT"
-  assert_contains "and names the line" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: cannot read '? only_rules' at column 0; write each top-level key as a plain \`key:\`"
+  assert_contains "and says what to write" "$RUN_OUT" "Tests/TBDCLITests/.swiftlint.yml:7: cannot read '? only_rules' at column 0; a line at column 0 is read only as a plain \`key:\`, a \`-\` entry of the key above it, or a document marker, \`---\` or \`...\`; write the key as a plain \`key:\`, unquoted, with its value in block style below it"
 }
 
 test_only_rules_entries_at_column_0_are_read() {
