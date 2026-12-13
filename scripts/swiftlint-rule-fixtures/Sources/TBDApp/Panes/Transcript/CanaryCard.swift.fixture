@@ -1,0 +1,11 @@
+// SwiftLint canary fixture, never compiled: it breaks lint rules on purpose,
+// and its .fixture suffix keeps every Swift tool in this repository away from
+// it. scripts/check-swiftlint-rules-fire.sh lints it as
+// Sources/TBDApp/Panes/Transcript/CanaryCard.swift, the folder its rule reads.
+import SwiftUI
+
+struct CanaryCard: View {
+    var body: some View {
+        ScrollView { Text("canary") } // canary: fires no_scrollview_in_transcript_cards
+    }
+}

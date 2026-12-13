@@ -1,0 +1,6 @@
+// SwiftLint canary fixture, never compiled: it breaks lint rules on purpose,
+// and its .fixture suffix keeps every Swift tool in this repository away from
+// it. scripts/check-swiftlint-rules-fire.sh lints it as
+// Sources/TBDDaemon/Database/SQLMigrationLoader.swift: migration_use_helpers
+// reads three files by name, and this fixture borrows one of the names.
+let canaryDDL = "CREATE TABLE canary (x TEXT)" // canary: fires migration_use_helpers

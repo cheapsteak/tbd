@@ -1,0 +1,21 @@
+// SwiftLint canary fixture, never compiled: it breaks lint rules on purpose,
+// and its .fixture suffix keeps every Swift tool in this repository away from
+// it. scripts/check-swiftlint-rules-fire.sh lints it as Sources/TBDApp/Canary.swift.
+import Foundation
+
+enum CanaryError: Error { case planted } // canary: fires error_types_must_be_localized
+
+func canary() async throws {
+    print("canary") // canary: fires no_print_in_sources
+    try await Task.sleep(nanoseconds: 1) // canary: fires no_raw_task_sleep
+    _ = getpwuid(getuid()) // canary: fires no_passwd_home_lookup
+    _ = "/Users/example/canary" // canary: fires no_hardcoded_users_path
+    _ = NSHomeDirectory() + "/tbd/state.db" // canary: fires no_home_relative_store_path
+    _ = "esc to interrupt" // canary: fires no_tui_scraping_literals
+    _ = "capture-pane" // canary: fires capture_pane_allowlist
+    // Near misses. Each rule above matches code only, so these stay quiet.
+    // print("named in a comment") canary: quiet
+    // Task.sleep(named in a comment) canary: quiet
+    _ = "print(\"named in a string\")" // canary: quiet
+    _ = "Task.sleep(named in a string)" // canary: quiet
+}

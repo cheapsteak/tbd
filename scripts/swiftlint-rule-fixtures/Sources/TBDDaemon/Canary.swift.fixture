@@ -1,0 +1,7 @@
+// SwiftLint canary fixture, never compiled: it breaks lint rules on purpose,
+// and its .fixture suffix keeps every Swift tool in this repository away from
+// it. scripts/check-swiftlint-rules-fire.sh lints it as
+// Sources/TBDDaemon/Canary.swift, a file outside the actuation allowlist.
+func canaryActuation() {
+    disposeHolder(terminalID: 1) // canary: fires actuation_primitive_allowlist
+}
