@@ -446,7 +446,10 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     idle first, exit Codex in a Codex tab and wake it, and close any other tab and open a new one,
     since nothing can resume it. A Claude tab whose session id is blank is closed and reopened
     too: a park accepts it, but the wake refuses it. Every move ends in the current daemon's
-    coalition, so when a GUI app runs there, doctor says that no move protects the holder;
+    coalition, so when a GUI app runs there, doctor says that no move protects the holder. When
+    the listing of that coalition found no app, but one started there before the application
+    list was read, the listing is no sure answer, so doctor says that a move may not protect the
+    holder and advises none;
   - doctor's own responsible process, read through the private
     `responsibility_get_pid_responsible_for_pid` when it resolves, or "unknown";
   - whether it can list `~/Documents`, `~/Desktop` and `~/Downloads`;

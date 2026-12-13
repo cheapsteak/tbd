@@ -129,7 +129,10 @@ order:
     When the app is one an agent started inside the daemon's own coalition, it says instead that
     moving the session does not take it away from that app. A session outside that coalition lands
     in it when it moves, so while such an app runs there, its line says `moving it under the
-    current daemon would not protect it: <apps> run in that daemon's own coalition` instead.
+    current daemon would not protect it: <apps> run in that daemon's own coalition` instead. When
+    an app started in that coalition while doctor read it, and doctor found none there by name,
+    the line says `moving it under the current daemon may not protect it: an application started
+    in that daemon's own coalition while it was being read`, and advises no move.
   - `unknown (its coalition could not be read)`, or `unknown (the running applications could not
     be listed)` when it shares its coalition with a `--serve` but `lsappinfo` gave no answer, or
     `unknown (a process in its coalition could not be identified)` when no `--serve` is in sight

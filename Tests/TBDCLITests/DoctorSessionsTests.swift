@@ -469,6 +469,31 @@ struct DoctorSessionsTests {
         #expect(SessionsDiagnosisReport.exposure(of: holder) == .protected)
     }
 
+    /// The daemon's coalition is listed before LaunchServices' list is read,
+    /// like a holder's. An app that started there between the two reads
+    /// leaves its empty app list saying nothing sure, so an exposed holder
+    /// outside it is told a move may not protect it, and no move is advised.
+    @Test func anAppThatStartedInTheDaemonsCoalitionBetweenTheReadsWithholdsTheMove() async throws {
+        let terminal = makeTerminal(holderPID: getpid(), label: "acme-old")
+        let probes = FakeSessionsProbes()
+        // The holder alone in 700; the daemon in 900 beside its --serve; app
+        // 62 in 900 by the time the list is read.
+        probes.coalitions = [getpid(): 700, 4100: 900, 62: 900, 1: 1]
+        probes.members = [700: [], 900: [serveMember]]
+        probes.applications = [1, 62]
+        let diagnosis = await DoctorSessions.diagnose(
+            status: status(launchMode: "helper", helperVersion: "1"), daemonPID: 4100,
+            terminals: [terminal], probes: probes)
+        #expect(diagnosis.daemonCompany == CoalitionCompany(hasServe: true, apps: [], unreconciled: true))
+        #expect(probes.excludedPIDs.isEmpty)
+
+        let lines = SessionsDiagnosisReport.render(diagnosis).components(separatedBy: "\n")
+        #expect(lines.contains("    holder pid \(getpid()), coalition 700: exposed (no TBD Server in its coalition); "
+            + "moving it under the current daemon may not protect it: "
+            + "an application started in that daemon's own coalition while it was being read"))
+        #expect(!lines.joined().contains(SessionsDiagnosisReport.advice(.closeAndReopen)))
+    }
+
     @Test func onlyLiveHoldersWithRowsAreReported() async {
         let live = makeTerminal(holderPID: getpid(), label: "acme-build")
         let parked = makeTerminal(holderPID: nil)
@@ -631,6 +656,32 @@ struct DoctorSessionsTests {
             let lines = SessionsDiagnosisReport.render(diagnosis(daemonApps: daemonApps)).components(separatedBy: "\n")
             #expect(lines.contains(noServe + parkAndWake), "daemon apps \(String(describing: daemonApps))")
         }
+    }
+
+    /// When an app started in the daemon's coalition while it was read, the
+    /// apps the listing did find are still named; with none found, the line
+    /// says a move may not protect the holder and advises none.
+    @Test func rendersADaemonCoalitionAnAppStartedInWhileItWasRead() {
+        func lines(daemonApps: [String]) -> [String] {
+            SessionsDiagnosisReport.render(SessionsDiagnosis(
+                launchMode: "helper", fallbackReason: nil, helperVersion: "1",
+                daemon: CoalitionMember(pid: 4100, coalition: 900),
+                daemonCompany: CoalitionCompany(hasServe: true, apps: daemonApps, unreconciled: true),
+                holders: [HolderPlacement(
+                    terminalID: UUID(), label: "acme-old", holder: CoalitionMember(pid: 4200, coalition: 700),
+                    company: CoalitionCompany(hasServe: false, apps: []), move: .parkAndWake)],
+                responsibleProcess: nil, folders: [], localNetwork: .noGateway, insideTBDSession: true)
+            ).components(separatedBy: "\n")
+        }
+        let noServe = "    holder pid 4200, coalition 700: exposed (no TBD Server in its coalition); "
+
+        let unsure = lines(daemonApps: [])
+        #expect(unsure.contains(noServe + "moving it under the current daemon may not protect it: "
+            + "an application started in that daemon's own coalition while it was being read"))
+        #expect(!unsure.joined().contains(parkAndWake))
+
+        #expect(lines(daemonApps: ["Chromium"]).contains(noServe
+            + "moving it under the current daemon would not protect it: Chromium runs in that daemon's own coalition"))
     }
 
     /// After a helper launch each exposed holder's line says how its tab

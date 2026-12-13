@@ -439,6 +439,12 @@ enum SessionsDiagnosisReport {
                 return "\(placement): exposed (\(reason)); moving it under the current daemon would not protect it: "
                     + "\(apps.joined(separator: ", ")) \(verb) in that daemon's own coalition"
             }
+            // An app started there between the two reads: the empty list says
+            // nothing sure, so no move is advised.
+            if daemonCompany?.unreconciled == true {
+                return "\(placement): exposed (\(reason)); moving it under the current daemon may not protect it: "
+                    + "an application started in that daemon's own coalition while it was being read"
+            }
             return "\(placement): exposed (\(reason)); \(advice(holder.move))"
         }
     }
