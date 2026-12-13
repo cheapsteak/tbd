@@ -146,7 +146,13 @@ struct DaemonLauncherTests {
 struct DaemonClientLaunchSingleFlightTests {
     struct NotObserved: Error, CustomStringConvertible {
         let what: String
-        var description: String { "\(what) was not observed within \(TestDeadlines.saturatedPass)" }
+        /// What the last probe saw.
+        let observed: String
+        let elapsed: Duration
+        var description: String {
+            "\(what) was not observed within \(TestDeadlines.saturatedPass): the last probe saw \(observed), "
+                + "after \(elapsed)"
+        }
     }
 
     @Test("a second caller during a launch joins it: one probe, one helper run, one outcome")
@@ -161,16 +167,32 @@ struct DaemonClientLaunchSingleFlightTests {
 
         async let first = client.launchDaemon(at: DaemonLauncherTests.daemon)
         // The first launch is held inside TBD Server's run.
-        switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, { runner.helperCalls.count == 1 }) {
+        var helperRuns = 0
+        let firstStart = ContinuousClock.now
+        switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, {
+            helperRuns = runner.helperCalls.count
+            return helperRuns == 1
+        }) {
         case .satisfied: break
         case .cancelled: gate.open(); return
-        case .timedOut: gate.open(); throw NotObserved(what: "the first caller's helper run")
+        case .timedOut:
+            gate.open()
+            throw NotObserved(what: "the first caller's helper run", observed: "\(helperRuns) helper runs",
+                              elapsed: ContinuousClock.now - firstStart)
         }
         async let second = client.launchDaemon(at: DaemonLauncherTests.daemon, logPath: "/tmp/acme.log")
-        switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, { await client.joinedLaunchCount == 1 }) {
+        var joined = 0
+        let joinStart = ContinuousClock.now
+        switch await pollUntilTrue(timeout: TestDeadlines.saturatedPass, {
+            joined = await client.joinedLaunchCount
+            return joined == 1
+        }) {
         case .satisfied: break
         case .cancelled: gate.open(); return
-        case .timedOut: gate.open(); throw NotObserved(what: "the second caller joining the launch")
+        case .timedOut:
+            gate.open()
+            throw NotObserved(what: "the second caller joining the launch", observed: "\(joined) joined callers",
+                              elapsed: ContinuousClock.now - joinStart)
         }
         gate.open()
         let outcomes = await [first, second]
