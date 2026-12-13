@@ -381,6 +381,41 @@ struct DoctorSessionsTests {
         #expect(SessionsDiagnosisReport.exposure(of: holder) == .exposed("shares a coalition with Chromium"))
     }
 
+    /// The member listing and LaunchServices' list are two reads. App A is a
+    /// member when the coalition is listed; B then starts in the coalition and
+    /// A exits before the list is read. The two share no pid, yet the
+    /// coalition holds an app, so the verdict is unknown, never protected.
+    @Test func anAppThatStartedBetweenTheTwoReadsIsNotReportedAsProtected() async throws {
+        let terminal = makeTerminal(holderPID: getpid())
+        let appA = CoalitionProcess(pid: 61, executablePath: "/Applications/Alpha.app/Contents/MacOS/Alpha")
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [getpid(): 900, 62: 900, 1: 1]
+        probes.members = [900: [serveMember, appA]]
+        probes.applications = [1, 62]
+        let diagnosis = await DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [terminal], probes: probes)
+        let holder = try #require(diagnosis.holders.first)
+        #expect(holder.company?.unreconciled == true)
+        #expect(SessionsDiagnosisReport.exposure(of: holder)
+            == .unknown("an application started in its coalition while it was being read"))
+    }
+
+    /// A stable coalition holding a `--serve` and processes that are not
+    /// applications stays protected, whatever applications run elsewhere.
+    @Test func aStableCoalitionWithoutApplicationsStaysProtected() async throws {
+        let terminal = makeTerminal(holderPID: getpid())
+        let tool = CoalitionProcess(pid: 70, executablePath: "/usr/bin/acme-tool")
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [getpid(): 900, 70: 900, 1: 1, 62: 2]
+        probes.members = [900: [serveMember, tool]]
+        probes.applications = [1, 62]
+        let diagnosis = await DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [terminal], probes: probes)
+        let holder = try #require(diagnosis.holders.first)
+        #expect(holder.company?.unreconciled == false)
+        #expect(SessionsDiagnosisReport.exposure(of: holder) == .protected)
+    }
+
     @Test func onlyLiveHoldersWithRowsAreReported() async {
         let live = makeTerminal(holderPID: getpid(), label: "acme-build")
         let parked = makeTerminal(holderPID: nil)

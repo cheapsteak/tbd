@@ -79,11 +79,15 @@ struct CoalitionMember: Equatable {
 /// applications could not be read, so no member could be told apart.
 /// `unidentified` is true when a live member's executable could not be read
 /// and LaunchServices does not list it, so it may be a `--serve` that went
-/// unrecognized.
+/// unrecognized. `unreconciled` is true when an application LaunchServices
+/// lists runs in the coalition but was not among the members listed earlier:
+/// it started, or the members changed, between the two reads, so the member
+/// list says nothing sure about which apps are there.
 struct CoalitionCompany: Equatable {
     let hasServe: Bool
     let apps: [String]?
     var unidentified = false
+    var unreconciled = false
 }
 
 /// A member of a coalition: its pid and the path of its executable, nil when
@@ -213,6 +217,9 @@ enum SessionsDiagnosisReport {
         }
         if let apps = company.apps, !apps.isEmpty {
             return .exposed("shares a coalition with \(apps.joined(separator: ", "))")
+        }
+        if company.unreconciled {
+            return .unknown("an application started in its coalition while it was being read")
         }
         if !company.hasServe {
             // A member whose executable could not be read may be the --serve.
@@ -733,15 +740,27 @@ enum DoctorSessions {
         let ownMembers = probes.coalition(of: ownPID).flatMap { probes.members(ofCoalition: $0, excluding: ownPID) }
 
         let applications = await probes.runningApplications()
-        func company(_ members: [CoalitionProcess]?) -> CoalitionCompany? {
-            members.map { SessionsDiagnosisReport.company(members: $0, runningApplications: applications) }
+        // Where each listed application runs now, read once after the list, to
+        // reconcile it with the members read before it.
+        let applicationCoalitions: [Int32: UInt64] = Dictionary(
+            uniqueKeysWithValues: (applications ?? []).compactMap { pid in
+                probes.coalition(of: pid).map { (pid, $0) }
+            })
+        func company(_ members: [CoalitionProcess]?, coalition: UInt64?, excluding: Int32) -> CoalitionCompany? {
+            guard let members else { return nil }
+            var company = SessionsDiagnosisReport.company(members: members, runningApplications: applications)
+            if let coalition {
+                let known = Set(members.map(\.pid)).union([excluding])
+                company.unreconciled = applicationCoalitions.contains { $0.value == coalition && !known.contains($0.key) }
+            }
+            return company
         }
         let holders = listed.map { entry in
             HolderPlacement(
                 terminalID: entry.terminal.id, label: entry.terminal.label, holder: entry.holder,
-                company: company(entry.members), move: SessionMove.of(entry.terminal))
+                company: company(entry.members, coalition: entry.holder.coalition, excluding: entry.holder.pid), move: SessionMove.of(entry.terminal))
         }
-        let insideTBDSession = company(ownMembers)?.hasServe ?? false
+        let insideTBDSession = company(ownMembers, coalition: probes.coalition(of: ownPID), excluding: ownPID)?.hasServe ?? false
 
         let home = FileManager.default.homeDirectoryForCurrentUser
         let folders = ["Documents", "Desktop", "Downloads"].map { name in
@@ -753,7 +772,7 @@ enum DoctorSessions {
             fallbackReason: status.launchFallbackReason,
             helperVersion: status.helperVersion,
             daemon: daemon,
-            daemonCompany: company(daemonMembers),
+            daemonCompany: company(daemonMembers, coalition: daemon?.coalition, excluding: daemon?.pid ?? 0),
             holders: holders,
             responsibleProcess: probes.responsibleProcess(),
             folders: folders,
