@@ -289,9 +289,11 @@ inventory() {
 # therefore looser than `inventory`, which keeps a trait only when a later line
 # starts with `func`.
 #
-# The scan reads the tree as one line of bytes, so a trait split over lines
-# matches, and takes the text from each `.flaky(` to the next `)` or `,`
-# (`flaky` may be backticked, and whitespace may sit before the `(`):
+# The scan turns each byte Swift reads as whitespace (line break, tab, vertical
+# tab, form feed, NUL) into a space, so it reads the tree as one line of bytes
+# and a trait split over lines matches. It takes the text from each `.flaky(`
+# to the next `)` or `,` (`flaky` may be backticked, and whitespace may sit
+# before the `(`):
 #   - `issue:` and a decimal literal give that number. Whitespace may sit
 #     between the parts, `issue` may be backticked, and `1_201` and `01201`
 #     read as 1201.
@@ -306,8 +308,13 @@ inventory() {
 # errs toward reporting.
 #
 # The list also gets a `?` when a stage of the scan fails, as on a file or
-# directory it cannot read or a missing Tests/ (the error stays on stderr), and
-# when Tests/ holds a symbolic link, which `find` does not follow.
+# directory it cannot read or a missing Tests/, and when Tests/ holds a
+# symbolic link, which `find` does not follow, or the search for one fails.
+# Every `?` comes with a `trait-issues:` line on stderr naming the text, the
+# stage, the link or the failed search behind it, beside any error of the
+# failing stage; the nightly report carries stderr.
+# awk writes its line to "/dev/stderr", a name gawk, mawk and BSD awk each take
+# as their own stderr rather than a file to open.
 trait_issues() {
   local out="" root="."
   while [[ $# -gt 0 ]]; do
@@ -326,17 +333,28 @@ trait_issues() {
   local -a status
   # shellcheck disable=SC2016 # the backticks are Swift's, not substitutions
   find "$root/Tests" -name '*.swift' -type f -exec cat {} + \
-    | tr '\n\t\r\v\f' '     ' \
-    | grep -aoE '\.`?flaky`? *\([^),]*' \
+    | tr '\n\t\r\v\f\000' '      ' \
+    | grep -oE '\.`?flaky`? *\([^),]*' \
     | awk '
-        { sub(/^[^(]*\( */, ""); sub(/ +$/, ""); sub(/^`?issue`? *: */, "") }
+        { sub(/ +$/, ""); text = $0 }
+        { sub(/^[^(]*\( */, ""); sub(/^`?issue`? *: */, "") }
         $0 == ""             { next }
-        !/^[0-9][0-9_]*$/    { print "?"; next }
+        !/^[0-9][0-9_]*$/    { print "trait-issues: cannot read the issue in: " text > "/dev/stderr"
+                               print "?"; next }
         { gsub(/_/, ""); while (/^0[0-9]/) sub(/^0/, ""); print }' \
     | sort -u > "$out"
   status=("${PIPESTATUS[@]}")
   [[ "${status[2]}" -eq 1 ]] && status[2]=0  # `grep` found no `.flaky(` at all
-  if [[ "${status[*]}" != "0 0 0 0 0" ]] || [[ -n "$(find "$root/Tests" -type l)" ]]; then  # non-empty: a status per stage
+  local statuses="${status[*]}" links links_rc  # non-empty: a status per stage
+  if [[ "$statuses" != "0 0 0 0 0" ]]; then
+    printf 'trait-issues: the scan of %s failed (exit statuses of find, tr, grep, awk, sort: %s)\n' \
+      "$root/Tests" "$statuses" >&2
+    printf '?\n' >> "$out"
+  elif links="$(find "$root/Tests" -type l)"; links_rc=$?; [[ "$links_rc" -ne 0 || -n "$links" ]]; then
+    # A search that failed may have missed a link, whatever it printed.
+    [[ "$links_rc" -eq 0 ]] || printf 'trait-issues: the search of %s for symbolic links failed\n' "$root/Tests" >&2
+    # shellcheck disable=SC2001 # one line per link, each with the prefix
+    [[ -z "$links" ]] || sed 's/^/trait-issues: the scan does not follow the symbolic link /' <<< "$links" >&2
     printf '?\n' >> "$out"
   fi
 }
@@ -427,7 +445,7 @@ analyze() {
 
   local findings=() informational=() excluded_note=""
   if [[ -n "$trait_issues_file" && -z "$tree_issues" ]]; then
-    informational+=("The tree's trait list (\`trait-issues\`) is missing or empty, or holds a row that is not a literal number, such as the \`?\` for something the scan could not read, so no quarantine was called lifted.")
+    informational+=("The tree's trait list (\`trait-issues\`) is missing or empty, or holds a row that is not a literal number, such as the \`?\` for something the scan could not read, so no quarantine was called lifted. For a \`?\`, the scan's \`trait-issues:\` lines on stderr, ahead of this report in the nightly's, name what it could not read.")
   fi
   local agg total_records=0 test_count=0
   agg="$(aggregate "$ledger_dir")"
