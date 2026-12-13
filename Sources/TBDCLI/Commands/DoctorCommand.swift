@@ -39,8 +39,9 @@ struct DoctorCommand: AsyncParsableCommand {
         // Runs first and needs no daemon, so an unreachable daemon does not
         // hide it. It only reads, so it runs under --dry-run too.
         let downloadsPath = NSHomeDirectory() + "/Downloads"
+        let environment = ProcessInfo.processInfo.environment
         let downloads = DownloadsAccessCheck.run(
-            environment: ProcessInfo.processInfo.environment,
+            environment: environment,
             downloadsPath: downloadsPath,
             beforeListing: {
                 print(DownloadsAccessCheck.promptNotice)
@@ -48,7 +49,10 @@ struct DoctorCommand: AsyncParsableCommand {
             },
             list: DownloadsAccessCheck.listDirectory
         )
-        for line in DownloadsAccessCheck.lines(for: downloads, downloadsPath: downloadsPath) {
+        for line in DownloadsAccessCheck.lines(
+            for: downloads, downloadsPath: downloadsPath,
+            helperLaunch: DownloadsAccessCheck.isHelperLaunch(environment)
+        ) {
             print(line)
         }
 
