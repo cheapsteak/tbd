@@ -22,22 +22,32 @@ struct HelperVersionGuardTests {
     /// One digest per helper version, append-only. Each entry records the
     /// sources a shipped version was built from; editing one re-signs that
     /// version in place.
-    static let pinned: [Int: String] = [1: "5904d40f2e8127208ef1d3225ff9d8eb6daf1b53b94b5d08744d236f400b1597"]
+    static let pinned: [Int: String] = [1: "3092f63d0eb9990e617cdf012c9f7a5650af25fe4aee4d58ccec80112789cdb0"]
 
     /// The helper's own directory. Every non-hidden regular file under it is
     /// hashed, as SwiftPM ignores hidden files too, so a `.DS_Store` or an
     /// editor's swap file leaves the digest alone.
     static let helperDirectory = "Sources/TBDServer"
 
-    /// The `TBDKernel` files declaring what `Sources/TBDServer` uses:
-    /// `HelperLaunchJob`, `HelperLaunchEnvironment`, `LaunchctlResult`,
-    /// `LaunchctlRunning` and `SystemLaunchctl`; `KernelPaths`; and
-    /// `ProcessCoalition`. A new `TBDServer` use of another kernel file adds
-    /// that file here (`Sources/TBDKernel/CLAUDE.md` says so).
-    /// `HelperVersion.swift` is left out on purpose: it holds the key the pins
-    /// are filed under, and bumping it is the remedy this test asks for.
+    /// The `TBDKernel` files declaring what `Sources/TBDServer` uses, and
+    /// nothing the helper does not:
+    /// - `HelperLaunchJob.swift`: `HelperLaunchJob`, `HelperLaunchEnvironment`,
+    ///   `LaunchctlResult`, `LaunchctlRunning` and `SystemLaunchctl`;
+    /// - `KernelPaths+TBDServer.swift`: the helper's paths;
+    /// - `KernelPaths.swift`: `configDir`, which every helper path derives
+    ///   from. `claudeHostHome` shares that file because
+    ///   `no_home_relative_store_path` admits hand-composed store paths in it
+    ///   alone; the holders directory lives in `KernelPaths+Holder.swift`, so
+    ///   an edit to it leaves the digest alone;
+    /// - `ProcessCoalition.swift`: `ProcessCoalition`.
+    ///
+    /// A new `TBDServer` use of another kernel file adds that file here
+    /// (`Sources/TBDKernel/CLAUDE.md` says so). `HelperVersion.swift` is left
+    /// out on purpose: it holds the key the pins are filed under, and bumping
+    /// it is the remedy this test asks for.
     static let kernelContractFiles = [
         "Sources/TBDKernel/HelperLaunchJob.swift",
+        "Sources/TBDKernel/KernelPaths+TBDServer.swift",
         "Sources/TBDKernel/KernelPaths.swift",
         "Sources/TBDKernel/ProcessCoalition.swift",
     ]
