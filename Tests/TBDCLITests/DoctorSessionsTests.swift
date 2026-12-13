@@ -17,17 +17,14 @@ struct DoctorSessionsTests {
         #expect(SessionsDiagnosisReport.exposure(of: holder) == .protected)
     }
 
-    @Test func aHolderUnderAPreviousServeIsProtected() throws {
+    @Test func aHolderUnderAPreviousServeIsProtected() async throws {
         // After a handover the daemon runs under a new --serve in coalition 800,
         // while this holder stays under the previous --serve in coalition 700.
         let terminal = makeTerminal(holderPID: getpid())
         let probes = FakeSessionsProbes()
         probes.coalitions = [4100: 800, getpid(): 700]
-        probes.companies = [
-            800: CoalitionCompany(hasServe: true, apps: []),
-            700: CoalitionCompany(hasServe: true, apps: []),
-        ]
-        let diagnosis = DoctorSessions.diagnose(
+        probes.members = [800: [serveMember], 700: [serveMember]]
+        let diagnosis = await DoctorSessions.diagnose(
             status: status(), daemonPID: 4100, terminals: [terminal], probes: probes)
         let holder = try #require(diagnosis.holders.first)
         #expect(diagnosis.daemon?.coalition == 800)
@@ -268,37 +265,58 @@ struct DoctorSessionsTests {
 
     // MARK: - diagnose
 
-    @Test func insideASessionWhenAServeSharesDoctorsCoalition() {
+    @Test func insideASessionWhenAServeSharesDoctorsCoalition() async {
         let probes = FakeSessionsProbes()
         probes.coalitions = [probes.ownPID: 900]
-        probes.companies = [900: CoalitionCompany(hasServe: true, apps: [])]
-        let diagnosis = DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: probes)
+        probes.members = [900: [serveMember]]
+        let diagnosis = await DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: probes)
         #expect(diagnosis.insideTBDSession)
     }
 
-    @Test func outsideASessionOtherwise() {
+    @Test func outsideASessionOtherwise() async {
         let noServe = FakeSessionsProbes()
         noServe.coalitions = [noServe.ownPID: 900]
-        noServe.companies = [900: CoalitionCompany(hasServe: false, apps: ["iTerm"])]
-        #expect(!DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: noServe).insideTBDSession)
+        noServe.members = [900: [iTermMember]]
+        #expect(await !DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [], probes: noServe).insideTBDSession)
 
         let noCompany = FakeSessionsProbes()
         noCompany.coalitions = [noCompany.ownPID: 900]
-        #expect(!DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: noCompany).insideTBDSession)
+        #expect(await !DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [], probes: noCompany).insideTBDSession)
 
         let noCoalition = FakeSessionsProbes()
-        #expect(!DoctorSessions.diagnose(status: status(), daemonPID: nil, terminals: [], probes: noCoalition).insideTBDSession)
+        #expect(await !DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [], probes: noCoalition).insideTBDSession)
     }
 
-    @Test func onlyLiveHoldersWithRowsAreReported() {
+    /// LaunchServices' list is read after every coalition has been listed, so
+    /// an app that checks in while the listings run is in it, and the holder
+    /// beside that app is exposed, not protected.
+    @Test func theApplicationListIsReadAfterTheCoalitions() async throws {
+        let terminal = makeTerminal(holderPID: getpid())
+        let chromium = CoalitionProcess(pid: 61, executablePath: "/Applications/Chromium.app/Contents/MacOS/Chromium")
+        let probes = FakeSessionsProbes()
+        probes.coalitions = [getpid(): 900]
+        probes.members = [900: [serveMember, chromium]]
+        probes.applications = [1]
+        probes.checkingInDuringListing = [61]
+        let diagnosis = await DoctorSessions.diagnose(
+            status: status(), daemonPID: nil, terminals: [terminal], probes: probes)
+        let holder = try #require(diagnosis.holders.first)
+        #expect(holder.company == CoalitionCompany(hasServe: true, apps: ["Chromium"]))
+        #expect(SessionsDiagnosisReport.exposure(of: holder) == .exposed("shares a coalition with Chromium"))
+    }
+
+    @Test func onlyLiveHoldersWithRowsAreReported() async {
         let live = makeTerminal(holderPID: getpid(), label: "acme-build")
         let parked = makeTerminal(holderPID: nil)
         // Above PID_MAX, so no process can have it.
         let gone = makeTerminal(holderPID: Int32.max)
         let probes = FakeSessionsProbes()
         probes.coalitions = [getpid(): 900]
-        probes.companies = [900: CoalitionCompany(hasServe: true, apps: [])]
-        let diagnosis = DoctorSessions.diagnose(
+        probes.members = [900: [serveMember]]
+        let diagnosis = await DoctorSessions.diagnose(
             status: status(), daemonPID: nil, terminals: [live, parked, gone], probes: probes)
         // A tab with no session to resume.
         #expect(diagnosis.holders == [HolderPlacement(
@@ -308,13 +326,13 @@ struct DoctorSessionsTests {
         #expect(probes.excludedPIDs.isEmpty)
     }
 
-    @Test func diagnoseCarriesTheStatusAndTheProbes() {
+    @Test func diagnoseCarriesTheStatusAndTheProbes() async {
         let probes = FakeSessionsProbes()
         probes.coalitions = [4100: 800]
         probes.responsible = "TBD Server (pid 4242)"
         probes.folders = ["Desktop": .denied]
         probes.network = .denied("10.0.0.1")
-        let diagnosis = DoctorSessions.diagnose(
+        let diagnosis = await DoctorSessions.diagnose(
             status: status(launchMode: "helper", helperVersion: "1"), daemonPID: 4100, terminals: [], probes: probes)
         #expect(diagnosis.launchMode == "helper")
         #expect(diagnosis.fallbackReason == nil)
@@ -613,6 +631,10 @@ private let shellContextLine =
 private let firstRunLine =
     "The first run in a TBD tab may raise macOS prompts naming TBD Server; allowing them grants your sessions access."
 
+private let serveMember = CoalitionProcess(
+    pid: 70, executablePath: "/Users/acme/tbd/helper/1/TBD Server.app/Contents/MacOS/TBDServer")
+private let iTermMember = CoalitionProcess(pid: 60, executablePath: "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+
 private func placement(coalition: UInt64?, company: CoalitionCompany?) -> HolderPlacement {
     HolderPlacement(
         terminalID: UUID(), label: "acme",
@@ -632,13 +654,19 @@ private func makeTerminal(holderPID: Int32?, label: String? = nil) -> Terminal {
         transport: .holder, holderPID: holderPID)
 }
 
-/// Answers from fixed tables. `excludedPIDs` records any `company` call whose
+/// Answers from fixed tables. `excludedPIDs` records any `members` call whose
 /// `excluding` pid is not one the test placed, which would mean `diagnose`
 /// excluded the wrong process.
 private final class FakeSessionsProbes: SessionsProbing {
     var ownPID: Int32 = 9000
     var coalitions: [Int32: UInt64] = [:]
-    var companies: [UInt64: CoalitionCompany] = [:]
+    /// Each coalition's members; a coalition missing here fails its listing.
+    var members: [UInt64: [CoalitionProcess]] = [:]
+    /// The running applications' pids: launchd and iTerm (`iTermMember`).
+    /// nil fails the read.
+    var applications: Set<Int32>? = [1, 60]
+    /// Pids that check in with LaunchServices while a coalition is listed.
+    var checkingInDuringListing: Set<Int32> = []
     var responsible: String?
     /// Keyed by the folder's last path component; a missing key lists.
     var folders: [String: FolderAccess] = [:]
@@ -647,10 +675,13 @@ private final class FakeSessionsProbes: SessionsProbing {
 
     func coalition(of pid: Int32) -> UInt64? { coalitions[pid] }
 
-    func company(ofCoalition id: UInt64, excluding pid: Int32) -> CoalitionCompany? {
+    func members(ofCoalition id: UInt64, excluding pid: Int32) -> [CoalitionProcess]? {
         if coalitions[pid] != id { excludedPIDs.append(pid) }
-        return companies[id]
+        applications?.formUnion(checkingInDuringListing)
+        return members[id]
     }
+
+    func runningApplications() async -> Set<Int32>? { applications }
 
     func responsibleProcess() -> String? { responsible }
 

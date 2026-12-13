@@ -56,11 +56,11 @@ struct DoctorSessionsCommand: AsyncParsableCommand {
             throw ExitCode(2)
         }
 
-        let diagnosis = DoctorSessions.diagnose(
+        let diagnosis = await DoctorSessions.diagnose(
             status: status,
             daemonPID: DoctorSessions.daemonPID(environment: ProcessInfo.processInfo.environment),
             terminals: terminals,
-            probes: SystemSessionsProbes(runningApplications: await RunningApplications.read())
+            probes: SystemSessionsProbes()
         )
         print(SessionsDiagnosisReport.render(diagnosis))
     }
@@ -465,8 +465,11 @@ enum SessionsDiagnosisReport {
 protocol SessionsProbing {
     var ownPID: Int32 { get }
     func coalition(of pid: Int32) -> UInt64?
-    /// nil: the listing failed.
-    func company(ofCoalition id: UInt64, excluding pid: Int32) -> CoalitionCompany?
+    /// The members of coalition `id` other than `pid`; nil: the listing failed.
+    func members(ofCoalition id: UInt64, excluding pid: Int32) -> [CoalitionProcess]?
+    /// The pids LaunchServices lists as running applications; nil when the
+    /// list could not be read.
+    func runningApplications() async -> Set<Int32>?
     func responsibleProcess() -> String?
     func listFolder(_ path: String) -> FolderAccess
     func localNetwork() -> LocalNetworkAccess
@@ -476,17 +479,17 @@ struct SystemSessionsProbes: SessionsProbing {
     static let gatewayPort: UInt16 = 80
     static let connectTimeoutMilliseconds: Int32 = 2000
 
-    /// The pids LaunchServices lists as running applications, read once per
-    /// run; nil when the list could not be read.
-    let runningApplications: Set<Int32>?
-
     var ownPID: Int32 { getpid() }
 
     func coalition(of pid: Int32) -> UInt64? {
         ProcessCoalition.resourceCoalitionID(of: pid)
     }
 
-    func company(ofCoalition id: UInt64, excluding pid: Int32) -> CoalitionCompany? {
+    func runningApplications() async -> Set<Int32>? {
+        await RunningApplications.read()
+    }
+
+    func members(ofCoalition id: UInt64, excluding pid: Int32) -> [CoalitionProcess]? {
         guard let all = ProcessCoalition.allProcessIDs() else { return nil }
         var members: [CoalitionProcess] = []
         for member in all where member != pid && ProcessCoalition.resourceCoalitionID(of: member) == id {
@@ -497,7 +500,7 @@ struct SystemSessionsProbes: SessionsProbing {
             if path == nil, Self.hasExited(member) { continue }
             members.append(CoalitionProcess(pid: member, executablePath: path))
         }
-        return SessionsDiagnosisReport.company(members: members, runningApplications: runningApplications)
+        return members
     }
 
     /// Whether no process runs as `pid`: `kill(pid, 0)` fails with `ESRCH`.
@@ -622,27 +625,46 @@ struct SystemSessionsProbes: SessionsProbing {
 // MARK: - Diagnosis
 
 enum DoctorSessions {
+    /// A live holder, its coalition and that coalition's other members.
+    private struct ListedHolder {
+        let terminal: Terminal
+        let holder: CoalitionMember
+        let members: [CoalitionProcess]?
+    }
+
+    /// Every coalition is listed before LaunchServices' list of running
+    /// applications is read, so the list is never older than a listing: an app
+    /// that checks in while the listings run is in it, and a holder beside one
+    /// is never called protected for want of it.
     static func diagnose(
         status: DaemonStatusResult, daemonPID: Int32?, terminals: [Terminal],
         probes: any SessionsProbing
-    ) -> SessionsDiagnosis {
+    ) async -> SessionsDiagnosis {
         let daemon = daemonPID.map { CoalitionMember(pid: $0, coalition: probes.coalition(of: $0)) }
 
         // The terminals TBD has a row for whose holder is alive. A parked row
         // has no holder pid.
-        let holders: [HolderPlacement] = terminals.compactMap { terminal in
+        let listed: [ListedHolder] = terminals.compactMap { terminal in
             guard let pid = terminal.holderPID, pid > 0, kill(pid, 0) == 0 else { return nil }
             let coalition = probes.coalition(of: pid)
-            return HolderPlacement(
-                terminalID: terminal.id, label: terminal.label,
-                holder: CoalitionMember(pid: pid, coalition: coalition),
-                company: coalition.flatMap { probes.company(ofCoalition: $0, excluding: pid) },
-                move: SessionMove.of(terminal))
+            return ListedHolder(
+                terminal: terminal, holder: CoalitionMember(pid: pid, coalition: coalition),
+                members: coalition.flatMap { probes.members(ofCoalition: $0, excluding: pid) })
         }
 
         let ownPID = probes.ownPID
-        let insideTBDSession = probes.coalition(of: ownPID)
-            .flatMap { probes.company(ofCoalition: $0, excluding: ownPID) }?.hasServe ?? false
+        let ownMembers = probes.coalition(of: ownPID).flatMap { probes.members(ofCoalition: $0, excluding: ownPID) }
+
+        let applications = await probes.runningApplications()
+        func company(_ members: [CoalitionProcess]?) -> CoalitionCompany? {
+            members.map { SessionsDiagnosisReport.company(members: $0, runningApplications: applications) }
+        }
+        let holders = listed.map { entry in
+            HolderPlacement(
+                terminalID: entry.terminal.id, label: entry.terminal.label, holder: entry.holder,
+                company: company(entry.members), move: SessionMove.of(entry.terminal))
+        }
+        let insideTBDSession = company(ownMembers)?.hasServe ?? false
 
         let home = FileManager.default.homeDirectoryForCurrentUser
         let folders = ["Documents", "Desktop", "Downloads"].map { name in

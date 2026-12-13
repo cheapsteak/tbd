@@ -425,7 +425,9 @@ launcher falls back to a direct launch. The next shell launch installs the versi
   - how the daemon was launched, and why it fell back if it did;
   - the daemon's coalition, the coalition of each live holder TBD has a row for, and any GUI
     app that shares a holder's coalition. A GUI app is a process other than TBD Server that
-    LaunchServices lists as a running application, read once per run from `lsappinfo list`:
+    LaunchServices lists as a running application, read once per run from `lsappinfo list`,
+    after every coalition has been listed, so an app that checks in while the listings run is
+    never missing from it:
     that is the process loginwindow polices, whose quit can take its coalition with it. An
     executable that merely sits in an `.app` bundle's `Contents/MacOS`, such as a framework's
     `Python.app` run as a command, never checks in with LaunchServices and is not one. A live
