@@ -8,6 +8,9 @@
     <key>CFBundleExecutable</key><string>TBDServer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
+    <key>NSDesktopFolderUsageDescription</key><string>Programs running in TBD terminals, such as coding agents, use files on your Desktop.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Programs running in TBD terminals, such as coding agents, use files in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Programs running in TBD terminals, such as coding agents, use files you download.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Agents in TBD sessions reach hosts on the local network.</string>
     <key>NSMicrophoneUsageDescription</key><string>Programs running in TBD terminals, such as voice input in coding agents, use the microphone.</string>
 </dict>

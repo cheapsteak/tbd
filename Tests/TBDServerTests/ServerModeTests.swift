@@ -36,13 +36,7 @@ struct ServerModeTests {
     }
 
     @Test func infoPlistNamesTheBundle() throws {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/TBDServer/Info.plist")
-        let data = try Data(contentsOf: url)
-        let plist = try #require(
-            try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-        )
+        let plist = try Self.plist(at: "Sources/TBDServer/Info.plist")
         #expect(plist["CFBundleIdentifier"] as? String == "com.github.cheapsteak.tbd.server")
         #expect(plist["LSUIElement"] as? Bool == true)
         #expect(plist["CFBundleExecutable"] as? String == "TBDServer")
@@ -50,5 +44,33 @@ struct ServerModeTests {
         // TBD Server is the responsible app for every session's microphone
         // request, and macOS denies one silently without this key.
         #expect(!((plist["NSMicrophoneUsageDescription"] as? String) ?? "").isEmpty)
+    }
+
+    /// Under a helper launch TBD Server is the responsible app for every
+    /// session, so the prompts for the protected folders and the microphone
+    /// name it, and say why in the same words TBD.app's do.
+    @Test func infoPlistCarriesTBDAppsPurposeStrings() throws {
+        let server = try Self.plist(at: "Sources/TBDServer/Info.plist")
+        let app = try Self.plist(at: "Resources/TBDApp.Info.plist")
+        for key in [
+            "NSDesktopFolderUsageDescription",
+            "NSDocumentsFolderUsageDescription",
+            "NSDownloadsFolderUsageDescription",
+            "NSMicrophoneUsageDescription",
+        ] {
+            let appString = try #require(app[key] as? String, "TBDApp.Info.plist has no \(key)")
+            #expect(!appString.isEmpty)
+            #expect(server[key] as? String == appString, "\(key) differs from TBD.app's")
+        }
+    }
+
+    private static func plist(at relativePath: String) throws -> [String: Any] {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(relativePath)
+        let data = try Data(contentsOf: url)
+        return try #require(
+            try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
     }
 }
