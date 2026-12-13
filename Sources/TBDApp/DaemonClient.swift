@@ -88,9 +88,18 @@ actor DaemonClient {
     /// daemon for the same seam.
     private let rpcExecutor: (any TaskExecutor)?
 
-    /// How `connect()` starts a daemon it finds not running: directly, or
-    /// through TBD Server, as the daemon's `--launch-mode` says.
+    /// How a daemon found not running is started: directly, or through TBD
+    /// Server, as the daemon's `--launch-mode` says. Both of the app's launch
+    /// paths reach it through `launchDaemon(at:logPath:)`.
     private let daemonLauncher: DaemonLauncher
+
+    /// The launch `launchDaemon(at:logPath:)` is running, which a second
+    /// caller joins rather than starting another. nil when none is.
+    private var inFlightLaunch: Task<DaemonLaunchOutcome, Never>?
+
+    /// How many callers joined a launch already in flight rather than
+    /// starting one. Tests read it to know a second caller has joined.
+    private(set) var joinedLaunchCount = 0
 
     init(
         socketPath: String? = nil, vendSocketPath: String? = nil,
@@ -250,9 +259,37 @@ actor DaemonClient {
 
     /// Launch the tbdd daemon as its `--launch-mode` says: as a child of the
     /// app, or through TBD Server, falling back to a direct launch when TBD
-    /// Server cannot launch it.
-    private func launchDaemon(at path: String) async {
-        switch await daemonLauncher.launch(daemonPath: path) {
+    /// Server cannot launch it. Logs the outcome and returns it.
+    ///
+    /// One launch at a time. `connect()`'s auto-start and
+    /// `AppState.startDaemonAndConnect()` can both find the daemon missing
+    /// together, and a launch suspends for up to 20 s before any daemon exists
+    /// (the `--launch-mode` probe, then TBD Server's `--launch`). So a caller
+    /// that arrives while a launch is in flight awaits that launch's outcome
+    /// instead of starting a second daemon, and the joined launch keeps the
+    /// first caller's `path` and `logPath`. The next call after it completes
+    /// starts a fresh launch.
+    ///
+    /// - Parameter logPath: where the daemon's output goes; see
+    ///   `DaemonLauncher.launch(daemonPath:logPath:)`. nil keeps no log.
+    @discardableResult
+    func launchDaemon(at path: String, logPath: String? = nil) async -> DaemonLaunchOutcome {
+        if let inFlightLaunch {
+            joinedLaunchCount += 1
+            daemonClientLogger.info("A daemon launch is already in flight; waiting for its outcome")
+            return await inFlightLaunch.value
+        }
+        let launcher = daemonLauncher
+        let launch = Task { await launcher.launch(daemonPath: path, logPath: logPath) }
+        inFlightLaunch = launch
+        let outcome = await launch.value
+        if inFlightLaunch == launch { inFlightLaunch = nil }
+        Self.logLaunchOutcome(outcome)
+        return outcome
+    }
+
+    private static func logLaunchOutcome(_ outcome: DaemonLaunchOutcome) {
+        switch outcome {
         case .direct(let pid):
             daemonClientLogger.info("Launched tbdd (pid: \(pid, privacy: .public))")
         case .helper(let pid):

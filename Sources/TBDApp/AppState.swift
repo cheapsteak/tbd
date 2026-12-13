@@ -4487,8 +4487,8 @@ final class AppState {
             //
             // What it buys, against that, is bounded. It is not true that the
             // bind below always eventually runs: this method returns early
-            // when no TBDDaemon binary is found and when `process.run()`
-            // throws, and even on the spawned path `Daemon.start()` can throw
+            // when no TBDDaemon binary is found and when the launch fails,
+            // and even on the spawned path `Daemon.start()` can throw
             // between its own pid-file cleanup and the socket bind hundreds of
             // lines later. So a stale socket file can outlive this branch. It
             // is left anyway, because an unbound socket file behaves to a
@@ -4532,14 +4532,11 @@ final class AppState {
 
         logger.info("Starting daemon from: \(path)")
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.standardOutput = FileHandle(forWritingAtPath: "/tmp/tbdd.log") ?? .nullDevice
-        process.standardError = FileHandle(forWritingAtPath: "/tmp/tbdd.log") ?? .nullDevice
-        do {
-            try process.run()
-        } catch {
-            showAlert("Failed to start daemon: \(error)", isError: true)
+        // The same launch `DaemonClient.connect()`'s auto-start makes, as the
+        // daemon's `--launch-mode` says, and joined if one is already in
+        // flight. DaemonClient logs the outcome.
+        if case .failed(let message) = await daemonClient.launchDaemon(at: path, logPath: "/tmp/tbdd.log") {
+            showAlert("Failed to start daemon: \(message)", isError: true)
             return
         }
 

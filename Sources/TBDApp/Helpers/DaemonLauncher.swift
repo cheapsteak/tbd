@@ -15,7 +15,7 @@ struct HelperLaunchRun: Equatable, Sendable {
     let errorOutput: String
 }
 
-/// The processes the app's daemon auto-start runs, behind a seam so
+/// The processes the app's daemon launches run, behind a seam so
 /// `DaemonLauncher`'s decisions run against a fake in tests.
 protocol DaemonLaunchRunning: Sendable {
     /// What `<daemonPath> --launch-mode --home <home>` printed. nil when it
@@ -25,8 +25,10 @@ protocol DaemonLaunchRunning: Sendable {
     /// Runs `<helperPath> --launch <daemonPath> <logPath>` for at most `limit`.
     func runHelperLaunch(helperPath: String, daemonPath: String, logPath: String,
                          limit: Duration) async -> HelperLaunchRun
-    /// Starts the daemon as a child of the app and returns its pid.
-    func launchDirect(daemonPath: String, fallbackReason: String?) throws -> Int32
+    /// Starts the daemon as a child of the app and returns its pid. Its
+    /// output goes to `logPath` when that names a file that exists, and to
+    /// the null device otherwise.
+    func launchDirect(daemonPath: String, logPath: String?, fallbackReason: String?) throws -> Int32
 }
 
 enum DaemonLaunchOutcome: Equatable, Sendable {
@@ -38,9 +40,12 @@ enum DaemonLaunchOutcome: Equatable, Sendable {
     case failed(String)
 }
 
-/// The app's daemon auto-start: asks the daemon binary how to launch it
+/// How the app launches the daemon: asks the daemon binary how to launch it
 /// (`--launch-mode`), then launches it directly or through TBD Server,
-/// falling back to a direct launch when TBD Server cannot.
+/// falling back to a direct launch when TBD Server cannot. Both of the app's
+/// launch paths, `DaemonClient.connect`'s auto-start and
+/// `AppState.startDaemonAndConnect`, reach it through
+/// `DaemonClient.launchDaemon(at:logPath:)`, which runs one launch at a time.
 ///
 /// The same decisions as `launch_daemon_for_handover` in
 /// `scripts/restart-bundle-lib.sh`, with the same fallback reasons word for
@@ -50,7 +55,8 @@ struct DaemonLauncher: Sendable {
     /// pid, a further 5 seconds when the job has claimed the launch, and a
     /// margin. The shell's `DAEMON_HELPER_LAUNCH_LIMIT`.
     static let helperLaunchLimit: Duration = .seconds(15)
-    /// The spec's choice: the app's auto-start keeps no daemon log.
+    /// The log path TBD Server gets when the caller keeps no daemon log, as
+    /// `DaemonClient.connect`'s auto-start does.
     static let helperLogPath = "/dev/null"
     /// What `TBD Server` puts before each line it writes to stderr.
     private static let helperErrorPrefix = "TBDServer: "
@@ -64,28 +70,36 @@ struct DaemonLauncher: Sendable {
         self.home = home
     }
 
-    func launch(daemonPath: String) async -> DaemonLaunchOutcome {
+    /// - Parameter logPath: where the daemon's output goes. nil keeps no
+    ///   log: a direct launch writes to the null device, and TBD Server gets
+    ///   `helperLogPath`. A path is handed to TBD Server as it is, while a
+    ///   direct launch writes to it only when the file already exists.
+    func launch(daemonPath: String, logPath: String? = nil) async -> DaemonLaunchOutcome {
         let answer = await runner.launchModeOutput(
             daemonPath: daemonPath, home: home, limit: DaemonLaunchMode.probeTimeLimit)
         let mode = answer.map(DaemonLaunchMode.init(outputLine:)) ?? .direct
         guard case .helper(let helperPath) = mode else {
-            return launchDirect(daemonPath: daemonPath, fallbackReason: nil)
+            return launchDirect(daemonPath: daemonPath, logPath: logPath, fallbackReason: nil)
         }
         guard runner.isExecutableFile(atPath: helperPath) else {
-            return launchDirect(daemonPath: daemonPath, fallbackReason: "no helper at \(helperPath)")
+            return launchDirect(daemonPath: daemonPath, logPath: logPath,
+                                fallbackReason: "no helper at \(helperPath)")
         }
         let run = await runner.runHelperLaunch(
             helperPath: helperPath, daemonPath: daemonPath,
-            logPath: Self.helperLogPath, limit: Self.helperLaunchLimit)
+            logPath: logPath ?? Self.helperLogPath, limit: Self.helperLaunchLimit)
         if run.status == 0, let pid = Self.launchedPid(in: run.output) {
             return .helper(pid: pid)
         }
-        return launchDirect(daemonPath: daemonPath, fallbackReason: Self.fallbackReason(for: run))
+        return launchDirect(daemonPath: daemonPath, logPath: logPath,
+                            fallbackReason: Self.fallbackReason(for: run))
     }
 
-    private func launchDirect(daemonPath: String, fallbackReason: String?) -> DaemonLaunchOutcome {
+    private func launchDirect(daemonPath: String, logPath: String?,
+                              fallbackReason: String?) -> DaemonLaunchOutcome {
         do {
-            let pid = try runner.launchDirect(daemonPath: daemonPath, fallbackReason: fallbackReason)
+            let pid = try runner.launchDirect(
+                daemonPath: daemonPath, logPath: logPath, fallbackReason: fallbackReason)
             guard let fallbackReason else { return .direct(pid: pid) }
             return .fallback(pid: pid, reason: fallbackReason)
         } catch {
@@ -128,7 +142,7 @@ struct DaemonLauncher: Sendable {
     }
 }
 
-/// Runs the auto-start's processes for real.
+/// Runs the app's daemon launches for real.
 ///
 /// Every run waits on `Process.terminationHandler` through a continuation,
 /// never `waitUntilExit()`, so no thread blocks, and races the limit on the
@@ -212,9 +226,10 @@ struct ProcessDaemonLaunchRunner: DaemonLaunchRunning {
         }
     }
 
-    func launchDirect(daemonPath: String, fallbackReason: String?) throws -> Int32 {
+    func launchDirect(daemonPath: String, logPath: String?, fallbackReason: String?) throws -> Int32 {
         let process = Self.makeDirectProcess(
-            daemonPath: daemonPath, fallbackReason: fallbackReason, environment: baseEnvironment())
+            daemonPath: daemonPath, fallbackReason: fallbackReason, logPath: logPath,
+            environment: baseEnvironment())
         try process.run()
         return process.processIdentifier
     }
@@ -224,9 +239,17 @@ struct ProcessDaemonLaunchRunner: DaemonLaunchRunning {
     /// and `TBD_LAUNCH_FALLBACK_REASON`, plus `TBD_LAUNCH_FALLBACK_REASON=<reason>`
     /// when one is given. A daemon passes its environment on to what it
     /// starts, so a label left in place would describe some earlier launch.
-    static func makeDirectProcess(daemonPath: String, fallbackReason: String?,
+    ///
+    /// With a `logPath` naming a file that exists, stdout and stderr share
+    /// one handle on it, opened for writing at its start without truncating;
+    /// a file that does not exist leaves both on the null device.
+    static func makeDirectProcess(daemonPath: String, fallbackReason: String?, logPath: String? = nil,
                                   environment: [String: String] = ProcessInfo.processInfo.environment) -> Process {
         let process = DaemonClient.makeDaemonProcess(executablePath: daemonPath)
+        if let logPath, let log = FileHandle(forWritingAtPath: logPath) {
+            process.standardOutput = log
+            process.standardError = log
+        }
         var environment = environment
         environment.removeValue(forKey: HelperLaunchEnvironment.mode)
         environment.removeValue(forKey: HelperLaunchEnvironment.helperVersion)

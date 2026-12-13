@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import TBDApp
+import TestSupport
 
 @Suite("Daemon launch process")
 struct DaemonLaunchProcessTests {
@@ -49,5 +50,32 @@ struct DaemonLaunchProcessTests {
         #expect((process.standardOutput as? FileHandle) === FileHandle.nullDevice)
         #expect((process.standardError as? FileHandle) === FileHandle.nullDevice)
         #expect(process.qualityOfService == .default)
+    }
+
+    @Test("a log path whose file does not exist leaves both streams on the null device")
+    func aMissingLogFileKeepsTheNullDevices() {
+        let process = ProcessDaemonLaunchRunner.makeDirectProcess(
+            daemonPath: "/opt/acme/tbdd", fallbackReason: nil,
+            logPath: "/tmp/acme-absent-\(UUID().uuidString)/tbdd.log", environment: Self.stale)
+        #expect((process.standardOutput as? FileHandle) === FileHandle.nullDevice)
+        #expect((process.standardError as? FileHandle) === FileHandle.nullDevice)
+    }
+
+    @Test("a log path whose file exists takes both streams, through one handle")
+    func anExistingLogFileTakesBothStreams() throws {
+        let root = fencedScratchRoot(prefix: "tbdlg")
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let logPath = root + "/tbdd.log"
+        #expect(FileManager.default.createFile(atPath: logPath, contents: nil))
+
+        let process = ProcessDaemonLaunchRunner.makeDirectProcess(
+            daemonPath: "/opt/acme/tbdd", fallbackReason: nil, logPath: logPath, environment: Self.stale)
+        let output = try #require(process.standardOutput as? FileHandle)
+        #expect(output !== FileHandle.nullDevice)
+        #expect((process.standardError as? FileHandle) === output)
+        // The handle is the log file: what goes through it lands there.
+        try output.write(contentsOf: Data("acme\n".utf8))
+        #expect(try String(contentsOfFile: logPath, encoding: .utf8) == "acme\n")
     }
 }
