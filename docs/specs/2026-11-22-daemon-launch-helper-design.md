@@ -425,12 +425,12 @@ launcher falls back to a direct launch. The next shell launch installs the versi
   - how the daemon was launched, and why it fell back if it did;
   - the daemon's coalition, the coalition of each live holder TBD has a row for, and any GUI
     app that shares a holder's coalition. A GUI app is a process other than TBD Server that
-    LaunchServices lists as a running application, read once per run from `lsappinfo list`,
-    after every coalition has been listed, so an app that checks in while the listings run is
-    never missing from it:
-    that is the process loginwindow polices, whose quit can take its coalition with it. An
-    executable that merely sits in an `.app` bundle's `Contents/MacOS`, such as a framework's
-    `Python.app` run as a command, never checks in with LaunchServices and is not one. A live
+    LaunchServices lists as a running application, read once per run from `lsappinfo list`:
+    that is the process loginwindow polices, whose quit can take its coalition with it. The list
+    is read after every coalition has been listed, so an app that checks in while the listings
+    run is never missing from it. An executable that merely sits in an `.app` bundle's
+    `Contents/MacOS`, such as a framework's `Python.app` run as a command, never checks in with
+    LaunchServices and is not one. A live
     member whose executable the kernel will not name, such as another user's process, still
     counts: as an app when LaunchServices lists it, and otherwise as a process that might be the
     `--serve`, so a holder beside one and no `--serve` doctor can see is unknown, not exposed.
@@ -441,8 +441,8 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     other holder is exposed. Doctor says how to move each exposed holder under the current
     daemon, which depends on its tab: park and wake an idle Claude tab, wait for a busy one to go
     idle first, exit Codex in a Codex tab and wake it, and close any other tab and open a new one,
-    since nothing can resume it. A tab whose session id is blank is one of those: a park accepts
-    it, but the wake refuses it. Every move ends in the current daemon's coalition, so when a GUI
+    since nothing can resume it. A Claude tab whose session id is blank is closed and reopened
+    too: a park accepts it, but the wake refuses it. Every move ends in the current daemon's coalition, so when a GUI
     app runs there, doctor says that no move protects the holder;
   - doctor's own responsible process, read through the private
     `responsibility_get_pid_responsible_for_pid` when it resolves, or "unknown";
