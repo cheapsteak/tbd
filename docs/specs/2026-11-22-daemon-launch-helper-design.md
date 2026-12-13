@@ -227,8 +227,8 @@ means nobody chose. `ConfigRecord.toModel()` resolves it as `?? Config.daemonLau
 which is `false`. The user sets it with `tbd config set daemon-launch-helper on|off`. A change
 takes effect at the next daemon launch and never moves a running daemon.
 
-**Reading the flag before a daemon runs.** A launch happens when no daemon runs (app auto-start)
-or when one is about to be replaced (handover), so a launcher cannot ask over RPC.
+**Reading the flag before a daemon runs.** A launch happens when no daemon runs (the app's
+launches) or when one is about to be replaced (handover), so a launcher cannot ask over RPC.
 `TBDDaemon --launch-mode --home <path>` reads the flag and exits. `<path>` is the real TBD home,
 from which it derives the database and the helper path.
 
@@ -248,12 +248,23 @@ this guards only mixed states, such as a script newer than the binary beside it.
 - It prints `direct`, or `helper` followed by the path of the helper executable for the
   `HelperVersion` it was built with, under `<path>`.
 
-**Launchers.** Three places start a daemon, and each branches on `--launch-mode`:
+**Launchers.** Three launchers start a daemon, and each branches on `--launch-mode`:
 
 - `restart_daemon_by_handover` in `scripts/restart-bundle-lib.sh`, which `scripts/restart.sh`
   uses;
 - the handover launch in `scripts/update.sh`, both interactive and `--auto`;
-- `DaemonClient.launchDaemon` in `Sources/TBDApp/DaemonClient.swift`, the app's auto-start.
+- the app, through `DaemonLauncher` in `Sources/TBDApp/Helpers/DaemonLauncher.swift`. The app
+  starts a daemon from two entry points, and both call `DaemonClient.launchDaemon(at:logPath:)`,
+  which holds the app's one launcher:
+  - `DaemonClient.connect`'s auto-start, when a connect finds no daemon;
+  - `AppState.startDaemonAndConnect`, which the reconnect poll takes when the socket file is
+    missing or a connect fails with no live daemon pid, which app launch takes after its first
+    connect fails, and which the "Start Daemon" button calls.
+
+  The app's launcher is single-flight. A launch can spend up to 20 seconds in the probe and
+  `--launch` before any daemon exists, and both entry points can find the daemon missing in that
+  window. A caller that arrives while a launch is in flight waits for that launch's outcome
+  instead of starting a second daemon, and the next call after it completes launches afresh.
 
 In `direct` mode each launches as it does today, except that it removes `TBD_LAUNCH_MODE`,
 `TBD_HELPER_VERSION` and `TBD_LAUNCH_FALLBACK_REASON` from the daemon's environment. A daemon
@@ -262,7 +273,10 @@ started would label its direct launch `helper`. In `helper` mode each runs `TBD 
 and takes the daemon's pid from its output. Handover waits, readiness checks and stop-on-failure
 keep working on that pid unchanged. A failing `--launch-mode` reads as `direct`.
 
-The app's auto-start keeps no daemon log today, and passes `/dev/null` as the log path.
+`DaemonClient.connect`'s auto-start keeps no daemon log, and passes `/dev/null` as the log path.
+`AppState.startDaemonAndConnect` logs to `/tmp/tbdd.log`: TBD Server gets that path, and a direct
+launch writes there when the file exists and to the null device when it does not. A launch that a
+second caller joins keeps the log path of the caller that started it.
 
 Tests, `scripts/test.sh`, mock-mode daemons and CI never go through a launcher and are
 unaffected.
@@ -329,8 +343,8 @@ Keying by version, rather than replacing one copy, keeps grants when the user sw
 worktrees on different helper versions. A running `--serve` of an older version also keeps its
 binary.
 
-The app never installs the helper. When it is missing, the app's auto-start falls back to a
-direct launch.
+The app never installs the helper. When it is missing, the app's launches fall back to a direct
+launch.
 
 Before anything else, `--launch` takes a shared `flock` on `$TBD_HOME/helper/versions.lock` and
 holds it until it exits. Under that lock it checks that its own version directory is still at
@@ -527,7 +541,7 @@ Every branch the flag gates is tested in both states, as `CLAUDE.md` requires.
 **App**
 
 - `DaemonClient` takes the direct branch, the helper branch and the fallback, through an injected
-  launcher.
+  launcher, and two callers that overlap share one launch.
 
 **Live tests,** opt-in with `TBD_LIVE_LAUNCHD=1`, using the label prefix
 `com.github.cheapsteak.tbd.test.` so the live install's `OrphanGC` never touches them. Results
