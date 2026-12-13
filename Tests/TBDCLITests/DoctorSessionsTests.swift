@@ -454,9 +454,10 @@ struct DoctorSessionsTests {
     /// applications stays protected, whatever applications run elsewhere.
     @Test func aStableCoalitionWithoutApplicationsStaysProtected() async throws {
         let terminal = makeTerminal(holderPID: getpid())
-        let tool = CoalitionProcess(pid: 70, executablePath: "/usr/bin/acme-tool")
+        // Its own pid: 70 is `serveMember`'s.
+        let tool = CoalitionProcess(pid: 71, executablePath: "/usr/bin/acme-tool")
         let probes = FakeSessionsProbes()
-        probes.coalitions = [getpid(): 900, 70: 900, 1: 1, 62: 2]
+        probes.coalitions = [getpid(): 900, 70: 900, 71: 900, 1: 1, 62: 2]
         probes.members = [900: [serveMember, tool]]
         probes.applications = [1, 62]
         let diagnosis = await DoctorSessions.diagnose(
