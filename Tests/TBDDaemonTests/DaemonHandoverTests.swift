@@ -120,9 +120,9 @@ struct DaemonHandoverTests {
     }
 
     /// A handover aimed at a daemon that died before the successor launched.
-    /// `PIDFile.cleanupIfStale` has already removed the stale file by the time
-    /// the gate runs, so this is an ordinary start — not a take-over of a
-    /// process that is no longer there.
+    /// `PIDFileGate.pass` has already removed the stale file, through
+    /// `PIDFile.cleanupIfStale`, by the time it decides, so this is an ordinary
+    /// start — not a take-over of a process that is no longer there.
     @Test("a handover pid that is no longer a live daemon starts normally")
     func deadPredecessorStartsNormally() {
         #expect(
@@ -354,7 +354,7 @@ struct DaemonHandoverTests {
 
     private func runSurvivingTakeOver(
         failingCalls: Set<Int>, advances: Int
-    ) async throws -> (result: HandoverClaim.Result, writes: [pid_t]) {
+    ) async throws -> (result: HandoverClaim.Result, writes: [pid_t], signals: [Int32]) {
         try await runFlakyTakeOver(
             aliveForChecks: .max, failingCalls: failingCalls, advances: advances)
     }
@@ -362,8 +362,8 @@ struct DaemonHandoverTests {
     /// A take-over against a predecessor that is alive for `aliveForChecks`
     /// liveness checks, with a claim writer that fails on the named calls.
     private func runFlakyTakeOver(
-        aliveForChecks: Int, failingCalls: Set<Int>, advances: Int
-    ) async throws -> (result: HandoverClaim.Result, writes: [pid_t]) {
+        aliveForChecks: Int, failingCalls: Set<Int>, advances: Int, claimHeld: Bool = false
+    ) async throws -> (result: HandoverClaim.Result, writes: [pid_t], signals: [Int32]) {
         let predecessor = Predecessor(aliveForChecks: aliveForChecks)
         let writer = FlakyClaimWriter(failingCalls: failingCalls)
         let clock = EventDrivenTestClock()
@@ -378,11 +378,11 @@ struct DaemonHandoverTests {
             writeBackRetryDelay: .milliseconds(100),
             clock: clock,
             writeClaim: writer.write)
-        let work = Task { try await claim.takeOver(from: 4242) }
+        let work = Task { try await claim.takeOver(from: 4242, claimHeld: claimHeld) }
         for _ in 0..<advances {
             try await clock.requireAdvanceWhenArmed(by: .milliseconds(100))
         }
-        return (try await work.value, writer.recorded)
+        return (try await work.value, writer.recorded, predecessor.sent)
     }
 
     /// A transient failure must not cost the predecessor its claim. Three
@@ -402,8 +402,9 @@ struct DaemonHandoverTests {
     /// It is also not a two-writer hazard, which is why the successor still
     /// exits rather than pressing on: `SIGKILL` cannot be caught, so a pid still
     /// present after it is in an uninterruptible wait rather than serving, and a
-    /// file naming a dying pid is the ordinary stale-pid case that
-    /// `PIDFile.cleanupIfStale` and the app's daemon poller already reconcile.
+    /// file naming a dying pid is the ordinary stale-pid case that the pid-file
+    /// gate's `PIDFile.cleanupIfStale` and the app's daemon poller already
+    /// reconcile.
     @Test("a write-back that never lands is reported, not swallowed")
     func writeBackFailureIsReported() async throws {
         let run = try await runSurvivingTakeOver(
@@ -412,6 +413,60 @@ struct DaemonHandoverTests {
         #expect(run.result == .predecessorSurvived(claimRestored: false))
         #expect(run.writes == [777],
                 "a failing write-back still recorded a claim")
+    }
+
+    // MARK: - A claim the gate already holds
+
+    /// `Daemon.start()` passes the single-instance gate, which writes this
+    /// daemon's pid under its lock, before it takes over. Writing the claim
+    /// again before the retirement could only fail, and a failure there would
+    /// end the start with the predecessor never signalled and the file naming
+    /// the exiting successor. So the only write is the re-assert after the
+    /// predecessor is gone, and the first call to the writer is that one.
+    @Test("a claim the gate already holds is not written again before the retirement")
+    func aHeldClaimIsNotWrittenBeforeTheRetirement() async throws {
+        let run = try await runFlakyTakeOver(
+            aliveForChecks: 1, failingCalls: [], advances: 1, claimHeld: true)
+
+        #expect(run.result == .claimed(.exitedAfterTerm))
+        #expect(run.signals == [SIGTERM])
+        #expect(run.writes == [777], "the held claim was written again before the retirement")
+    }
+
+    /// The same writer failing its first call: with the claim held, that is
+    /// the re-assert, which is retried, so the predecessor is retired and the
+    /// start goes on.
+    @Test("with the claim held, a failing first write still retires the predecessor")
+    func aHeldClaimSurvivesAFailingFirstWrite() async throws {
+        let run = try await runFlakyTakeOver(
+            aliveForChecks: 1, failingCalls: [1], advances: 1 + 1, claimHeld: true)
+
+        #expect(run.result == .claimed(.exitedAfterTerm))
+        #expect(run.signals == [SIGTERM])
+        #expect(run.writes == [777])
+    }
+
+    /// Without a held claim the opening write is the claim itself, and a
+    /// failure there ends the take-over before anything is signalled: the
+    /// file still names the predecessor, so nothing is left inconsistent.
+    @Test("without a held claim, a failing opening claim signals nothing")
+    func aFailingOpeningClaimSignalsNothing() async throws {
+        let predecessor = Predecessor(aliveForChecks: 1)
+        let writer = FlakyClaimWriter(failingCalls: [1])
+        let claim = HandoverClaim(
+            pidFile: PIDFile(path: tmpPidPath()),
+            handover: DaemonHandover(
+                termBudget: .milliseconds(200), killBudget: .milliseconds(100),
+                pollInterval: .milliseconds(100),
+                sendSignal: predecessor.send, isLive: predecessor.isLive, clock: EventDrivenTestClock()),
+            ownPID: 777,
+            writeClaim: writer.write)
+
+        await #expect(throws: FlakyClaimWriter.WriteRefused.self) {
+            try await claim.takeOver(from: 4242)
+        }
+        #expect(predecessor.sent.isEmpty)
+        #expect(writer.recorded.isEmpty)
     }
 
     // MARK: - Re-asserting the claim

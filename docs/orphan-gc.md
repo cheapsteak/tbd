@@ -36,6 +36,10 @@ These get reaped:
 - **Stale dev-server running files** — `*.json` files in `~/.local/state/dev-servers/`
   (`DEV_SERVERS_DIR`) whose process is gone and that are older than `gcGraceSeconds`
   (see below).
+- **TBD Server launch residue and stale helper versions** — `com.github.cheapsteak.tbd.daemon.`
+  launchd registrations that are not running, `~/tbd/helper/launches/<uuid>/` directories older
+  than `gcGraceSeconds`, and `~/tbd/helper/<version>/` directories after 30 days of `last-used` with
+  no process executing from them (see below).
 
 ## Philosophy: orphaned, not idle
 
@@ -384,6 +388,74 @@ start time. Four things keep a file:
   tool may own a newer format, so it is not a candidate.
 
 A dry run plans every line without touching disk, as every leg does.
+
+## Launch helper residue
+
+TBD Server launches the daemon as a one-shot launchd job (design:
+[`docs/specs/2026-11-22-daemon-launch-helper-design.md`](specs/2026-11-22-daemon-launch-helper-design.md),
+"Durable resources and their reconcilers"). Each launch registers a job labelled
+`com.github.cheapsteak.tbd.daemon.<uuid>` and creates `~/tbd/helper/launches/<uuid>/`. `--launch`
+removes the directory itself and boots out the registration, so three things leave residue: a
+`--launch` killed partway leaves both, and a successful launch whose job is still running when its
+2-second finish wait ends, or whose bootout that wait cuts off, leaves the registration. Each
+installed helper version lives in `~/tbd/helper/<version>/`, and an install killed partway leaves
+an `~/tbd/helper/.install-*` temporary beside them. `OrphanGC` is the named reconciler for all of it
+(`LaunchHelperCollector`), under `gcEnabled` alone, with no soak flag of its own. The leg runs
+right after the notification prune, before the `lsof` gate, because launchd and the process table
+answer its questions and no live cwd does. It writes no reap record: a launch or an install
+recreates anything it removes. A dry run plans every line and touches neither disk nor launchd.
+
+**The job arm** runs only when the GC was built with a `launchctl` runner. The daemon passes the
+real one, bounded at 10 seconds; tests pass a fake or none, so no test reaches real launchd. The arm reads `launchctl list`
+once per sweep, and a listing that fails keeps everything (`KEEP launchctl-unavailable`). Only
+labels that start with `com.github.cheapsteak.tbd.daemon.` count, so the live tests'
+`com.github.cheapsteak.tbd.test.` jobs are never touched. A registration and its directory are each
+judged on their own:
+
+- **Registrations** – a running job is kept (`KEEP running`). A job that is not running is kept
+  while its launch directory is younger than `gcGraceSeconds` (`KEEP grace`). Otherwise, with an
+  older directory or none at all, it is booted out with `launchctl bootout gui/<uid>/<label>`
+  (`REAP launch-job`). Booting out a finished job leaves `--serve` and the daemon running, which the
+  opt-in live test `LaunchdLiveTests.bootingOutTheFinishedJobLeavesServeAndTheDaemonRunning` checks
+  against real launchd.
+- **Directories** – a directory whose job is running is kept, and so is one whose modification date
+  is younger than `gcGraceSeconds` or cannot be read (`KEEP grace`). One whose bootout failed in
+  this sweep waits for the next (`KEEP bootout-failed`), so the sweep never leaves a registration
+  without its directory. Any other is removed (`REAP launch-dir`).
+
+**The version arm** treats every directory directly under `~/tbd/helper/` as a version directory,
+except `launches`, `.reclaim-*` and the directory named for the build's own helper version, which
+it never reclaims (`KEEP current-version`) because with the flag off nothing stamps it; `.install-*` temporaries are judged by the same rule. A
+directory is removed only when both of these hold:
+
+- **Unused for 30 days** – its `last-used` stamp, which every `--launch` touches, or the directory's
+  own modification date when it has no stamp, is at least 30 days old (`KEEP recent` otherwise). The
+  30 days spare the privacy grants of a version that a worktree launches now and then.
+- **No process executes from it** – no TBD Server process of this user has an executable path
+  inside it (`KEEP in-use`). Only processes whose kernel command name is `TBDServer` count, since
+  nothing else can execute from a version directory. A process table that cannot be read, or a TBD
+  Server whose executable path cannot be, keeps every old version (`KEEP unknown`). The table is
+  read only when some directory is old enough to remove.
+
+A launch and the removal cannot overlap. A launch holds `~/tbd/helper/versions.lock` shared for its
+whole run. The arm takes it exclusively without blocking, creating it at mode `0600` when absent, and
+skips the rest of the arm when a launch holds it (`KEEP launch-in-progress`). Under the lock it reads
+each candidate's stamp and the process table again and keeps any that now look in use. It renames
+the rest to `~/tbd/helper/.reclaim-<uuid>` (`REAP helper-version`), releases the lock, and only then
+removes the renamed directories. Before it removes each one, it unregisters the bundle an install
+registered at the version's old path, `~/tbd/helper/<version>/TBD Server.app`, with
+`lsregister -u`, so no LaunchServices record outlives the version. The daemon passes the GC an
+`lsregister` runner bounded at 10 seconds; tests pass a fake or none, so no test reaches the real
+one. A failed unregister is logged and the
+directory goes anyway, since a stale record is harmless. An `.install-*` temporary was never
+registered and is not unregistered. A `.reclaim-*` directory present when the arm starts is a killed
+pass's leftover and is removed (`REAP reclaim-leftover`). `versions.lock` itself is never removed, so
+no lock is ever taken on an unlinked file.
+
+**`--serve` processes need no reconciler**, because an orphan cannot arise: a `--serve` lives only
+while some other process in its coalition lives, and that process depends on it. The orphan-process
+leg keeps `TBDServer` by name, beside `TBDDaemon` and `TBDApp`: a `--serve` runs at `ppid=1` in the
+cwd its launch started in, which can be a worktree archived since.
 
 ## Cadence and the `gcEnabled` gate
 

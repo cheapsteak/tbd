@@ -20,4 +20,17 @@ struct DoctorCommandTests {
         let cmd = try DoctorCommand.parse(["--dry-run"])
         #expect(cmd.dryRun == true)
     }
+
+    /// `tbd doctor sessions` is a subcommand, and adding it leaves `tbd doctor`
+    /// and its `--dry-run` parsing to the CLI-install check as before.
+    @Test func sessionsIsASubcommand() throws {
+        let sessions = try TBDCommand.parseAsRoot(["doctor", "sessions"])
+        #expect(sessions is DoctorSessionsCommand)
+
+        let doctor = try #require(try TBDCommand.parseAsRoot(["doctor", "--dry-run"]) as? DoctorCommand)
+        #expect(doctor.dryRun == true)
+
+        let bare = try TBDCommand.parseAsRoot(["doctor"])
+        #expect(bare is DoctorCommand)
+    }
 }

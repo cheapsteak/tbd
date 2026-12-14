@@ -1,9 +1,16 @@
 import Foundation
 
-/// The three paths the helper programs resolve: the config directory, the
-/// holders directory inside it, and the host Claude store. Each honors its
-/// environment override. `TBDConstants` forwards its members of the same names
-/// here, so the logic exists once.
+/// The paths the helper programs resolve. This file holds the two store
+/// resolvers, the config directory and the host Claude store, each honoring its
+/// environment override; `TBDConstants` forwards its members of the same names
+/// here, so the logic exists once. The paths derived from them live beside it:
+/// the holders directory in `KernelPaths+Holder.swift`, and TBD Server's paths
+/// in `KernelPaths+TBDServer.swift`.
+///
+/// The two resolvers share this file because `no_home_relative_store_path`
+/// admits a hand-composed store path in this one file. TBD Server's helper
+/// version guard hashes it, since every helper path derives from `configDir`,
+/// so an edit here asks for a `HelperVersion` decision; keep anything else out.
 public enum KernelPaths {
     /// Base config directory resolved from the given environment dictionary.
     /// Honors `TBD_HOME`; falls back to `~/tbd` when the key is absent or empty.
@@ -13,17 +20,6 @@ public enum KernelPaths {
         }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("tbd")
-    }
-
-    /// Directory holding one socket and one lock file per live pty holder:
-    /// `~/tbd/holders`. Honors TBD_HOME.
-    ///
-    /// Deliberately shallow and directly under the config dir: every holder
-    /// socket path must fit Darwin's ~104-byte `sun_path`, and nesting is the
-    /// thing that breaks that budget first. `HolderRendezvous` composes the
-    /// per-session names inside it and enforces the budget.
-    public static func holdersDir(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
-        configDir(environment: environment).appendingPathComponent("holders")
     }
 
     /// The host Claude store — `TBD_CLAUDE_HOST_HOME` when set, `~/.claude`

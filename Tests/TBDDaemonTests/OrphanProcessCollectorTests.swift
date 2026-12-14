@@ -154,6 +154,31 @@ struct OrphanProcessCollectorTests {
         // A path that merely contains the name — every TBD worktree does.
         #expect(!OrphanProcessCollector.isTBDBinary("/Users/me/tbd/worktrees/TBDDaemon/node"))
         #expect(!OrphanProcessCollector.isTBDBinary("/usr/bin/node"))
+        // TBD Server, whose bundle name has a space in it.
+        #expect(OrphanProcessCollector.isTBDBinary(
+            "/Users/acme/tbd/helper/1/TBD Server.app/Contents/MacOS/TBDServer --serve /tmp/acme"))
+        #expect(!OrphanProcessCollector.isTBDBinary("/Users/acme/tbd/helper/1/TBDServer/node"))
+    }
+
+    /// A `--serve` re-parents to launchd once its `--job` exits, and its cwd is
+    /// whatever directory the launch started in, a worktree archived since
+    /// included. It ends itself when its coalition empties; killing it early
+    /// takes the privacy identity away from every session it serves.
+    @Test("an orphan-looking TBD Server --serve is kept")
+    func tbdServerIsKept() {
+        let serve = entry(
+            pid: 60,
+            command: "/Users/acme/tbd/helper/1/TBD Server.app/Contents/MacOS/TBDServer --serve /tmp/acme/launch")
+        let control = entry(pid: 61)
+        let found = collector().candidates(
+            processes: [serve, control],
+            cwdByPID: [60: dead, 61: dead],
+            cwdsCapturedAt: Date(timeIntervalSince1970: 1_000_000),
+            roots: roots(), ourUID: getuid(), ourPID: 12_345, graceSeconds: 0)
+        #expect(found.map(\.pid) == [61])
+        let protected = collector().protectedPIDs(processes: [serve, control], ourPID: 12_345, ourUID: getuid())
+        #expect(protected.contains(60))
+        #expect(!protected.contains(61))
     }
 
     /// `ps -o command=` prints argv space-joined and unquoted, so a home

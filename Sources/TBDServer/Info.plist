@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.github.cheapsteak.tbd.server</string>
+    <key>CFBundleName</key><string>TBD Server</string>
+    <key>CFBundleDisplayName</key><string>TBD Server</string>
+    <key>CFBundleExecutable</key><string>TBDServer</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSUIElement</key><true/>
+    <key>NSDesktopFolderUsageDescription</key><string>Programs running in TBD terminals, such as coding agents, use files on your Desktop.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Programs running in TBD terminals, such as coding agents, use files in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Programs running in TBD terminals, such as coding agents, use files you download.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Agents in TBD sessions reach hosts on the local network.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Programs running in TBD terminals, such as voice input in coding agents, use the microphone.</string>
+</dict>
+</plist>

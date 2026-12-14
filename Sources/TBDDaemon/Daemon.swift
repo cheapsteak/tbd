@@ -857,15 +857,18 @@ public final class Daemon: Sendable {
         }
         Self.ensureScratchDir()
 
-        // 2. Clean up stale PID/socket files
-        pidFile.cleanupIfStale()
-
-        // 3. Check if another daemon is already running. Verify the pid is a
-        // live TBDDaemon, not merely a live process: after a reboot the recorded
+        // 2–4. The single-instance gate, run by `PIDFileGate` under an
+        // exclusive flock on `tbdd.pid.lock` beside the pid file. Under the
+        // lock it removes a stale pid file (2), decides whether this daemon
+        // may start (3, 3a), and writes this daemon's claim (4). It releases
+        // the lock before it returns, so before any predecessor is retired.
+        //
+        // 3. A pid file holds this daemon off only when it names a live
+        // TBDDaemon, not merely a live process: after a reboot the recorded
         // pid can be recycled by something unrelated, and a bare kill(pid, 0)
         // would make this fresh daemon abort forever until that pid frees —
-        // exactly the multi-minute "disconnected on restart" gap. cleanupIfStale
-        // above already removed the pid/socket in that case, so read() is nil.
+        // exactly the multi-minute "disconnected on restart" gap. The stale
+        // cleanup in step 2 has already removed the pid file in that case.
         //
         // 3a. `TBD_HANDOVER_FROM_PID` is the one way past that gate. When an
         // update starts a successor with the running daemon's pid in that
@@ -875,23 +878,29 @@ public final class Daemon: Sendable {
         // daemon whenever the socket is missing *and* the pid file names no
         // live daemon, so with the successor's pid in the file from the first
         // instant, every spurious spawn exits at this same gate.
-        let handoverDecision = HandoverDecision.decide(
-            pidFileContents: pidFile.read(),
-            handoverEnv: ProcessInfo.processInfo.environment[handoverFromPIDEnvVar],
-            isLiveDaemon: {
-                ProcessLiveness.isLiveNamedProcess(
-                    pid: $0, name: ProcessLiveness.daemonExecutableName)
-            })
+        //
+        // The lock is what makes the read and the claim one step. Two
+        // successors that both carry `TBD_HANDOVER_FROM_PID` for the same
+        // predecessor — a late helper-started daemon and the launcher's direct
+        // fallback — pass the gate one at a time. The second reads the first's
+        // pid, a live daemon that is not the predecessor it was sent to
+        // replace, and exits at the gate. Without the lock both would read the
+        // predecessor's pid and both would take over.
+        let handoverDecision = try PIDFileGate(pidFile: pidFile).pass(
+            handoverEnv: ProcessInfo.processInfo.environment[handoverFromPIDEnvVar])
 
         switch handoverDecision {
         case let .refuse(existingPID):
             daemonLogger.error("Another daemon is already running (PID \(existingPID, privacy: .public)). Exiting.")
             Foundation.exit(1)
         case let .takeOver(predecessor):
-            // 4. Claim the pid file, retire the predecessor, re-assert the
-            // claim. See `HandoverClaim` for why each of the three steps is
-            // there.
-            switch try await HandoverClaim(pidFile: pidFile).takeOver(from: predecessor) {
+            // 4. The gate has claimed the pid file, so `HandoverClaim` does
+            // not claim it again: it retires the predecessor and re-asserts
+            // the claim; see it for why. A second claim before the retirement
+            // could only fail, and a start that ended there would leave the
+            // file naming this exiting process while the predecessor, never
+            // signalled, kept serving.
+            switch try await HandoverClaim(pidFile: pidFile).takeOver(from: predecessor, claimHeld: true) {
             case let .predecessorSurvived(claimRestored):
                 if !claimRestored {
                     daemonLogger.error("handover: the pid file still names this exiting process — the next daemon start will clear it as stale")
@@ -907,8 +916,8 @@ public final class Daemon: Sendable {
                 daemonLogger.info("handover: predecessor daemon \(predecessor, privacy: .public) retired (\(outcome.rawValue, privacy: .public)); continuing startup")
             }
         case .normal:
-            // 4. Write PID file
-            try pidFile.write()
+            // 4. The gate has already written this daemon's pid.
+            break
         }
 
         // Refresh the agent runtime integration assets up front so both
@@ -1211,9 +1220,14 @@ public final class Daemon: Sendable {
         // periodic sweep task itself is started later, alongside the reaper,
         // inside the main `if mockMode == nil` block.
         if mockMode == nil {
+            // The one caller that hands the GC a `launchctl` runner, which
+            // turns on its TBD Server launch-residue arm, and `lsregister`,
+            // which unregisters each helper version it removes.
             let gc = OrphanGC(
                 db: database, git: git,
-                broadcast: { [subs] delta in subs.broadcast(delta: delta) })
+                broadcast: { [subs] delta in subs.broadcast(delta: delta) },
+                launchctl: SystemLaunchctl(timeout: LaunchHelperCollector.launchctlTimeout),
+                launchServices: SystemLaunchServicesUnregistering())
             self.orphanGC = gc
             lifecycle.onWorktreeRemoved = { [gc] worktreeID, path, repoPath in
                 await gc.removedWorktreeCleanup(

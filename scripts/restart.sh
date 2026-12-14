@@ -430,6 +430,15 @@ if [ "$app_only" = false ] && [ "$install_to_applications" = true ]; then
     # look, waits for the old daemon's exit and then for `daemon status`, and
     # returns non-zero, having stopped the new daemon, when the app must not
     # go on.
+    #
+    # It launches the daemon through TBD Server when the new daemon says
+    # daemon_launch_helper_enabled is on, so install this build's helper
+    # first, under TBD_HOME/helper/<version>, when that version is missing.
+    # Never fails the restart (install_launch_helper): without the helper the
+    # daemon launches directly.
+    helper_outcome="$(install_launch_helper "${TBD_HOME:-$HOME/tbd}" "$BUILD_DIR/TBDServer" \
+        "$REPO_ROOT/Sources/TBDServer/Info.plist")" || true
+    echo "  Helper: $helper_outcome"
     restart_daemon_by_handover "${TBD_HOME:-$HOME/tbd}" "$BUILD_DIR/TBDDaemon" /tmp/tbdd.log \
         "$DAEMON_HANDOVER_TIMEOUT" "$DAEMON_PROBE_TIMEOUT" "$BUILD_DIR/TBDCLI" daemon status --json \
         || exit 1

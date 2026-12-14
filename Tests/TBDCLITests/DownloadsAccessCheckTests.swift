@@ -113,12 +113,14 @@ struct DownloadsAccessCheckTests {
     // MARK: - Output lines
 
     @Test func okIsOneLine() {
-        let lines = DownloadsAccessCheck.lines(for: .ok, downloadsPath: Self.downloadsPath)
+        let lines = DownloadsAccessCheck.lines(for: .ok, downloadsPath: Self.downloadsPath, helperLaunch: false)
         #expect(lines == ["Downloads access:    OK"])
     }
 
-    @Test func deniedLinesGiveTheFixAndTheDeepLink() throws {
-        let lines = DownloadsAccessCheck.lines(for: .denied, downloadsPath: Self.downloadsPath)
+    @Test(arguments: [false, true])
+    func deniedLinesGiveTheFixAndTheDeepLink(helperLaunch: Bool) throws {
+        let lines = DownloadsAccessCheck.lines(
+            for: .denied, downloadsPath: Self.downloadsPath, helperLaunch: helperLaunch)
         let first = try #require(lines.first)
         #expect(first.hasPrefix("Downloads access:    DENIED"))
 
@@ -126,15 +128,35 @@ struct DownloadsAccessCheckTests {
         #expect(text.contains(Self.settingsLink))
         #expect(text.contains("Files and Folders"))
         #expect(text.contains("Downloads Folder"))
-        #expect(text.contains("started the TBD daemon"))
         #expect(text.contains("sandbox"))
 
         let trimmed = lines.map { $0.trimmingCharacters(in: .whitespaces) }
         #expect(trimmed.contains("open \"\(Self.settingsLink)\""))
     }
 
+    /// A direct launch charges the app that started the daemon; a helper
+    /// launch charges TBD Server, whatever started it.
+    @Test func deniedLinesNameTheAppHoldingTheGrant() {
+        let direct = DownloadsAccessCheck.lines(
+            for: .denied, downloadsPath: Self.downloadsPath, helperLaunch: false).joined(separator: "\n")
+        #expect(direct.contains("under the app that started the TBD daemon (TBD, or the terminal app that ran"))
+        #expect(!direct.contains("TBD Server"))
+
+        let helper = DownloadsAccessCheck.lines(
+            for: .denied, downloadsPath: Self.downloadsPath, helperLaunch: true).joined(separator: "\n")
+        #expect(helper.contains("under TBD Server, the app that launched the TBD daemon for this terminal, in"))
+        #expect(!helper.contains("started the TBD daemon"))
+    }
+
+    @Test func aHelperLaunchIsReadFromTheSessionsEnvironment() {
+        #expect(DownloadsAccessCheck.isHelperLaunch(["TBD_LAUNCH_MODE": "helper"]))
+        #expect(!DownloadsAccessCheck.isHelperLaunch([:]))
+        #expect(!DownloadsAccessCheck.isHelperLaunch(["TBD_LAUNCH_MODE": "direct"]))
+        #expect(!DownloadsAccessCheck.isHelperLaunch(["TBD_LAUNCH_FALLBACK_REASON": "TBD Server is not installed"]))
+    }
+
     @Test func noFolderNamesThePath() {
-        let lines = DownloadsAccessCheck.lines(for: .noFolder, downloadsPath: Self.downloadsPath)
+        let lines = DownloadsAccessCheck.lines(for: .noFolder, downloadsPath: Self.downloadsPath, helperLaunch: false)
         let text = lines.joined(separator: "\n")
         #expect(text.hasPrefix("Downloads access:    NO FOLDER"))
         #expect(text.contains(Self.downloadsPath))
@@ -143,7 +165,8 @@ struct DownloadsAccessCheckTests {
     @Test func unknownCarriesTheMessage() {
         let lines = DownloadsAccessCheck.lines(
             for: .unknown("Permission denied"),
-            downloadsPath: Self.downloadsPath
+            downloadsPath: Self.downloadsPath,
+            helperLaunch: false
         )
         let text = lines.joined(separator: "\n")
         #expect(text.hasPrefix("Downloads access:    UNKNOWN"))
@@ -152,7 +175,7 @@ struct DownloadsAccessCheckTests {
     }
 
     @Test func skippedSaysWhereToRunIt() {
-        let lines = DownloadsAccessCheck.lines(for: .skipped, downloadsPath: Self.downloadsPath)
+        let lines = DownloadsAccessCheck.lines(for: .skipped, downloadsPath: Self.downloadsPath, helperLaunch: false)
         let text = lines.joined(separator: "\n")
         #expect(text.hasPrefix("Downloads access:    SKIPPED"))
         #expect(text.contains("Run `tbd doctor` in a TBD terminal"))
@@ -161,9 +184,12 @@ struct DownloadsAccessCheckTests {
     @Test func continuationLinesStartAtTheValueColumn() {
         let outcomes: [DownloadsAccessCheck.Outcome] = [.ok, .denied, .noFolder, .unknown("x"), .skipped]
         for outcome in outcomes {
-            let lines = DownloadsAccessCheck.lines(for: outcome, downloadsPath: Self.downloadsPath)
-            for line in lines.dropFirst() {
-                #expect(line.hasPrefix(Self.valueColumn), "\(outcome): \(line)")
+            for helperLaunch in [false, true] {
+                let lines = DownloadsAccessCheck.lines(
+                    for: outcome, downloadsPath: Self.downloadsPath, helperLaunch: helperLaunch)
+                for line in lines.dropFirst() {
+                    #expect(line.hasPrefix(Self.valueColumn), "\(outcome), helper \(helperLaunch): \(line)")
+                }
             }
         }
     }

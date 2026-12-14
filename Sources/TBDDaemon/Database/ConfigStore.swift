@@ -201,6 +201,11 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     /// no SQL default, so `nil` means "never chose". Resolve it through
     /// `Config.claudeSkipPermissionsEnabledDefault`, never through `?? true`.
     var claude_skip_permissions_enabled: Bool?
+    /// The TBD Server helper-app daemon launch gate. **Genuinely tri-state**:
+    /// the `config_daemon_launch_helper` migration carries no SQL default, so
+    /// `nil` means "never chose". Resolve it through
+    /// `Config.daemonLaunchHelperDefault`, never through `?? false`.
+    var daemon_launch_helper_enabled: Bool?
     /// Normalized relay base URL; `nil` means phone control is not set up.
     var phone_relay_url: String?
     /// Loader URL override; `nil` means `Config.phoneLoaderURLDefault`.
@@ -292,6 +297,8 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     /// - Parameter claudeSkipPermissionsDefault: same shape again, for
     ///   `claude_skip_permissions_enabled` — whether Claude spawns carry
     ///   `--dangerously-skip-permissions`.
+    /// - Parameter daemonLaunchHelperDefault: same shape again, for
+    ///   `daemon_launch_helper_enabled` — the helper-app daemon launch gate.
     /// - Parameter worktreeParksOnMerge: whether a worktree that is not
     ///   archived overrides park-on-merge to true. It lives in the `worktree`
     ///   table, so `ConfigStore.get()` reads it with one query beside this row;
@@ -322,6 +329,7 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         phoneControlDefault: Bool = Config.phoneControlEnabledDefault,
         claudeChromeDefault: Bool = Config.claudeChromeEnabledDefault,
         claudeSkipPermissionsDefault: Bool = Config.claudeSkipPermissionsEnabledDefault,
+        daemonLaunchHelperDefault: Bool = Config.daemonLaunchHelperDefault,
         worktreeParksOnMerge: Bool = false
     ) -> Config {
         // Assembled in two steps rather than one literal, and deliberately so:
@@ -449,6 +457,9 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         // shipped default.
         config.claudeSkipPermissionsEnabled =
             claude_skip_permissions_enabled ?? claudeSkipPermissionsDefault
+        // The helper-app daemon launch gate — NOT `?? false`.
+        config.daemonLaunchHelperEnabled =
+            daemon_launch_helper_enabled ?? daemonLaunchHelperDefault
         config.phoneRelayURL = phone_relay_url
         config.phoneLoaderURL = phone_loader_url
         return config
@@ -954,6 +965,18 @@ public struct ConfigStore: Sendable {
         try await writer.write { db in
             try db.execute(
                 sql: "UPDATE config SET clone_checkout_enabled = ? WHERE id = ?",
+                arguments: [enabled, Self.singletonID]
+            )
+        }
+    }
+
+    /// Persist the daemon-launch-helper gate. Written on every call, so either
+    /// value is the explicit gesture that lifts the column out of NULL. Read
+    /// only when a launcher starts a daemon, so it never moves a running one.
+    public func setDaemonLaunchHelperEnabled(_ enabled: Bool) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE config SET daemon_launch_helper_enabled = ? WHERE id = ?",
                 arguments: [enabled, Self.singletonID]
             )
         }

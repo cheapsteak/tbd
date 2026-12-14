@@ -5,9 +5,12 @@
 TBD spawns `claude`/`codex`/shell/git as child processes. When one of those
 touches a macOS TCC-protected location (Desktop, Documents, Downloads, Photos,
 Media library, network volumes, Full Disk), macOS attributes the access to the
-**responsible app** — TBD — and shows a consent prompt under TBD's name. In
-particular, Claude Code probes the standard home folders at session startup, so
-every new tab / `/clear` / `/compact` can trigger a burst of prompts.
+**responsible app** — TBD — and shows a consent prompt under TBD's name. With
+`daemon_launch_helper_enabled` on, the responsible app is TBD Server instead
+(see [When TBD Server launches the daemon](#when-tbd-server-launches-the-daemon)),
+and this page's advice applies to its entry. In particular, Claude Code probes
+the standard home folders at session startup, so every new tab / `/clear` /
+`/compact` can trigger a burst of prompts.
 
 That much is expected. The real bug was that the prompts **never stopped** — a
 "Don't Allow" never stuck, re-prompting many times a day even without a rebuild.
@@ -136,14 +139,16 @@ granting again once more.
 
 macOS protects `~/Downloads`, `~/Desktop` and `~/Documents`. When a program in
 a TBD terminal opens one of them for the first time, macOS asks under the name
-of the app that started the TBD daemon: TBD, or a terminal app (see
-[Which app's entry counts](#which-apps-entry-counts)). This often happens just
-as an agent session starts, because Claude Code looks in those folders when it
-starts. One answer covers every agent and every shell in every TBD terminal,
+of the app that holds the grant: TBD Server when the daemon was launched
+through it, otherwise the app that started the TBD daemon, TBD or a terminal
+app (see [Which app's entry counts](#which-apps-entry-counts)). This often
+happens just as an agent session starts, because Claude Code looks in those
+folders when it starts. One answer covers every agent and every shell in every TBD terminal,
 because they all use that app's grants.
 `Resources/TBDApp.Info.plist` carries a purpose string for each folder
 (`NSDownloadsFolderUsageDescription`, `NSDesktopFolderUsageDescription` and
-`NSDocumentsFolderUsageDescription`), so the prompt says why it appears.
+`NSDocumentsFolderUsageDescription`), and `Sources/TBDServer/Info.plist`
+carries the same three, so the prompt says why it appears.
 
 - **Downloads** – click **Allow**. Agents often need a file you just
   downloaded: a config, a log, a credential file. With Downloads denied, no
@@ -172,8 +177,10 @@ be sure.
 
 ### Changing a decision
 
-In **System Settings > Privacy & Security > Files and Folders**, find TBD, or
-the app that started the TBD daemon, and turn each folder's switch on or off. To open that page from a terminal:
+In **System Settings > Privacy & Security > Files and Folders**, find the app
+that holds the grant (TBD Server, TBD, or the terminal app that started the TBD
+daemon), and turn each folder's switch on or off. To open that page from a
+terminal:
 
 ```bash
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
@@ -186,13 +193,26 @@ so that macOS asks again the next time a program opens the folder:
 tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd
 ```
 
-For another app's entry, use that app's bundle ID in place of TBD's; iTerm2's
-is `com.googlecode.iterm2`.
+For another app's entry, use that app's bundle ID in place of TBD's. TBD
+Server's is `com.github.cheapsteak.tbd.server`:
+
+```bash
+tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd.server
+```
+
+iTerm2's is `com.googlecode.iterm2`.
 
 ### Which app's entry counts
 
-The decision belongs to the app that started the TBD daemon.
+The decision belongs to the app that started the TBD daemon, unless TBD
+Server launched it.
 
+- **TBD Server** – when `daemon_launch_helper_enabled` is on and the daemon was
+  launched through TBD Server, every session it starts is charged to TBD
+  Server, whichever app or terminal ran the launch. `tbd doctor sessions`
+  then reports a `helper` launch, and `tbd doctor` names TBD Server in its
+  Downloads advice. After a fallback the launch was direct, and the
+  bullets below apply.
 - **TBD** – when the TBD app started the daemon, which it does whenever no
   daemon is running, or when `scripts/restart.sh` or `tbd update` ran in a
   terminal that was already charged to TBD. TBD's entry in Files and Folders is
@@ -213,8 +233,11 @@ daemon handover. After a restart from another terminal app, tabs opened before
 it and tabs opened after it can be charged to different apps, and `tbd doctor`
 checks only the terminal it runs in.
 
-To make TBD's entry the one that counts, let the TBD app start the daemon.
-With the app running, stop the daemon:
+To make TBD's entry the one that counts, let the TBD app start the daemon
+directly. With `daemon_launch_helper_enabled` on, every launch goes through TBD
+Server instead, the app's included, so the steps below move the charge to TBD
+Server; turn the flag off first (`tbd config set daemon-launch-helper off`) to
+charge TBD. With the app running, stop the daemon:
 
 ```bash
 kill "$(cat ~/tbd/tbdd.pid)"
@@ -235,7 +258,10 @@ access before macOS will even ask. The microphone is one of them: without an
 denies the request silently, shows no prompt, and never lists the app under
 **System Settings > Privacy & Security > Microphone**. Because TBD is the
 responsible app for every program running in its terminals, a voice-input
-feature in a coding agent would fail with no visible cause.
+feature in a coding agent would fail with no visible cause. When TBD Server
+launches the daemon, it is the responsible app instead; it carries the same
+key, and [When TBD Server launches the daemon](#when-tbd-server-launches-the-daemon)
+gives its reset line.
 
 `Resources/TBDApp.Info.plist` therefore carries `NSMicrophoneUsageDescription`.
 The bundle is not signed with the hardened runtime, so no entitlement is needed
@@ -247,6 +273,29 @@ Security > Microphone**. To clear the decision and be prompted again:
 ```bash
 tccutil reset Microphone com.github.cheapsteak.tbd
 ```
+
+## When TBD Server launches the daemon
+
+With `daemon_launch_helper_enabled` on, the responsible process for every
+session is **TBD Server**, the helper app that launches the daemon, not
+TBD.app. macOS then asks about TBD Server when a session touches something
+protected, and the grants this page describes for TBD.app no longer reach
+sessions. TBD Server is a separate app, `com.github.cheapsteak.tbd.server`,
+signed ad hoc once per helper version rather than with `TBD Dev Signing`.
+
+TBD Server carries the same `NSMicrophoneUsageDescription` and folder purpose
+strings as TBD.app, so the first microphone request, and the first opening of
+each protected folder, from a session prompts under TBD Server's name. Its
+entry in Files and Folders is the one [Folder access](#folder-access) means.
+To clear a decision and be prompted again:
+
+```bash
+tccutil reset Microphone com.github.cheapsteak.tbd.server
+tccutil reset SystemPolicyDownloadsFolder com.github.cheapsteak.tbd.server
+```
+
+[`daemon-launch-helper.md`](daemon-launch-helper.md) lists the grants it needs
+and how to check them.
 
 ## Security note
 

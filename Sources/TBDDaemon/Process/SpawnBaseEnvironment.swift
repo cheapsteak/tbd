@@ -1,4 +1,5 @@
 import Foundation
+import TBDKernel
 import TBDShared
 
 /// The base environment a process the daemon spawns starts from: a holder job,
@@ -84,7 +85,9 @@ import TBDShared
 /// decided — `sensitiveEnv`: profile env overrides, auth and routing — are
 /// merged on top afterwards and win, so a deliberate override of one of these
 /// names, TERM and a profile-bound `CLAUDE_CONFIG_DIR` included, reaches the job
-/// unharmed.
+/// unharmed. The one exception is the daemon's launch provenance
+/// (`withLaunchProvenance`), which is a fact about the spawning daemon rather
+/// than a setting, so no override can change it.
 enum SpawnBaseEnvironment {
     /// Claude Code's per-session exports. Claude Code's own child-session env
     /// builder injects the last three alongside the first four, and its
@@ -188,6 +191,33 @@ enum SpawnBaseEnvironment {
             environment.removeValue(forKey: "CLAUDE_CONFIG_DIR")
         }
         environment["TERM"] = pinnedTerm
+        return environment
+    }
+
+    /// The names that say how the daemon was launched: `TBD_LAUNCH_MODE`,
+    /// `TBD_HELPER_VERSION` and `TBD_LAUNCH_FALLBACK_REASON`. A session reads
+    /// them to learn which app holds its privacy grants
+    /// (`DownloadsAccessCheck.isHelperLaunch`), so they describe the daemon
+    /// that spawned it, never a value a user's environment override set.
+    static let launchProvenanceNames: [String] = [
+        HelperLaunchEnvironment.mode,
+        HelperLaunchEnvironment.helperVersion,
+        HelperLaunchEnvironment.fallbackReason,
+    ]
+
+    /// `job` with each launch provenance name set as `daemon` has it, or
+    /// removed where `daemon` lacks it. Applied after the spawn's own values
+    /// are merged, because those include the user's environment overrides,
+    /// and an override naming `TBD_LAUNCH_MODE=helper` in a directly launched
+    /// tab would send it to TBD Server's grants instead of the app that holds
+    /// its own. `daemon` is the spawning daemon's environment: a session keeps
+    /// the launch it was spawned under, and a new one gets the current
+    /// daemon's.
+    static func withLaunchProvenance(of daemon: [String: String], in job: [String: String]) -> [String: String] {
+        var environment = job
+        for name in launchProvenanceNames {
+            environment[name] = daemon[name]
+        }
         return environment
     }
 

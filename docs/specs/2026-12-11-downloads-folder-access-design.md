@@ -8,7 +8,8 @@ Downloads grant and prints the fix.
 
 - **Every program in a TBD terminal uses TBD's folder grants.** macOS grants access to
   protected folders (`~/Downloads`, `~/Desktop`, `~/Documents`) to a process's responsible
-  process. For a TBD session that is the app that started the TBD daemon: normally TBD.app
+  process. For a TBD session that is the app that started the TBD daemon, normally TBD.app,
+  or TBD Server when the daemon was launched through it
   ([`docs/specs/2026-11-22-daemon-launch-helper-design.md`](2026-11-22-daemon-launch-helper-design.md),
   "Privacy identity"). One "Don't Allow" therefore blocks the folder for every agent and every
   shell in every TBD terminal.
@@ -62,9 +63,11 @@ Downloads grant and prints the fix.
   a daemon handover, so tabs opened before and after a restart can differ. A terminal app
   that disclaims responsibility for its programs (iTerm2's experimental "Disclaim ownership
   of children" setting) leaves the daemon charged as itself, an unsigned binary whose grants
-  do not survive a rebuild. Each message that gives the fix says which app's entry counts.
-  The doc says how to make it TBD's: stop the daemon so that the TBD app starts a new one,
-  or run `scripts/restart.sh` or `tbd update` in a tab already charged to TBD.
+  do not survive a rebuild. With `daemon_launch_helper_enabled` on, TBD Server launches the
+  daemon, whatever ran the launch, and holds the decision for every session that daemon
+  starts. Each message that gives the fix says which app's entry counts. The doc says how to
+  make it TBD's: with the flag off, stop the daemon so that the TBD app starts a new one, or
+  run `scripts/restart.sh` or `tbd update` in a tab already charged to TBD.
 
 ### Purpose strings
 
@@ -120,9 +123,11 @@ waits for the answer.
   - **OK** – the listing succeeded.
   - **DENIED** – the listing failed with `EPERM`, the error macOS privacy controls return.
     Doctor's first line names what failed; the next lines give the fix: turn on Downloads
-    Folder in Files and Folders under the app that started the TBD daemon (TBD, or the
-    terminal app that ran `scripts/restart.sh` or `tbd update`), with the deep link as an
-    `open` command to paste.
+    Folder in Files and Folders under the app that holds the grant, with the deep link as an
+    `open` command to paste. That app is TBD Server when the terminal's environment carries
+    `TBD_LAUNCH_MODE=helper`, which a daemon launched through TBD Server passes to every
+    session it starts. Otherwise it is the app that started the TBD daemon: TBD, or the
+    terminal app that ran `scripts/restart.sh` or `tbd update`.
     A sandbox refuses with `EPERM` too, so an agent running doctor in a sandboxed shell can
     see DENIED from its sandbox; the output says so and says to run doctor in a TBD
     terminal's own shell to be sure.

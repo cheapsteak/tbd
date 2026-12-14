@@ -123,9 +123,13 @@ to the process itself.
 **TBD Server.app**, a new helper bundle:
 
 - built from a new executable target, `Sources/TBDServer`, with its own `Info.plist`: bundle
-  identifier `com.github.cheapsteak.tbd.server`, `LSUIElement`, and an
+  identifier `com.github.cheapsteak.tbd.server`, `LSUIElement`, an
   `NSLocalNetworkUsageDescription` that says agents in TBD sessions reach hosts on the local
-  network;
+  network, the `NSMicrophoneUsageDescription` TBD.app carries, since macOS denies a microphone
+  request silently when the responsible app declares no use, and the three folder purpose strings
+  TBD.app carries, `NSDesktopFolderUsageDescription`, `NSDocumentsFolderUsageDescription` and
+  `NSDownloadsFolderUsageDescription`, worded as TBD.app's are, so a folder prompt that names TBD
+  Server says why it appears;
 - installed at `$TBD_HOME/helper/<HelperVersion>/TBD Server.app`, outside the bundle that updates
   replace;
 - ad-hoc signed once at install and never rebuilt in place, so a grant made to it lasts as long as
@@ -160,6 +164,13 @@ The helper has three modes:
      own.
 3. `--launch` runs `launchctl bootstrap gui/<uid> <job.plist>`. launchd starts `--job` in a new
    coalition.
+   - **Every `launchctl` call `--launch` makes is killed at 2 seconds,** on the injected clock, so
+     a wedged `launchctl` cannot hold `--launch` past the launchers' 15-second limit. The longest
+     run is a 2-second bootstrap, the 5-second pid deadline and the further 5-second wait of step
+     6, then step 7's 2 seconds or a failure's 2-second bootout: 14 seconds.
+   - **A bootstrap killed at its limit may have reached launchd.** So `--launch` takes the claim
+     before it fails, as it does at the pid deadline in step 6, and a `--serve` that claimed first
+     gets the further wait.
 4. `--job` spawns `--serve` with `POSIX_SPAWN_SETSID` and responsibility disclaimed, through
    `responsibility_spawnattrs_setdisclaim`, a private symbol it looks up with `dlsym`. Then
    `--job` exits.
@@ -171,10 +182,11 @@ The helper has three modes:
      for as long as it lives, and it stays in the job's coalition.
 5. `--serve` first claims the launch: it creates the launch directory's `claim` file with
    `O_CREAT | O_EXCL`. If the file already exists, or the launch directory is gone, `--launch`
-   has given up on this launch, and `--serve` exits without spawning anything. Having claimed it, `--serve` opens the log path for
-   writing, spawns the daemon with that file as stdout and stderr, and writes the daemon's pid to
-   the `pid` file (written to a temporary name, then renamed). If the spawn fails, it writes
-   `error: <reason>` there instead and exits.
+   has given up on this launch, and `--serve` exits without spawning anything. Having claimed it,
+   `--serve` opens the log path for appending, creating it if it is missing, spawns the daemon
+   with that file as stdout and stderr, and writes the daemon's pid to the `pid` file (written to
+   a temporary name, then renamed). If the spawn fails, it writes `error: <reason>` there instead
+   and exits.
 6. `--launch` checks for the `pid` file every 20 ms until a 5-second deadline on an injected
    clock. launchd starts a job in tens of milliseconds, and missing the deadline costs only a
    fallback. At the deadline `--launch` tries to create `claim` itself, the same way:
@@ -189,15 +201,16 @@ The helper has three modes:
    stalls past both deadlines gets past the claim, and the gate's lock ("Handover and existing
    sessions") keeps that case to one daemon.
 7. On success `--launch` waits for the job to finish. It runs `launchctl print` on the job every
-   20 ms, up to 2 seconds on the same clock, until the job has no running process. `--job` exits
+   20 ms until the job has no running process. That wait and the bootout that follows it share 2
+   seconds on the same clock, and a `launchctl` still running at the end is killed. `--job` exits
    right after its spawn, so the first check usually passes. Then `--launch` boots out the job,
    removes the launch directory and prints the pid. The launcher waits on that pid exactly as it
    waits on `$!` today.
    - **Why it waits:** booting out a job whose process is still running SIGTERMs that process.
      Only booting out a finished job has been shown to leave `--serve` and the daemon running.
-   - **A job still running at the deadline** stays registered. `--launch` removes the launch
-     directory and succeeds anyway, and `OrphanGC` boots out the registration once it is not
-     running.
+   - **A job still running at the deadline,** or one whose bootout the deadline cuts off, stays
+     registered. `--launch` removes the launch directory and succeeds anyway, and `OrphanGC` boots
+     out the registration once it is not running.
 
 The daemon spawns holders, and holders spawn agents, as they do today. Each one inherits the
 job's coalition and has `--serve` as its responsible process. Quitting TBD.app or a terminal
@@ -210,7 +223,9 @@ gives TBD Server.
   `com.tbd.server`, so a daemon crash leaves a record without a log file to reclaim.
 - **It stays while anything else is in its coalition.** Every 30 seconds, on an injected clock, it
   lists processes and reads each one's coalition with `PROC_PIDCOALITIONINFO`, which needs no
-  root. When it is the only member left, it exits. If the listing fails, it stays.
+  root. When it is the only member left, it exits. It stays if the listing fails, or if a listed
+  process exited after the listing began, since a child that process started may be missing from
+  the listing.
   - Parentage cannot answer this question. Holders outlive their daemon across handovers and
     re-parent to launchd, but they stay in the coalition.
   - A process an agent left running, a dev server say, keeps `--serve` alive. That is correct:
@@ -227,14 +242,15 @@ means nobody chose. `ConfigRecord.toModel()` resolves it as `?? Config.daemonLau
 which is `false`. The user sets it with `tbd config set daemon-launch-helper on|off`. A change
 takes effect at the next daemon launch and never moves a running daemon.
 
-**Reading the flag before a daemon runs.** A launch happens when no daemon runs (app auto-start)
-or when one is about to be replaced (handover), so a launcher cannot ask over RPC.
+**Reading the flag before a daemon runs.** A launch happens when no daemon runs (the app's
+launches) or when one is about to be replaced (handover), so a launcher cannot ask over RPC.
 `TBDDaemon --launch-mode --home <path>` reads the flag and exits. `<path>` is the real TBD home,
 from which it derives the database and the helper path.
 
 Launchers run this probe fenced, the way `scripts/test.sh` fences a test run. `TBD_HOME`,
-`TBD_SOCKET_PATH`, `HOME` and `CFFIXED_USER_HOME` point into an empty temporary directory, and
-`TBD_HANDOVER_FROM_PID` is removed. A probe still running after 5 seconds is killed. The fence is
+`TBD_SOCKET_PATH`, `TBD_MOD_SOCKET_PATH`, `HOME` and `CFFIXED_USER_HOME` point into an empty
+temporary directory, and `TBD_HANDOVER_FROM_PID` is removed. Each socket's override wins over
+`TBD_HOME`, so each is fenced by name. A probe still running after 5 seconds is killed. The fence is
 for a daemon binary from before `--launch-mode`, which ignores the arguments and starts serving.
 Fenced, it claims no real pid file or socket, writes nothing in a real place, and retires no
 predecessor, and the time limit ends it. Launchers and binaries normally come from one build, so
@@ -248,12 +264,23 @@ this guards only mixed states, such as a script newer than the binary beside it.
 - It prints `direct`, or `helper` followed by the path of the helper executable for the
   `HelperVersion` it was built with, under `<path>`.
 
-**Launchers.** Three places start a daemon, and each branches on `--launch-mode`:
+**Launchers.** Three launchers start a daemon, and each branches on `--launch-mode`:
 
 - `restart_daemon_by_handover` in `scripts/restart-bundle-lib.sh`, which `scripts/restart.sh`
   uses;
 - the handover launch in `scripts/update.sh`, both interactive and `--auto`;
-- `DaemonClient.launchDaemon` in `Sources/TBDApp/DaemonClient.swift`, the app's auto-start.
+- the app, through `DaemonLauncher` in `Sources/TBDApp/Helpers/DaemonLauncher.swift`. The app
+  starts a daemon from two entry points, and both call `DaemonClient.launchDaemon(at:logPath:)`,
+  which holds the app's one launcher:
+  - `DaemonClient.connect`'s auto-start, when a connect finds no daemon;
+  - `AppState.startDaemonAndConnect`, which the reconnect poll takes when the socket file is
+    missing or a connect fails with no live daemon pid, which app launch takes after its first
+    connect fails, and which the "Start Daemon" button calls.
+
+  The app's launcher is single-flight. A launch can spend up to 20 seconds in the probe and
+  `--launch` before any daemon exists, and both entry points can find the daemon missing in that
+  window. A caller that arrives while a launch is in flight waits for that launch's outcome
+  instead of starting a second daemon, and the next call after it completes launches afresh.
 
 In `direct` mode each launches as it does today, except that it removes `TBD_LAUNCH_MODE`,
 `TBD_HELPER_VERSION` and `TBD_LAUNCH_FALLBACK_REASON` from the daemon's environment. A daemon
@@ -262,7 +289,10 @@ started would label its direct launch `helper`. In `helper` mode each runs `TBD 
 and takes the daemon's pid from its output. Handover waits, readiness checks and stop-on-failure
 keep working on that pid unchanged. A failing `--launch-mode` reads as `direct`.
 
-The app's auto-start keeps no daemon log today, and passes `/dev/null` as the log path.
+`DaemonClient.connect`'s auto-start keeps no daemon log, and passes `/dev/null` as the log path.
+`AppState.startDaemonAndConnect` logs to `/tmp/tbdd.log`: TBD Server gets that path, and a direct
+launch writes there when the file exists and to the null device when it does not. A launch that a
+second caller joins keeps the log path of the caller that started it.
 
 Tests, `scripts/test.sh`, mock-mode daemons and CI never go through a launcher and are
 unaffected.
@@ -272,21 +302,30 @@ unaffected.
 A launcher falls back when no helper is installed at the path `--launch-mode` printed, or when
 `--launch` fails. `--launch` exits non-zero, with its reason on stderr, when:
 
-- `launchctl bootstrap` fails, as it does over SSH with no GUI session;
+- `launchctl bootstrap` fails, as it does over SSH with no GUI session, or is killed at its
+  2-second limit and `--launch` takes the claim;
 - the disclaim symbol is missing;
 - `--serve` reports a spawn error;
 - the pid deadline passes and `--launch` takes the claim, or the further wait after `--serve`
   took it passes.
 
 `--launch` boots out the job and removes the launch directory before it exits. Unlike step 7, it
-does not wait for the job to finish. Nothing from a failed launch should keep running, and the
-launcher is about to start the daemon directly:
+does not wait for the job to finish, since the launcher is about to start the daemon directly. A
+bootout SIGTERMs only a `--job` still running. It ends neither a `--serve` nor a daemon that
+`--serve` spawned: `--serve` runs in a session of its own (`POSIX_SPAWN_SETSID`), and the job
+abandons its process group (`AbandonProcessGroup`), which is also what lets a successful launch's
+daemon outlive step 7's bootout.
 
-- **`--launch` took the claim:** no daemon can start from this launch, so a SIGTERM to a `--job`
-  still running ends nothing the sessions need.
-- **`--serve` took the claim and gave no result:** the bootout either ends a late spawn or comes
-  before it. A late daemon and the direct one then reach the pid-file gate one at a time, and its
-  lock lets exactly one past.
+- **`--launch` took the claim:** no daemon can start from this launch, so a `--serve` that runs
+  late finds the claim taken and exits without spawning anything.
+- **`--serve` took the claim and gave no result:** a daemon it spawns late keeps running, and so
+  does the launcher's direct one. Only the pid-file gate keeps them to one: they reach it one at a
+  time, and its lock lets exactly one past. When the late daemon is the one past, the direct one
+  exits at the gate, and a launcher waiting on it alone would report a failed handover while the
+  late daemon serves, then roll back around it. So after a fallback that followed a `--launch`
+  run, the scripts check the pid file once the direct daemon has exited. A running daemon there
+  that is neither the predecessor nor the direct one is the late daemon: the handover waits on it
+  instead, with a budget of its own, and stops it if the handover still fails.
 
 The launcher logs the reason and launches the daemon directly, removing the inherited labels as
 any direct launch does and setting `TBD_LAUNCH_FALLBACK_REASON` in the daemon's environment. A failed helper launch therefore costs exactly today's exposure, and never leaves
@@ -329,8 +368,8 @@ Keying by version, rather than replacing one copy, keeps grants when the user sw
 worktrees on different helper versions. A running `--serve` of an older version also keeps its
 binary.
 
-The app never installs the helper. When it is missing, the app's auto-start falls back to a
-direct launch.
+The app never installs the helper. When it is missing, the app's launches fall back to a direct
+launch.
 
 Before anything else, `--launch` takes a shared `flock` on `$TBD_HOME/helper/versions.lock` and
 holds it until it exits. Under that lock it checks that its own version directory is still at
@@ -341,17 +380,18 @@ launcher falls back to a direct launch. The next shell launch installs the versi
 ### Durable resources and their reconcilers
 
 - **launchd job registrations and launch directories.** `--launch` removes its own on success
-  and on failure, except a registration whose job is still running at step 7's deadline. A
-  `--launch` killed partway leaves both behind. `OrphanGC`, under `gcEnabled`,
-  boots out any job labelled `com.github.cheapsteak.tbd.daemon.` that is not running and whose
-  launch directory is older than `gcGraceSeconds`, then removes the directory. Each half is
-  judged on its own: a registration with no launch directory is booted out when it is not
-  running, and a launch directory with no registration is removed once it is older than
-  `gcGraceSeconds`.
+  and on failure, except a registration whose job is still running at step 7's deadline, or
+  whose bootout that deadline cuts off. A `--launch` killed partway leaves both behind.
+  `OrphanGC`, under `gcEnabled`, boots out any job labelled `com.github.cheapsteak.tbd.daemon.`
+  that is not running and whose launch directory is older than `gcGraceSeconds`, then removes
+  the directory. Each half is judged on its own: a registration with no launch directory is
+  booted out when it is not running, and a launch directory with no registration is removed once
+  it is older than `gcGraceSeconds`.
   - Booting out a finished job must leave `--serve` and the daemon running, and a live test
     proves it before this ships. If the test shows otherwise, nothing boots out finished jobs:
     they are inert and vanish at logout, and `OrphanGC` removes only the directories.
-- **Helper version directories.** `OrphanGC`, under `gcEnabled`, removes one only when no running
+- **Helper version directories.** `OrphanGC`, under `gcEnabled`, never removes the one named for
+  `HelperVersion.current`, which nothing stamps while the flag is off, and removes any other only when no running
   process executes from it and its `last-used` stamp is 30 days old. A directory with no stamp is
   dated by its own modification time. A process listing that fails, or a TBD Server process
   whose executable path cannot be read, counts as in use. Only TBD Server executes from a
@@ -366,10 +406,17 @@ launcher falls back to a direct launch. The next shell launch installs the versi
     the stamp, and its `--serve` runs from the directory, so the re-check keeps it. A launch
     whose binary started before the rename finds its directory gone once it holds the lock, and
     falls back.
-    A `.reclaim-*` directory left by a killed pass is removed on the next one. `versions.lock` is
+  - **No LaunchServices record outlives a version.** An install registers the bundle with
+    `lsregister -f`. Before it removes a renamed directory, `OrphanGC` runs `lsregister -u` on
+    the version's old path, bounded at 10 seconds and after the lock is released, so it never
+    holds up a launch. A failure is logged and the removal goes ahead: a stale record is
+    harmless, and a version that could not be removed would be a leak of its own.
+  - A `.reclaim-*` directory left by a killed pass is removed on the next one. `versions.lock` is
     one file that is never removed, so no lock can be taken on a file that has been unlinked.
 - **`--serve` processes.** No reconciler covers them, because an orphan cannot arise: a `--serve`
   lives only while some other process in its coalition lives, and that process depends on it.
+  `OrphanGC`'s process sweep keeps `TBDServer` by name beside `TBDDaemon` and `TBDApp`, so a
+  `--serve` at `ppid=1` whose cwd is an archived worktree is never signalled.
 
 ### Diagnostics
 
@@ -380,17 +427,41 @@ launcher falls back to a direct launch. The next shell launch installs the versi
   install. It reports:
   - how the daemon was launched, and why it fell back if it did;
   - the daemon's coalition, the coalition of each live holder TBD has a row for, and any GUI
-    app that shares a holder's coalition. A GUI app is a process whose executable sits in an
-    `.app` bundle's `Contents/MacOS`, other than TBD Server. A holder is protected when a
-    `--serve` of any helper version is in its coalition and no GUI app is. After a handover,
-    older holders stay under the previous `--serve`, and they are protected too. Any other holder
-    is exposed, and doctor suggests parking and waking it;
+    app that shares a holder's coalition. A GUI app is a process other than TBD Server that
+    LaunchServices lists as a running application, read once per run from `lsappinfo list`:
+    that is the process loginwindow polices, whose quit can take its coalition with it. The list
+    is read after every coalition has been listed, so an app that checks in while the listings
+    run is never missing from it. An executable that merely sits in an `.app` bundle's
+    `Contents/MacOS`, such as a framework's `Python.app` run as a command, never checks in with
+    LaunchServices and is not one. A live
+    member whose executable the kernel will not name, such as another user's process, still
+    counts: as an app when LaunchServices lists it, and otherwise as a process that might be the
+    `--serve`, so a holder beside one and no `--serve` doctor can see is unknown, not exposed.
+    `NSRunningApplication` would answer the same question, but it needs AppKit, which the CLI
+    does not link and every `tbd` command, hooks included, would then load. A holder is protected
+    when a `--serve` of any helper version is in its coalition and no GUI app is. After a
+    handover, older holders stay under the previous `--serve`, and they are protected too. Any
+    other holder is exposed. Doctor says how to move each exposed holder under the current
+    daemon, which depends on its tab: park and wake an idle Claude tab, wait for a busy one to go
+    idle first, exit Codex in a Codex tab and wake it, and close any other tab and open a new one,
+    since nothing can resume it. A Claude tab whose session id is blank is closed and reopened
+    too: a park accepts it, but the wake refuses it. Every move ends in the current daemon's
+    coalition, so when a GUI app runs there, doctor says that no move protects the holder. When
+    the listing of that coalition found no app, but one started there before the application
+    list was read, the listing is no sure answer, so doctor says that a move may not protect the
+    holder and advises none;
   - doctor's own responsible process, read through the private
     `responsibility_get_pid_responsible_for_pid` when it resolves, or "unknown";
-  - whether it can list `~/Documents` and `~/Desktop`;
+  - whether it can list `~/Documents`, `~/Desktop` and `~/Downloads`;
   - whether a TCP connect to the default gateway on port 80 is allowed, with a 2-second
     timeout: refused or connected means allowed, `EHOSTUNREACH` means denied, a timeout means
-    unknown.
+    unknown. A route lookup that fails is reported as unknown, with its reason, and only a lookup
+    that finds no default route says there is no default gateway. `/sbin/route` has 5 seconds
+    to finish; one still running then is killed, and its lookup fails, so a routing socket that
+    never answers cannot keep doctor from printing its report. A default route through a VPN
+    interface (`utun`, `ipsec`, `ppp`) is reported as unknown with no connect: Local Network
+    access does not cover VPN interfaces, so a connect there would only show that TCP reached
+    the VPN.
 
   Doctor knows it runs inside a TBD session when a `--serve` shares its coalition. There it has
   `--serve` as its responsible process and shares the sessions' privacy identity, so its privacy
@@ -483,13 +554,19 @@ Every branch the flag gates is tested in both states, as `CLAUDE.md` requires.
 - **Job plist builder:** every key in step 2 of the launch sequence, with a unique label, an
   inherited fallback reason dropped, and modes `0700` and `0600`.
 - **`--launch` failures,** with an injected `launchctl` runner and clock: bootstrap refused,
-  disclaim symbol missing, spawn error, deadline passed with the claim taken by `--launch`, and
-  deadline passed with the claim taken by `--serve` but no result. Each boots out the job
-  without waiting for it to finish, removes the directory and exits non-zero with its reason.
+  bootstrap killed at its limit, disclaim symbol missing, spawn error, deadline passed with the
+  claim taken by `--launch`, and deadline passed with the claim taken by `--serve` but no result.
+  Each boots out the job without waiting for it to finish, removes the directory and exits
+  non-zero with its reason. A killed bootstrap takes the claim first, and one that finds it taken
+  by `--serve` succeeds when the pid comes.
 - **`--launch` success,** with the same injected runner and clock: a job that still reports a
   running process when the pid appears is booted out only after it reports none. A job that
   still reports one at the 2-second deadline is left registered, and `--launch` removes the
-  directory and succeeds.
+  directory and succeeds. So does a launch whose `print` or `bootout` never answers: the
+  deadline cancels the call.
+- **The bounded `launchctl` run,** against a real child that never exits: it is killed at its
+  limit on an injected clock, or when its caller is cancelled, and the run returns only after it
+  has exited.
 - **The claim:** `--serve` that finds `claim` already created spawns nothing. `--launch` that
   finds it taken by `--serve` waits for the result instead of failing at the first deadline.
 - **The gate's lock:** two successors given the same `TBD_HANDOVER_FROM_PID` reach the gate
@@ -503,6 +580,9 @@ Every branch the flag gates is tested in both states, as `CLAUDE.md` requires.
     removed;
   - version directories: one in use kept, one with a recent stamp kept, one with unreadable
     process information kept, an old unused one removed;
+  - LaunchServices, with an injected unregister seam: a removed version is unregistered while
+    its renamed directory still exists, a failed unregister still removes it, and a kept
+    version, an `.install-*` temporary and a dry run unregister nothing;
   - the lock: a pass skips while a launch holds `versions.lock`; a stamp touched between the
     first check and the lock keeps the directory; a leftover `.reclaim-*` directory is removed;
     and a `--launch` whose version directory is gone once it holds the lock fails with that
@@ -527,7 +607,7 @@ Every branch the flag gates is tested in both states, as `CLAUDE.md` requires.
 **App**
 
 - `DaemonClient` takes the direct branch, the helper branch and the fallback, through an injected
-  launcher.
+  launcher, and two callers that overlap share one launch.
 
 **Live tests,** opt-in with `TBD_LIVE_LAUNCHD=1`, using the label prefix
 `com.github.cheapsteak.tbd.test.` so the live install's `OrphanGC` never touches them. Results
@@ -542,11 +622,12 @@ are recorded in the implementing PR.
 
 ## Rollout
 
-**Soak.** Enable with `tbd config set daemon-launch-helper on`, then `scripts/restart.sh` or
-`tbd update`. Run these checks on macOS 27 and record each result in this spec. A session started
-before the restart stays in the old coalition, and a quit check can kill it. So before each quit,
+**Soak.** Enable with `tbd config set daemon-launch-helper on`, then `scripts/restart.sh` or a
+`tbd update` that installs a build. Run these checks on macOS 27 and record each result in this
+spec. A session started before the restart stays in the old coalition, and a quit check can kill
+it. So before each quit,
 `tbd doctor sessions` must report every live session protected, not only the ones under test.
-Park and wake, or end, each session it reports exposed.
+Move each session it reports exposed, as its line says, or end it.
 
 - Cmd-Q of TBD.app with live sessions: they survive.
 - Quitting the terminal app that ran the restart: they survive.
@@ -559,6 +640,10 @@ Park and wake, or end, each session it reports exposed.
 - Full Disk Access: before TBD Server has the grant, a command in a TBD tab is refused a folder
   that only Full Disk Access opens. After the grant it reads that folder, and still can after an
   update that leaves `HelperVersion` unchanged.
+- A voice-input (microphone) request from an agent in a TBD tab prompts under TBD Server's name,
+  and after Allow the input works.
+- Across a week of launches, no "Background Items Added" notification appears for a launch, and
+  neither Login Items in System Settings nor the entries `sfltool dumpbtm` lists grow.
 - A launch over SSH falls back to a direct launch and says why.
 - Nothing TBD started remains after logout.
 

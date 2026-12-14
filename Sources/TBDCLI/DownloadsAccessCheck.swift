@@ -1,11 +1,13 @@
 import Darwin
 import Foundation
+import TBDKernel
 
 /// `tbd doctor`'s check that programs in a TBD terminal can read `~/Downloads`.
 ///
 /// macOS charges protected-folder access for every program in a TBD terminal
-/// to the app that started the TBD daemon, normally TBD. No public API reads
-/// that grant, so the check lists the folder and sees whether macOS refuses.
+/// to the app that started the TBD daemon, normally TBD, or to TBD Server when
+/// the daemon was launched through it. No public API reads that grant, so the
+/// check lists the folder and sees whether macOS refuses.
 /// The `tbd` process is charged the same way as an agent only inside a TBD
 /// terminal, so the check runs only there (`TBD_WORKTREE_ID` is set).
 /// Elsewhere it never touches the folder: that would test, and could prompt
@@ -50,6 +52,15 @@ enum DownloadsAccessCheck {
         return !worktreeID.isEmpty
     }
 
+    /// Whether the daemon that started this terminal's session was launched
+    /// through TBD Server, which then holds the session's grants. Such a
+    /// daemon runs with `TBD_LAUNCH_MODE=helper`, and every session it starts
+    /// inherits it; a direct launch removes it. A session keeps its launch
+    /// across a handover, and so does its environment.
+    static func isHelperLaunch(_ environment: [String: String]) -> Bool {
+        environment[HelperLaunchEnvironment.mode] == HelperLaunchEnvironment.helperModeValue
+    }
+
     /// Run the check. `list` gets `downloadsPath` and returns 0 on success or
     /// an `errno`. `beforeListing` runs just before `list`; neither runs
     /// outside a TBD terminal.
@@ -74,17 +85,25 @@ enum DownloadsAccessCheck {
     }
 
     /// Doctor's output for `outcome`, in its `Label:    value` layout, with
-    /// continuation lines starting at the value column.
-    static func lines(for outcome: Outcome, downloadsPath: String) -> [String] {
+    /// continuation lines starting at the value column. `helperLaunch` names
+    /// TBD Server as the app holding the grant (`isHelperLaunch`).
+    static func lines(for outcome: Outcome, downloadsPath: String, helperLaunch: Bool) -> [String] {
         switch outcome {
         case .ok:
             return [label + "OK"]
         case .denied:
+            let grantHolder = helperLaunch
+                ? [
+                    indent + "under TBD Server, the app that launched the TBD daemon for this terminal, in",
+                ]
+                : [
+                    indent + "under the app that started the TBD daemon (TBD, or the terminal app that ran",
+                    indent + "scripts/restart.sh or tbd update) in",
+                ]
             return [
                 label + "DENIED — listing \(downloadsPath) failed: Operation not permitted.",
                 indent + "Usually macOS privacy controls refused it. To fix it, turn on Downloads Folder",
-                indent + "under the app that started the TBD daemon (TBD, or the terminal app that ran",
-                indent + "scripts/restart.sh or tbd update) in",
+            ] + grantHolder + [
                 indent + "System Settings > Privacy & Security > Files and Folders.",
                 indent + "To open that page, paste this line:",
                 indent + "open \"\(settingsURL)\"",

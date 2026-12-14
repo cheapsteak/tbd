@@ -305,13 +305,17 @@ These are the safety core, and the first is not hypothetical.
   otherwise have the sweep SIGKILL the live daemon that is running the sweep.
   `TBDModelProxy` has the same shape: it outlives the daemon at `ppid=1`, is
   adopted by the next one, and its lifecycle belongs to the proxy supervisor.
-  `TBDDaemon`, `TBDApp`, `TBDModelProxy`, `getpid()` and its ancestors are never
-  signalled.
+  So does TBD Server's `--serve` (`TBDServer`), the parent of a daemon launched
+  through it: it runs at `ppid=1` in the cwd the launch started in, and exits by
+  itself once nothing else is left in its coalition.
+  `TBDDaemon`, `TBDApp`, `TBDServer`, `TBDModelProxy`, `getpid()` and its
+  ancestors are never signalled.
 
   `getpid()` and its ancestors cover the running daemon; the binary-name check
-  is what covers `TBDApp`, the model proxy and any sibling worktree's daemon,
-  none of which is in this process's ancestry. It matches the basename of any
-  path component in the command line, not just of the first token: `ps` prints
+  is what covers `TBDApp`, TBD Server, the model proxy and any sibling
+  worktree's daemon, none of which is in this process's ancestry. It matches
+  the basename of any path component in the command line, not just of the
+  first token: `ps` prints
   argv space-joined and unquoted, so a home directory with a space in it would
   otherwise split argv[0] and leave the app unrecognized. Over-matching is the
   keep-favoring direction and is accepted.

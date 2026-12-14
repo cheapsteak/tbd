@@ -223,6 +223,30 @@ struct ConfigCommandsTests {
         #expect(ConfigGet.render(config).contains("session-usage: on"))
     }
 
+    // MARK: - daemon-launch-helper: launch the daemon through TBD Server
+
+    @Test func daemonLaunchHelperDescribesBothStates() {
+        #expect(ConfigSet.confirmation(key: "daemon-launch-helper", value: .on) ==
+            "Set daemon-launch-helper to on. The next daemon launch tries TBD Server, outside any app's coalition, and starts the daemon directly if TBD Server cannot launch it; restart the daemon (scripts/restart.sh in a checkout, or a tbd update that installs a build) to launch one now. A running daemon and its sessions keep the launch they had.")
+        #expect(ConfigSet.confirmation(key: "daemon-launch-helper", value: .off) ==
+            "Set daemon-launch-helper to off. The next daemon launch starts the daemon directly, in the coalition of whatever starts it. A running daemon and its sessions keep the launch they had.")
+    }
+
+    @Test func daemonLaunchHelperIsAnOnOffKey() throws {
+        #expect(ConfigSet.onOffKeys.contains("daemon-launch-helper"))
+        #expect(try ConfigSet.parseOnOff("on", key: "daemon-launch-helper") == .on)
+        #expect(throws: CLIError.self) {
+            _ = try ConfigSet.parseOnOff("auto", key: "daemon-launch-helper")
+        }
+    }
+
+    @Test func configGetPrintsDaemonLaunchHelperInBothStates() {
+        var config = Config()
+        #expect(ConfigGet.render(config).contains("daemon-launch-helper: off"))
+        config.daemonLaunchHelperEnabled = true
+        #expect(ConfigGet.render(config).contains("daemon-launch-helper: on"))
+    }
+
     // MARK: - clone-checkout: the soak switch for clone-backed worktree checkout
 
     @Test func cloneCheckoutDescribesBothStates() {

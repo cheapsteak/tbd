@@ -1249,7 +1249,7 @@ paths_match() {
 # Wait until the daemon that answers is the successor: the predecessor has
 # exited, and `tbd daemon status` then reports the executable just installed.
 #
-#   wait_for_handover <old_pid> <new_pid> <expected_executable> [timeout]
+#   wait_for_handover <old_pid> <new_pid> <expected_executable> [timeout] [defer]
 #
 # The status answer alone cannot say which daemon gave it. A local build runs
 # the old and the new daemon from the same file, the update clone's
@@ -1285,6 +1285,7 @@ wait_for_handover() {
     local new_pid="${2-}"
     local expected="${3-}"
     local timeout="${4:-$HANDOVER_TIMEOUT}"
+    local defer_exit="${5-}"
     local deadline outcome reported
 
     if ! _is_whole_number "$timeout"; then
@@ -1302,7 +1303,10 @@ wait_for_handover() {
             # handover() has already said whether there was one to wait for.
             ;;
         successor-exited)
-            log_error "the new daemon (pid $new_pid) exited while the previous daemon (pid $old_pid) was still running"
+            HANDOVER_SUCCESSOR_EXIT_MESSAGE="the new daemon (pid $new_pid) exited while the previous daemon (pid $old_pid) was still running"
+            # The caller may find this exit is a fallback refused because
+            # another daemon won; with "defer" it decides what to log.
+            [ "$defer_exit" = "defer" ] || log_error "$HANDOVER_SUCCESSOR_EXIT_MESSAGE"
             return 1
             ;;
         timeout)
@@ -1350,6 +1354,14 @@ wait_for_handover() {
 # live daemon in that file from the first instant and starts no daemon of its
 # own to race us.
 #
+# It is launched as it says to for TBD_HOME_DIR (launch_daemon_for_handover,
+# shared with scripts/restart.sh): directly, as a background job of this
+# shell, or through TBD Server when daemon_launch_helper_enabled is on, so
+# that it runs outside the coalition of whatever started this run. A launch
+# TBD Server cannot make falls back to the direct one, and the log says why.
+# Either way the waits after the launch watch the successor by its pid, never
+# by `wait`.
+#
 # It returns once the successor is the daemon that answers
 # (wait_for_handover), never while the predecessor is still shutting down:
 # the app relaunch and the wake stage that follow must reach the new daemon.
@@ -1359,11 +1371,18 @@ wait_for_handover() {
 # and would go on to bind and serve from the new build long after the caller
 # rolled the installed bundle back to the previous one. Installed bundle and
 # running daemon would then disagree about which build is live. So the
-# successor's pid is captured at the moment it is backgrounded, and a handover
-# that fails stops it before it returns — see stop_handover_successor.
+# successor's pid is captured at the moment it is launched — the background
+# job's, or the one TBD Server prints — and a handover that fails stops it
+# before it returns — see stop_handover_successor.
+#
+# After a fallback from TBD Server the successor may instead be a daemon TBD
+# Server started after all, which took the pid file and left the direct
+# launch to exit at the pid gate (helper_launched_successor). The handover is
+# then that daemon's: it is waited on with a budget of its own, and it is the
+# one stopped if the handover still fails.
 handover() {
     local new_daemon="${1-}"
-    local old_pid new_pid
+    local old_pid new_pid adopted
 
     if [ ! -x "$new_daemon" ]; then
         log_error "no daemon binary at $new_daemon"
@@ -1384,14 +1403,26 @@ handover() {
     # Preserve the predecessor's log. The daemon does not persist os.Logger
     # output, so this file is the only record of a crash before the handover.
     [ -f "$DAEMON_LOG" ] && mv "$DAEMON_LOG" "$DAEMON_LOG.1"
-    TBD_HANDOVER_FROM_PID="$old_pid" "$new_daemon" > "$DAEMON_LOG" 2>&1 &
-    new_pid=$!
+    launch_daemon_for_handover "$new_daemon" "$DAEMON_LOG" "$old_pid" "$TBD_HOME_DIR"
+    [ -z "$DAEMON_LAUNCH_REPORT" ] || log "$DAEMON_LAUNCH_REPORT"
+    new_pid="$LAUNCHED_DAEMON_PID"
 
-    if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
+    HANDOVER_SUCCESSOR_EXIT_MESSAGE=""
+    if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT" defer; then
         log "daemon is serving from $new_daemon"
         return 0
     fi
-    # wait_for_handover has logged what went wrong.
+    if adopted="$(helper_launched_successor "$TBD_HOME_DIR" "$old_pid" "$new_pid")"; then
+        log "the direct launch (pid $new_pid) was refused because the TBD Server daemon had won; the handover continues with daemon pid $adopted, which TBD Server started after all; waiting on it"
+        HANDOVER_SUCCESSOR_EXIT_MESSAGE=""
+        new_pid="$adopted"
+        if wait_for_handover "$old_pid" "$new_pid" "$new_daemon" "$HANDOVER_TIMEOUT"; then
+            log "daemon is serving from $new_daemon"
+            return 0
+        fi
+    fi
+    # wait_for_handover has logged what went wrong, except a deferred exit.
+    [ -z "$HANDOVER_SUCCESSOR_EXIT_MESSAGE" ] || log_error "$HANDOVER_SUCCESSOR_EXIT_MESSAGE"
     log "the new daemon's output is in $DAEMON_LOG"
     stop_handover_successor "$new_pid" || true
     return 1
@@ -2749,6 +2780,14 @@ main() {
     [ "$(json_field "$status_json" buildIdentity.origin)" = worktreeHead ] ||
         RUNNING_BUILD="$(build_key_of "$status_json" buildIdentity || true)"
     local handed_over=false kept_key tree
+    # TBD Server, from the build being installed, goes in first, so that the
+    # handover's launch can go through it when daemon_launch_helper_enabled
+    # is on. Its version is installed once and left alone after that
+    # (install_launch_helper). It moves nothing the app or the daemon runs
+    # from, so it comes before INSTALL_IN_FLIGHT goes up, and it never fails
+    # the run: without it every launch is direct.
+    log "helper: $(install_launch_helper "$TBD_HOME_DIR" "$build_dir/TBDServer" \
+        "$UPDATE_SRC/Sources/TBDServer/Info.plist" 2>&1)" || true
     INSTALL_IN_FLIGHT=true
     if install_new_bundle "$bundle_dir" "$INSTALLED_BUNDLE"; then
         stop_app_before_handover

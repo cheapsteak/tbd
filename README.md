@@ -58,7 +58,9 @@ Programs in TBD terminals use the privacy permissions of the app that started
 the TBD daemon. That is TBD, unless the daemon was started by
 `scripts/restart.sh` or `tbd update` run in another terminal app, such as
 iTerm2: then it is that app, and TBD terminals opened under that daemon use it
-too.
+too. With `daemon_launch_helper_enabled` on, it is TBD Server, the helper app
+that launches the daemon, whatever started the launch
+([docs/daemon-launch-helper.md](docs/daemon-launch-helper.md)).
 macOS asks under that app's name when a program first opens `~/Downloads`,
 `~/Desktop` or `~/Documents`. This often happens just as an agent session
 starts. Click **Allow** for Downloads: agents often need a file you just

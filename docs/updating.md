@@ -49,7 +49,7 @@ these steps in order.
   rewrites those very files in place. That is how the procedure updates
   itself, and an environment marker holds it to a single hop.
 - **Builds** the same products `scripts/restart.sh` builds — `TBDDaemon`,
-  `TBDApp`, `TBDCLI`, `TBDHolder` and `TBDPeerHelper` — through
+  `TBDApp`, `TBDCLI`, `TBDHolder`, `TBDPeerHelper` and `TBDServer` — through
   `scripts/swift-safe`, with the same shared module cache. With the update
   source at `release`, it downloads and verifies the published build instead
   and compiles only `TBDApp`; see "Where the binaries come from". A failed build
@@ -227,6 +227,16 @@ handover safe.
 `--wake-only` runs just that last step against a daemon that is already new,
 for the case where an update finished but sessions were left parked.
 
+With `daemon_launch_helper_enabled` on, the handover launches the new daemon
+through TBD Server, a helper app, so the daemon and every session it starts
+run outside the coalition of the app or terminal that ran the update, and
+quitting that app cannot end them. Sessions under an earlier TBD Server stay
+protected across the handover. Every update installs TBD Server under
+`~/tbd/helper/`, whatever the flag says, once per helper version, and logs it
+on a `helper:` line; the handover logs `launched through TBD Server (PID <n>)`,
+or a `WARNING:` naming why it fell back to a direct launch. See
+[`daemon-launch-helper.md`](daemon-launch-helper.md).
+
 ## The three modes
 
 The daemon holds one setting, `update-mode`, because the timer that runs a
@@ -268,7 +278,7 @@ woken, and how many could not be.
 By default `tbd update` compiles every product in the update clone. The
 release workflow (`.github/workflows/release.yml`) also publishes a release
 build for every commit on `main` whose tests passed: `TBDDaemon`, `TBDCLI`,
-`TBDHolder` and `TBDPeerHelper`, with their resource bundles,
+`TBDHolder`, `TBDPeerHelper` and `TBDServer`, with their resource bundles,
 in the `main-builds` prerelease on GitHub. With the update source set to
 `release`, `tbd update` installs that build and compiles only `TBDApp`, which
 cannot yet run from a build made on another machine.

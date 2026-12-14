@@ -4734,7 +4734,10 @@ extension RPCRouter {
             connectedClients: connectedClientsProvider?() ?? 0,
             executablePath: Self.resolvedExecutablePath,
             buildIdentity: Self.resolvedBuildIdentity,
-            update: await updateChecker?.currentStatus()
+            update: await updateChecker?.currentStatus(),
+            launchMode: launchInfo.launchMode,
+            launchFallbackReason: launchInfo.launchFallbackReason,
+            helperVersion: launchInfo.helperVersion
         )
         return try RPCResponse(result: status)
     }

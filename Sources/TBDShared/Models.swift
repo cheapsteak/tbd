@@ -1990,6 +1990,12 @@ public struct Config: Codable, Sendable, Equatable {
     /// by the daemon, like `composerDraftEnabled`.
     /// Design: docs/specs/2026-12-09-claude-skip-permissions-toggle-design.md.
     public var claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault
+    /// Launch the daemon through the TBD Server helper app, outside any GUI
+    /// app's launchd coalition. Resolved as
+    /// `daemon_launch_helper_enabled ?? Config.daemonLaunchHelperDefault`.
+    /// Read only at a daemon launch, by `TBDDaemon --launch-mode`, so a change
+    /// takes effect at the next launch and never moves a running daemon.
+    public var daemonLaunchHelperEnabled: Bool = Config.daemonLaunchHelperDefault
     /// Normalized relay base URL; nil means phone control is not set up.
     public var phoneRelayURL: String?
     /// Loader URL override; nil means `Config.phoneLoaderURLDefault`.
@@ -2159,6 +2165,11 @@ public struct Config: Codable, Sendable, Equatable {
     /// backing column has no SQL default, so changing this constant reaches
     /// everyone who never chose and keeps every explicit choice.
     public static let claudeSkipPermissionsEnabledDefault = true
+    /// The shipped default for `daemonLaunchHelperEnabled`, and the single
+    /// place it lives. Ships off; the backing column has no SQL default, so
+    /// graduation is a change to this constant, reaching everyone who never
+    /// chose and keeping every explicit choice.
+    public static let daemonLaunchHelperDefault = false
     /// The loader's public URL: the Pages site of the `tbd-phone` org (spec
     /// section 11). It keeps the trailing slash, as the loader URL field's
     /// placeholder and the pairing link tests do; `PhoneURLValidation.loader`
@@ -2376,6 +2387,8 @@ public struct Config: Codable, Sendable, Equatable {
         claudeSkipPermissionsEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .claudeSkipPermissionsEnabled)
             ?? Config.claudeSkipPermissionsEnabledDefault
+        daemonLaunchHelperEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .daemonLaunchHelperEnabled) ?? Config.daemonLaunchHelperDefault
         phoneRelayURL = try c.decodeIfPresent(String.self, forKey: .phoneRelayURL)
         phoneLoaderURL = try c.decodeIfPresent(String.self, forKey: .phoneLoaderURL)
         // Absent means never set, the NULL column's situation; the policy

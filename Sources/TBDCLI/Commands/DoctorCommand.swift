@@ -25,7 +25,11 @@ struct DoctorCommand: AsyncParsableCommand {
         same filesystem. If they aren't (e.g. your project lives on a separate
         volume from your home directory), repair will fail with a cross-device
         error and you'll need to move the project or change the install location.
-        """
+
+        `tbd doctor sessions` reports whether each live session is protected
+        from a GUI app quitting, and what sessions can reach under macOS privacy.
+        """,
+        subcommands: [DoctorSessionsCommand.self]
     )
 
     @Flag(name: .long, help: "Inspect only; do not modify anything")
@@ -35,8 +39,9 @@ struct DoctorCommand: AsyncParsableCommand {
         // Runs first and needs no daemon, so an unreachable daemon does not
         // hide it. It only reads, so it runs under --dry-run too.
         let downloadsPath = NSHomeDirectory() + "/Downloads"
+        let environment = ProcessInfo.processInfo.environment
         let downloads = DownloadsAccessCheck.run(
-            environment: ProcessInfo.processInfo.environment,
+            environment: environment,
             downloadsPath: downloadsPath,
             beforeListing: {
                 print(DownloadsAccessCheck.promptNotice)
@@ -44,7 +49,10 @@ struct DoctorCommand: AsyncParsableCommand {
             },
             list: DownloadsAccessCheck.listDirectory
         )
-        for line in DownloadsAccessCheck.lines(for: downloads, downloadsPath: downloadsPath) {
+        for line in DownloadsAccessCheck.lines(
+            for: downloads, downloadsPath: downloadsPath,
+            helperLaunch: DownloadsAccessCheck.isHelperLaunch(environment)
+        ) {
             print(line)
         }
 

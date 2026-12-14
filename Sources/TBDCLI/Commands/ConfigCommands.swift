@@ -31,6 +31,7 @@ struct ConfigGet: AsyncParsableCommand {
             "holder-claim-reconcile: \(config.holderClaimReconcileEnabled ? "on" : "off")",
             "session-usage: \(config.sessionModUsageEnabled ? "on" : "off")",
             "clone-checkout: \(config.cloneCheckoutEnabled ? "on" : "off")",
+            "daemon-launch-helper: \(config.daemonLaunchHelperEnabled ? "on" : "off")",
             "phone-control: \(config.phoneControlEnabled ? "on" : "off")",
             "phone-relay: \(config.phoneRelayURL ?? "not set")",
             // The loader in effect: the override, else this build's default.
@@ -63,6 +64,7 @@ struct ConfigSet: AsyncParsableCommand {
         "auto-archive-on-merge", "auto-hibernate-on-merge", "pr-poll-schedule",
         "transcript-prompt-answer", "composer-draft", "session-usage",
         "clone-checkout", "start-admission", "agent-background", "holder-claim-reconcile",
+        "daemon-launch-helper",
     ]
     static let modeKeys = ["update-mode"]
     /// Phone control settings that only the TBD app may change, so no other
@@ -73,11 +75,12 @@ struct ConfigSet: AsyncParsableCommand {
     @Argument(help: """
         Setting key (auto-archive-on-merge, auto-hibernate-on-merge, pr-poll-schedule, \
         transcript-prompt-answer, composer-draft, session-usage, clone-checkout, \
-        start-admission, agent-background, holder-claim-reconcile, update-mode)
+        start-admission, agent-background, holder-claim-reconcile, daemon-launch-helper, \
+        update-mode)
         """)
     var key: String
 
-    @Argument(help: "on|off for the merge defaults, pr-poll-schedule, transcript-prompt-answer, composer-draft, session-usage, clone-checkout, start-admission, agent-background, and holder-claim-reconcile; off|check|auto for update-mode")
+    @Argument(help: "on|off for the merge defaults, pr-poll-schedule, transcript-prompt-answer, composer-draft, session-usage, clone-checkout, start-admission, agent-background, holder-claim-reconcile, and daemon-launch-helper; off|check|auto for update-mode")
     var value: String
 
     /// What the command says it did.
@@ -144,6 +147,15 @@ struct ConfigSet: AsyncParsableCommand {
         case ("clone-checkout", .off):
             return "Set clone-checkout to off. New worktrees write every tracked file with "
                 + "git worktree add. Takes effect at the next worktree."
+        case ("daemon-launch-helper", .on):
+            return "Set daemon-launch-helper to on. The next daemon launch tries TBD Server, outside "
+                + "any app's coalition, and starts the daemon directly if TBD Server cannot launch it; "
+                + "restart the daemon (scripts/restart.sh in a checkout, or a tbd update that installs "
+                + "a build) to launch one now. A running daemon and its sessions keep the launch they had."
+        case ("daemon-launch-helper", .off):
+            return "Set daemon-launch-helper to off. The next daemon launch starts the daemon "
+                + "directly, in the coalition of whatever starts it. A running daemon and its "
+                + "sessions keep the launch they had."
         default:
             return "Set \(key) default to \(value.rawValue)."
         }
@@ -256,6 +268,12 @@ struct ConfigSet: AsyncParsableCommand {
             try client.callVoid(
                 method: RPCMethod.configSetCloneCheckoutEnabled,
                 params: ConfigSetCloneCheckoutEnabledParams(enabled: parsed.boolValue))
+            print(Self.confirmation(key: key, value: parsed))
+        case "daemon-launch-helper":
+            let parsed = try Self.parseOnOff(value, key: key)
+            try client.callVoid(
+                method: RPCMethod.configSetDaemonLaunchHelperEnabled,
+                params: ConfigSetDaemonLaunchHelperEnabledParams(enabled: parsed.boolValue))
             print(Self.confirmation(key: key, value: parsed))
         case "update-mode":
             let mode = try Self.parseUpdateMode(value)

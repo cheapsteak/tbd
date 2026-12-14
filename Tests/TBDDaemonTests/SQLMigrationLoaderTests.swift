@@ -617,6 +617,7 @@ import Testing
             "20261120205010_terminal_history_live_on_tmux_server",
             "20261120232500_terminal_tmux_session_index",
             "20261122144926_repo_registry_remote_hidden",
+            "20261128041400_config_daemon_launch_helper",
             "20261203203203_add_remote_session_exited_at",
             "20261209225555_config_claude_chrome_enabled",
             "20261210044049_config_claude_skip_permissions_enabled",

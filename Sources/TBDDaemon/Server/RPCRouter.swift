@@ -104,6 +104,10 @@ public final class RPCRouter: Sendable {
     /// post-construction wiring. `nil` for unit tests / HTTP-only paths, which
     /// report 0.
     public nonisolated(unsafe) var connectedClientsProvider: (@Sendable () -> Int)?
+    /// How this daemon was launched, from the environment its launcher gave it.
+    /// Reported by `daemon.status`; a `var` so tests can inject facts.
+    public nonisolated(unsafe) var launchInfo = DaemonLaunchInfo(
+        environment: ProcessInfo.processInfo.environment)
     /// Test-only injection seam: when set, `handleScratchPromote` awaits this
     /// immediately before the row migration (`promoteScratchMigration`). A
     /// throw simulates a mid-promote migration failure at the worst moment —
@@ -1100,6 +1104,8 @@ public final class RPCRouter: Sendable {
                 return try await handleConfigSetRemoteTranscriptLiveSyncEnabled(request.paramsData)
             case RPCMethod.configSetCloneCheckoutEnabled:
                 return try await handleConfigSetCloneCheckoutEnabled(request.paramsData)
+            case RPCMethod.configSetDaemonLaunchHelperEnabled:
+                return try await handleConfigSetDaemonLaunchHelperEnabled(request.paramsData)
             case RPCMethod.remoteProviders:
                 return try await handleRemoteProviders()
             case RPCMethod.remoteSessions:

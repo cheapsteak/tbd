@@ -55,7 +55,8 @@ public enum HandoverDecision: Equatable, Sendable {
         isLiveDaemon: (pid_t) -> Bool
     ) -> HandoverDecision {
         // Nobody live owns the pid file: start, whatever the variable says. A
-        // stale file was already removed by `PIDFile.cleanupIfStale`, so a
+        // stale file was already removed by `PIDFile.cleanupIfStale`, which
+        // `PIDFileGate.pass` runs under its lock before it decides, so a
         // handover aimed at a daemon that died before the successor launched
         // lands here and is simply an ordinary start.
         guard let existing = pidFileContents, isLiveDaemon(existing) else {
@@ -275,13 +276,26 @@ public struct HandoverClaim: Sendable {
         self.writeClaim = writeClaim ?? { try pidFile.write(pid: $0) }
     }
 
-    public func takeOver(from predecessor: pid_t) async throws -> Result {
+    /// Claims the pid file unless `claimHeld`, retires `predecessor`, then
+    /// re-asserts the claim.
+    ///
+    /// - Parameter claimHeld: the caller has already written this daemon's
+    ///   pid, as `PIDFileGate` does under its lock, so the opening claim is
+    ///   skipped. Writing it again could only fail, and a failure there would
+    ///   end the start with the file naming this exiting process while the
+    ///   predecessor, never signalled, kept serving: the next start would
+    ///   read the file as stale and start beside it.
+    public func takeOver(from predecessor: pid_t, claimHeld: Bool = false) async throws -> Result {
         // Claim first. With our pid in the file from this instant, every
         // spurious spawn during the retirement — the app's two-second poller,
         // a daemon started by hand — meets a file naming a live daemon and
         // exits at the same gate we just came through.
-        try writeClaim(ownPID)
-        handoverLogger.info("handover: claimed the pid file from predecessor daemon \(predecessor, privacy: .public); retiring it now")
+        if claimHeld {
+            handoverLogger.info("handover: the pid file already names this daemon; retiring predecessor daemon \(predecessor, privacy: .public) now")
+        } else {
+            try writeClaim(ownPID)
+            handoverLogger.info("handover: claimed the pid file from predecessor daemon \(predecessor, privacy: .public); retiring it now")
+        }
 
         let outcome = await handover.retire(predecessor: predecessor)
         if outcome == .stillAlive {
@@ -364,11 +378,12 @@ public struct HandoverClaim: Sendable {
     /// process is about to exit. So the worst case is a pid file naming a pid
     /// that is dead or dying, which is exactly the stale-pid case the rest of
     /// the system already reconciles: `PIDFile.cleanupIfStale` removes a file
-    /// whose pid is not a live `TBDDaemon` (called at the top of
-    /// `Daemon.start()`), and the app's poller spawns a fresh daemon from the
-    /// installed bundle whenever the pid file names no live daemon
-    /// (`startDaemonAndConnect` in `Sources/TBDApp/AppState.swift`). The cost of
-    /// the failure is a delayed recovery, not a corrupted one.
+    /// whose pid is not a live `TBDDaemon` (the pid-file gate,
+    /// `PIDFileGate.pass`, runs it before every start decides), and the app's
+    /// poller spawns a fresh daemon from the installed bundle whenever the pid
+    /// file names no live daemon (`startDaemonAndConnect` in
+    /// `Sources/TBDApp/AppState.swift`). The cost of the failure is a delayed
+    /// recovery, not a corrupted one.
     ///
     /// Returns whether the claim was restored.
     private func restoreClaim(to predecessor: pid_t) async -> Bool {
