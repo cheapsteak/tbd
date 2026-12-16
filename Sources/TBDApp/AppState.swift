@@ -4726,7 +4726,13 @@ final class AppState {
                     let previous = (worktrees[repoID] ?? []).map(\.id)
                     worktrees[repoID] = merged
                     listsChanged = true
-                    forgetDevServerState(droppedFrom: previous, keeping: Set(merged.map(\.id)))
+                    let kept = Set(merged.map(\.id))
+                    forgetDevServerState(droppedFrom: previous, keeping: kept)
+                    // A row that moved to scratch or another repo still owns its restore.
+                    for id in previous
+                    where !kept.contains(id) && tabSelectionAtHydrationStart[id] != nil && findWorktree(id: id) == nil {
+                        tabSelectionAtHydrationStart.removeValue(forKey: id)
+                    }
                 }
             } else if !listsAreFenced {
                 var grouped: [UUID: [Worktree]] = [:]
@@ -4762,9 +4768,13 @@ final class AppState {
                     scratchWorktrees = sortedScratch
                     listsChanged = true
                 }
-                forgetDevServerState(
-                    droppedFrom: previousIDs,
-                    keeping: Set(grouped.values.joined().map(\.id) + sortedScratch.map(\.id)))
+                let kept = Set(grouped.values.joined().map(\.id) + sortedScratch.map(\.id))
+                forgetDevServerState(droppedFrom: previousIDs, keeping: kept)
+                if listsChanged {
+                    for id in tabSelectionAtHydrationStart.keys where !kept.contains(id) {
+                        tabSelectionAtHydrationStart.removeValue(forKey: id)
+                    }
+                }
             }
             // Restored history is computed against these lists; recompute the
             // arrows now that they have loaded (no save — nothing changed).

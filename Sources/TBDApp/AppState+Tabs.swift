@@ -136,8 +136,11 @@ extension AppState {
         // A click can run after we queue the fetch but before its Task starts.
         // Its persistence is asynchronous too, so even a retry can read the old
         // tab. All attempts belong to the same initial restore.
-        let selectionAtStart = tabSelectionAtHydrationStart.removeValue(forKey: worktreeID)
+        let selectionAtStart = tabSelectionAtHydrationStart[worktreeID]
             ?? userTabSelectionCount(worktreeID: worktreeID)
+        // Only scheduling can create this snapshot. If archive clears it
+        // while a fetch is suspended, a late reply cannot put it back.
+        tabSelectionAtHydrationStart[worktreeID] = selectionAtStart
         tabStateFetchAttempts[worktreeID, default: 0] += 1
         // The handle is stored, not discarded: it IS the in-flight marker, and
         // it lets a caller (today, only tests) await this scheduled work
@@ -147,9 +150,8 @@ extension AppState {
         // the worktree is eligible to schedule again.
         tabStateFetchTasks[worktreeID] = Task {
             await self.loadTabStates(worktreeID: worktreeID, selectionAtStart: selectionAtStart)
-            if !self.tabStateHydratedWorktreeIDs.contains(worktreeID),
-               self.tabStateFetchAttempts[worktreeID, default: 0] < Self.maxTabStateHydrationAttempts {
-                self.tabSelectionAtHydrationStart[worktreeID] = selectionAtStart
+            if self.tabStateFetchAttempts[worktreeID, default: 0] >= Self.maxTabStateHydrationAttempts {
+                self.tabSelectionAtHydrationStart.removeValue(forKey: worktreeID)
             }
             self.tabStateFetchTasks.removeValue(forKey: worktreeID)
         }
@@ -179,6 +181,7 @@ extension AppState {
             // has (see `tabStateHydratedWorktreeIDs`).
             if !response.order.isEmpty || response.activeTabID != nil {
                 tabStateHydratedWorktreeIDs.insert(worktreeID)
+                tabSelectionAtHydrationStart.removeValue(forKey: worktreeID)
             }
             // Apply stored labels to any in-memory tabs that already exist.
             if var arr = tabs[worktreeID] {

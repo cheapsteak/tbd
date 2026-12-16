@@ -598,6 +598,7 @@ struct ActiveTabResolutionTests {
             }
             #expect(fetchCount == AppState.maxTabStateHydrationAttempts)
             #expect(state.tabStateHydratedWorktreeIDs.contains(worktreeID) == false)
+            #expect(state.tabSelectionAtHydrationStart[worktreeID] == nil)
 
             // `reconcileTabs` runs on every terminal-list change, and a working
             // agent flips `activityState` constantly — the count must stop here.
@@ -709,6 +710,69 @@ struct ActiveTabResolutionTests {
     }
 
     // MARK: - Selection during an in-flight hydration
+
+    @Test("only worktrees dropped by refresh or repo removal lose their selection snapshot",
+          arguments: [false, true])
+    func removalEndsTabSelectionSnapshot(scopedRefresh: Bool) async {
+        await withState { state in
+            let repoID = UUID()
+            let otherID = UUID()
+            let dropped = Worktree(repoID: repoID, name: "a", displayName: "a",
+                                   branch: "a", path: "/a", tmuxServer: "a")
+            let kept = Worktree(repoID: otherID, name: "b", displayName: "b",
+                                branch: "b", path: "/b", tmuxServer: "b")
+            var moved = kept
+            moved.repoID = repoID
+            state.worktrees = scopedRefresh ? [repoID: [dropped], otherID: [kept]] : [repoID: [dropped, moved]]
+            state.tabSelectionAtHydrationStart = [dropped.id: 1, kept.id: 2]
+            state.worktreesFetcher = { _ in scopedRefresh ? [] : [kept] }
+            // Stop after the worktree list, before any terminal reconciliation.
+            state.terminalsListFetcher = { throw DaemonClientError.daemonNotRunning }
+
+            await state.refreshWorktrees(repoID: scopedRefresh ? repoID : nil)
+            #expect(state.tabSelectionAtHydrationStart == [kept.id: 2])
+
+            state.repoRemover = { _, _ in }
+            await state.removeRepo(repoID: otherID)
+            #expect(state.tabSelectionAtHydrationStart.isEmpty)
+        }
+    }
+
+    @Test("archive discards the old selection snapshot during a fetch or between attempts",
+          arguments: [false, true])
+    func archiveEndsTabSelectionSnapshot(duringFetch: Bool) async {
+        await withState { state in
+            let worktreeID = UUID()
+            let first = UUID()
+            let second = UUID()
+            let terminals = [
+                terminal(first, worktreeID: worktreeID, label: "first"),
+                terminal(second, worktreeID: worktreeID, label: "second"),
+            ]
+            state.tabStatesFetcher = { [weak state] id in
+                if duringFetch { state?.removeArchivedWorktreeFromState(id: id) }
+                return TabListResponse(tabs: [], order: [], activeTabID: nil)
+            }
+            state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+            state.setActiveTab(worktreeID: worktreeID, tabIndex: 1)
+            await settleHydration(state, worktreeID: worktreeID)
+            if !duringFetch {
+                #expect(state.tabSelectionAtHydrationStart[worktreeID] != nil)
+                state.removeArchivedWorktreeFromState(id: worktreeID)
+            }
+            #expect(state.tabSelectionAtHydrationStart[worktreeID] == nil)
+
+            // Reopening the same ID must allow its saved selection to load.
+            state.recentlyArchivedWorktreeIDs.removeValue(forKey: worktreeID)
+            state.tabStatesFetcher = { _ in
+                TabListResponse(tabs: [], order: [first, second], activeTabID: first)
+            }
+            state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+            await settleHydration(state, worktreeID: worktreeID)
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == first)
+            #expect(state.tabSelectionAtHydrationStart[worktreeID] == nil)
+        }
+    }
 
     @Test("a click after scheduling hydration survives the queued fetch and its retries",
           arguments: [false, true])

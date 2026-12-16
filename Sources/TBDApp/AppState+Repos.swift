@@ -61,6 +61,7 @@ extension AppState {
             for worktree in removed {
                 forgetDevServerState(worktreeID: worktree.id)
                 forgetChangesSnapshot(worktreeID: worktree.id)
+                tabSelectionAtHydrationStart.removeValue(forKey: worktree.id)
             }
         } catch {
             logger.error("Failed to remove repo: \(error)")

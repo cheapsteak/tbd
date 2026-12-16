@@ -71,6 +71,9 @@ extension AppState {
         // The worktree keeps its `tabs` entry, so its panel surface copy and
         // sync state are dropped here.
         forgetPanelSurfaces(worktreeID: id)
+        // A restored worktree starts a fresh tab selection snapshot. Keep
+        // the counter monotonic for any fetch that is still in flight.
+        tabSelectionAtHydrationStart.removeValue(forKey: id)
         let removedTerminalIDs = terminals.removeValue(forKey: id)?.map(\.id) ?? []
         for terminalID in removedTerminalIDs {
             recordTerminalRemoval(terminalID: terminalID)
