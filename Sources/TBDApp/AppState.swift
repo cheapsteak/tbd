@@ -1141,6 +1141,8 @@ final class AppState {
     @ObservationIgnored var tabStateHydratedWorktreeIDs: Set<UUID> = []
     /// Per-worktree count of explicit user tab selections (`setActiveTab`).
     @ObservationIgnored var tabSelectionCounts: [UUID: Int] = [:]
+    /// The selection count when hydration was first scheduled, retained across retries.
+    @ObservationIgnored var tabSelectionAtHydrationStart: [UUID: Int] = [:]
     /// `listTabs` fetches already spent trying to hydrate a worktree, capped at
     /// `maxTabStateHydrationAttempts`. Without a cap, a worktree whose tab state
     /// is legitimately and permanently empty re-fires the RPC on every

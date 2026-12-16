@@ -12,10 +12,9 @@ import TestSupport
 // anywhere in this file. Everything else is a pure in-process AppState state
 // machine.
 //
-// The one RPC these paths make (`listTabs`) is driven through the
-// `tabStatesFetcher` injectable-closure seam other AppState tests already use
-// (`daemonCapabilitiesFetcher`, `panelGetFetcher`, ...), so nothing touches
-// the network or `~/tbd`.
+// Tests supply listTabs responses through tabStatesFetcher. Other RPCs,
+// including asynchronous setActiveTab writes, target nonexistent sockets
+// even if their tasks outlive the test.
 //
 // Regression coverage for a missing or stale selection landing on the last
 // tab: every `?? 0` / `min(idx, count - 1)` fallback in the app spelled its
@@ -45,8 +44,9 @@ struct ActiveTabResolutionTests {
     }
 
     private func makeState(_ defaults: UserDefaults) -> AppState {
-        let state = AppState(userDefaults: defaults)
-        // Nothing here should reach a daemon unless the test opts in.
+        let root = fencedScratchRoot(prefix: "tab")
+        let client = DaemonClient(socketPath: "\(root)/absent.sock", vendSocketPath: "\(root)/absent-vend.sock")
+        let state = AppState(userDefaults: defaults, daemonClient: client)
         state.tabStatesFetcher = { _ in
             Issue.record("unexpected listTabs fetch")
             return TabListResponse(tabs: [], order: [], activeTabID: nil)
@@ -709,6 +709,48 @@ struct ActiveTabResolutionTests {
     }
 
     // MARK: - Selection during an in-flight hydration
+
+    @Test("a click after scheduling hydration survives the queued fetch and its retries",
+          arguments: [false, true])
+    func clickBeforeQueuedHydrationSurvives(retry: Bool) async {
+        await withState { state in
+            let worktreeID = UUID()
+            let first = UUID()
+            let second = UUID()
+            let terminals = [
+                terminal(first, worktreeID: worktreeID, label: "first"),
+                terminal(second, worktreeID: worktreeID, label: "second"),
+            ]
+            var fetches = 0
+            state.tabStatesFetcher = { _ in
+                fetches += 1
+                if retry && fetches == 1 {
+                    return TabListResponse(tabs: [], order: [], activeTabID: nil)
+                }
+                return TabListResponse(
+                    tabs: [TabState(id: second, worktreeID: worktreeID, label: "restored")],
+                    order: [second, first], activeTabID: first
+                )
+            }
+
+            // Both actions run in one MainActor turn. The fetch is queued
+            // before the click's persistence task, but neither has started.
+            state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+            state.setActiveTab(worktreeID: worktreeID, tabIndex: 1)
+            #expect(fetches == 0)
+            await settleHydration(state, worktreeID: worktreeID)
+            if retry {
+                state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+                await settleHydration(state, worktreeID: worktreeID)
+            }
+
+            #expect(fetches == (retry ? 2 : 1))
+            #expect(state.tabStateHydratedWorktreeIDs.contains(worktreeID))
+            #expect(state.tabs[worktreeID]?.map(\.id) == [second, first])
+            #expect(state.tabs[worktreeID]?.first?.label == "restored")
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == second)
+        }
+    }
 
     /// Drives `loadTabStates` with a fetcher held open on a continuation, so a
     /// click can land while the fetch is in flight. No sleeps: the test awaits
