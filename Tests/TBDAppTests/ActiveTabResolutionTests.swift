@@ -796,6 +796,36 @@ struct ActiveTabResolutionTests {
         }
     }
 
+    @Test("a PR tab opened while listTabs is in flight is not overwritten by the stale persisted tab")
+    func openPRDuringHydrationFetchSurvives() async {
+        await withState { state in
+            let worktreeID = UUID()
+            let a = UUID()
+            state.tabs[worktreeID] = [terminalTab(a, label: "A")]
+            let url = URL(string: "https://example.com/acme/repo/pull/7")!
+
+            var startedContinuation: AsyncStream<Void>.Continuation!
+            let started = AsyncStream<Void> { startedContinuation = $0 }
+            var release: CheckedContinuation<Void, Never>?
+            state.tabStatesFetcher = { _ in
+                startedContinuation.yield()
+                await withCheckedContinuation { release = $0 }
+                return TabListResponse(tabs: [], order: [a], activeTabID: a)
+            }
+            let load = Task { @MainActor in
+                await state.loadTabStates(worktreeID: worktreeID)
+            }
+            for await _ in started { break }
+            state.openPR(url: url, number: 7, worktreeID: worktreeID, inBrowser: false)
+            release?.resume()
+            await load.value
+
+            let active = state.resolvedActiveTab(worktreeID: worktreeID)
+            #expect(active?.id != a, "the newly opened tab must stay selected")
+            #expect(state.tabs[worktreeID]?.count == 2)
+        }
+    }
+
     /// Await the hydration work `reconcileTabs` schedules, until none is armed.
     ///
     /// `scheduleTabStateHydration` stores its unstructured `Task`, so the test

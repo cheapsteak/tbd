@@ -232,13 +232,22 @@ extension AppState {
         tabSelectionCounts[worktreeID] ?? 0
     }
 
+    /// Record that the user deliberately selected a tab in this worktree, so a
+    /// `loadTabStates` fetch already in flight does not revert it. Call this
+    /// from every path that writes `activeTabIndices` on the user's behalf and
+    /// does not go through `setActiveTab`; never from programmatic follows
+    /// (primary-terminal hand-off, `repointActiveTab`, hydration itself).
+    func recordExplicitTabSelection(worktreeID: UUID) {
+        tabSelectionCounts[worktreeID, default: 0] += 1
+    }
+
     /// Update the in-memory active tab index for a worktree AND persist the
     /// underlying tab.id to the daemon. Use this anywhere the UI changes the
     /// active selection so the choice survives a restart. Also auto-wakes parked
     /// resumable terminals in the newly-activated tab, so the user sees them
     /// unfrozen when they click over.
     func setActiveTab(worktreeID: UUID, tabIndex: Int) {
-        tabSelectionCounts[worktreeID, default: 0] += 1
+        recordExplicitTabSelection(worktreeID: worktreeID)
         activeTabIndices[worktreeID] = tabIndex
         guard let arr = tabs[worktreeID], arr.indices.contains(tabIndex) else { return }
         // Activating a tab clears its unread-completion bold.
@@ -787,6 +796,7 @@ extension AppState {
             NSWorkspace.shared.open(url)
             return
         }
+        recordExplicitTabSelection(worktreeID: worktreeID)
         if let existingIndex = Self.webviewTabIndex(in: tabs[worktreeID] ?? [], showing: url) {
             activeTabIndices[worktreeID] = existingIndex
         } else {
