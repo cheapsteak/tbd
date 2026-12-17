@@ -12,10 +12,9 @@ import TestSupport
 // anywhere in this file. Everything else is a pure in-process AppState state
 // machine.
 //
-// The one RPC these paths make (`listTabs`) is driven through the
-// `tabStatesFetcher` injectable-closure seam other AppState tests already use
-// (`daemonCapabilitiesFetcher`, `panelGetFetcher`, ...), so nothing touches
-// the network or `~/tbd`.
+// Tests supply listTabs responses through tabStatesFetcher. Other RPCs,
+// including asynchronous setActiveTab writes, target nonexistent sockets
+// even if their tasks outlive the test.
 //
 // Regression coverage for a missing or stale selection landing on the last
 // tab: every `?? 0` / `min(idx, count - 1)` fallback in the app spelled its
@@ -45,8 +44,9 @@ struct ActiveTabResolutionTests {
     }
 
     private func makeState(_ defaults: UserDefaults) -> AppState {
-        let state = AppState(userDefaults: defaults)
-        // Nothing here should reach a daemon unless the test opts in.
+        let root = fencedScratchRoot(prefix: "tab")
+        let client = DaemonClient(socketPath: "\(root)/absent.sock", vendSocketPath: "\(root)/absent-vend.sock")
+        let state = AppState(userDefaults: defaults, daemonClient: client)
         state.tabStatesFetcher = { _ in
             Issue.record("unexpected listTabs fetch")
             return TabListResponse(tabs: [], order: [], activeTabID: nil)
@@ -598,6 +598,7 @@ struct ActiveTabResolutionTests {
             }
             #expect(fetchCount == AppState.maxTabStateHydrationAttempts)
             #expect(state.tabStateHydratedWorktreeIDs.contains(worktreeID) == false)
+            #expect(state.tabSelectionAtHydrationStart[worktreeID] == nil)
 
             // `reconcileTabs` runs on every terminal-list change, and a working
             // agent flips `activityState` constantly — the count must stop here.
@@ -705,6 +706,229 @@ struct ActiveTabResolutionTests {
             await settleHydration(state, worktreeID: worktreeID)
 
             #expect(fetchCount == 1, "overlapping reconciles must share one in-flight fetch")
+        }
+    }
+
+    // MARK: - Selection during an in-flight hydration
+
+    @Test("only worktrees dropped by refresh or repo removal lose their selection snapshot",
+          arguments: [false, true])
+    func removalEndsTabSelectionSnapshot(scopedRefresh: Bool) async {
+        await withState { state in
+            let repoID = UUID()
+            let otherID = UUID()
+            let dropped = Worktree(repoID: repoID, name: "a", displayName: "a",
+                                   branch: "a", path: "/a", tmuxServer: "a")
+            let kept = Worktree(repoID: otherID, name: "b", displayName: "b",
+                                branch: "b", path: "/b", tmuxServer: "b")
+            var moved = kept
+            moved.repoID = repoID
+            state.worktrees = scopedRefresh ? [repoID: [dropped], otherID: [kept]] : [repoID: [dropped, moved]]
+            state.tabSelectionAtHydrationStart = [dropped.id: 1, kept.id: 2]
+            state.worktreesFetcher = { _ in scopedRefresh ? [] : [kept] }
+            // Stop after the worktree list, before any terminal reconciliation.
+            state.terminalsListFetcher = { throw DaemonClientError.daemonNotRunning }
+
+            await state.refreshWorktrees(repoID: scopedRefresh ? repoID : nil)
+            #expect(state.tabSelectionAtHydrationStart == [kept.id: 2])
+
+            state.repoRemover = { _, _ in }
+            await state.removeRepo(repoID: otherID)
+            #expect(state.tabSelectionAtHydrationStart.isEmpty)
+        }
+    }
+
+    @Test("archive discards the old selection snapshot during a fetch or between attempts",
+          arguments: [false, true])
+    func archiveEndsTabSelectionSnapshot(duringFetch: Bool) async {
+        await withState { state in
+            let worktreeID = UUID()
+            let first = UUID()
+            let second = UUID()
+            let terminals = [
+                terminal(first, worktreeID: worktreeID, label: "first"),
+                terminal(second, worktreeID: worktreeID, label: "second"),
+            ]
+            state.tabStatesFetcher = { [weak state] id in
+                if duringFetch { state?.removeArchivedWorktreeFromState(id: id) }
+                return TabListResponse(tabs: [], order: [], activeTabID: nil)
+            }
+            state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+            state.setActiveTab(worktreeID: worktreeID, tabIndex: 1)
+            await settleHydration(state, worktreeID: worktreeID)
+            if !duringFetch {
+                #expect(state.tabSelectionAtHydrationStart[worktreeID] != nil)
+                state.removeArchivedWorktreeFromState(id: worktreeID)
+            }
+            #expect(state.tabSelectionAtHydrationStart[worktreeID] == nil)
+
+            // Reopening the same ID must allow its saved selection to load.
+            state.recentlyArchivedWorktreeIDs.removeValue(forKey: worktreeID)
+            state.tabStatesFetcher = { _ in
+                TabListResponse(tabs: [], order: [first, second], activeTabID: first)
+            }
+            state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+            await settleHydration(state, worktreeID: worktreeID)
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == first)
+            #expect(state.tabSelectionAtHydrationStart[worktreeID] == nil)
+        }
+    }
+
+    @Test("a click after scheduling hydration survives the queued fetch and its retries",
+          arguments: [false, true])
+    func clickBeforeQueuedHydrationSurvives(retry: Bool) async {
+        await withState { state in
+            let worktreeID = UUID()
+            let first = UUID()
+            let second = UUID()
+            let terminals = [
+                terminal(first, worktreeID: worktreeID, label: "first"),
+                terminal(second, worktreeID: worktreeID, label: "second"),
+            ]
+            var fetches = 0
+            state.tabStatesFetcher = { _ in
+                fetches += 1
+                if retry && fetches == 1 {
+                    return TabListResponse(tabs: [], order: [], activeTabID: nil)
+                }
+                return TabListResponse(
+                    tabs: [TabState(id: second, worktreeID: worktreeID, label: "restored")],
+                    order: [second, first], activeTabID: first
+                )
+            }
+
+            // Both actions run in one MainActor turn. The fetch is queued
+            // before the click's persistence task, but neither has started.
+            state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+            state.setActiveTab(worktreeID: worktreeID, tabIndex: 1)
+            #expect(fetches == 0)
+            await settleHydration(state, worktreeID: worktreeID)
+            if retry {
+                state.reconcileTabs(worktreeID: worktreeID, terminals: terminals)
+                await settleHydration(state, worktreeID: worktreeID)
+            }
+
+            #expect(fetches == (retry ? 2 : 1))
+            #expect(state.tabStateHydratedWorktreeIDs.contains(worktreeID))
+            #expect(state.tabs[worktreeID]?.map(\.id) == [second, first])
+            #expect(state.tabs[worktreeID]?.first?.label == "restored")
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == second)
+        }
+    }
+
+    /// Drives `loadTabStates` with a fetcher held open on a continuation, so a
+    /// click can land while the fetch is in flight. No sleeps: the test awaits
+    /// "fetch started" and then releases the fetch explicitly.
+    private func loadWithClickDuringFetch(
+        _ state: AppState,
+        worktreeID: UUID,
+        response: TabListResponse,
+        clickIndex: Int?
+    ) async {
+        var startedContinuation: AsyncStream<Void>.Continuation!
+        let started = AsyncStream<Void> { startedContinuation = $0 }
+        var release: CheckedContinuation<Void, Never>?
+        state.tabStatesFetcher = { _ in
+            startedContinuation.yield()
+            await withCheckedContinuation { release = $0 }
+            return response
+        }
+        let load = Task { @MainActor in
+            await state.loadTabStates(worktreeID: worktreeID)
+        }
+        for await _ in started { break }
+        if let clickIndex {
+            state.setActiveTab(worktreeID: worktreeID, tabIndex: clickIndex)
+        }
+        release?.resume()
+        await load.value
+    }
+
+    @Test("a tab clicked while listTabs is in flight is not overwritten by the stale persisted tab")
+    func clickDuringHydrationFetchSurvives() async {
+        await withState { state in
+            let worktreeID = UUID()
+            let a = UUID()
+            let b = UUID()
+            state.tabs[worktreeID] = [terminalTab(a, label: "A"), terminalTab(b, label: "B")]
+
+            await loadWithClickDuringFetch(
+                state, worktreeID: worktreeID,
+                response: TabListResponse(tabs: [], order: [a, b], activeTabID: a),
+                clickIndex: 1
+            )
+
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == b,
+                    "the user's click must win over a response fetched before it")
+            #expect(state.tabStateHydratedWorktreeIDs.contains(worktreeID),
+                    "order/labels still apply and the worktree still counts as hydrated")
+        }
+    }
+
+    @Test("with no click during the fetch the persisted active tab still hydrates")
+    func noClickDuringFetchStillHydratesPersistedTab() async {
+        await withState { state in
+            let worktreeID = UUID()
+            let a = UUID()
+            let b = UUID()
+            state.tabs[worktreeID] = [terminalTab(a, label: "A"), terminalTab(b, label: "B")]
+
+            await loadWithClickDuringFetch(
+                state, worktreeID: worktreeID,
+                response: TabListResponse(tabs: [], order: [a, b], activeTabID: b),
+                clickIndex: nil
+            )
+
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == b)
+        }
+    }
+
+    @Test("a click before the fetch starts does not block that fetch's hydration")
+    func clickBeforeFetchDoesNotBlockHydration() async {
+        await withState { state in
+            let worktreeID = UUID()
+            let a = UUID()
+            let b = UUID()
+            state.tabs[worktreeID] = [terminalTab(a, label: "A"), terminalTab(b, label: "B")]
+            state.setActiveTab(worktreeID: worktreeID, tabIndex: 0)
+
+            await loadWithClickDuringFetch(
+                state, worktreeID: worktreeID,
+                response: TabListResponse(tabs: [], order: [a, b], activeTabID: b),
+                clickIndex: nil
+            )
+
+            #expect(state.resolvedActiveTab(worktreeID: worktreeID)?.id == b)
+        }
+    }
+
+    @Test("a PR tab opened while listTabs is in flight is not overwritten by the stale persisted tab")
+    func openPRDuringHydrationFetchSurvives() async {
+        await withState { state in
+            let worktreeID = UUID()
+            let a = UUID()
+            state.tabs[worktreeID] = [terminalTab(a, label: "A")]
+            let url = URL(string: "https://example.com/acme/repo/pull/7")!
+
+            var startedContinuation: AsyncStream<Void>.Continuation!
+            let started = AsyncStream<Void> { startedContinuation = $0 }
+            var release: CheckedContinuation<Void, Never>?
+            state.tabStatesFetcher = { _ in
+                startedContinuation.yield()
+                await withCheckedContinuation { release = $0 }
+                return TabListResponse(tabs: [], order: [a], activeTabID: a)
+            }
+            let load = Task { @MainActor in
+                await state.loadTabStates(worktreeID: worktreeID)
+            }
+            for await _ in started { break }
+            state.openPR(url: url, number: 7, worktreeID: worktreeID, inBrowser: false)
+            release?.resume()
+            await load.value
+
+            let active = state.resolvedActiveTab(worktreeID: worktreeID)
+            #expect(active?.id != a, "the newly opened tab must stay selected")
+            #expect(state.tabs[worktreeID]?.count == 2)
         }
     }
 
