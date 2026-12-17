@@ -3529,6 +3529,45 @@ struct NestedArchiveCallSiteTests {
         #expect(h.chooser.asked.isEmpty)
     }
 
+    /// A scratch space's archive leaves nested worktrees alone, so the
+    /// remote-lane rule does not reach it: with only lanes nested it still
+    /// takes the scratch archive, asks nothing and moves nothing, and its
+    /// menu keeps the disabled "Archive (has children)".
+    @Test("the shortcut on a scratch space whose nested worktrees are all remote lanes takes the scratch archive and moves nothing")
+    func shortcutOnScratchWithOnlyRemoteNestedTakesTheScratchArchive() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let scratch = row("acme-scratch", repoID: nil)
+        h.state.scratchWorktrees = [scratch]
+        let lane = row("acme-lane-under-scratch", repoID: h.repo.id, parent: scratch.id, order: 2, remote: "s1")
+        let otherLane = row("acme-other-lane-under-scratch", repoID: h.repo.id, parent: scratch.id, order: 3,
+                            remote: "s2")
+        h.state.worktrees[h.repo.id, default: []] += [lane, otherLane]
+        let scratchChildren = h.state.children(of: scratch.id)
+        #expect(scratchChildren.count == 2)
+        #expect(h.state.nestedArchiveShortcut(for: scratch.id) == nil)
+        #expect(h.state.nestedArchivePrompt(for: scratch.id) == nil)
+
+        let menu = RowActionMenuActions(appState: h.state, worktree: scratch, onRename: {})
+        let archive = menu.items().compactMap { item -> RowActionMenu.Action? in
+            guard case let .action(action) = item, action.kind == .archiveScratch else { return nil }
+            return action
+        }.first
+        #expect(archive?.title == RowActionMenu.archiveHasChildrenLabel)
+        #expect(archive?.isEnabled == false)
+
+        h.state.selectedWorktreeIDs = [scratch.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForScratchCalls(1)
+        let expected = [scratch.id]
+        #expect(h.recorder.scratchCalls == expected)
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        let sentMoveNestedUp = h.recorder.moveNestedUpSent.contains(true)
+        #expect(!sentMoveNestedUp)
+        #expect(h.chooser.asked.isEmpty)
+        #expect(h.recorder.beeps == 0)
+    }
+
     /// Neither choice gets past a missing `archive` verb, so a lane whose
     /// provider cannot archive it takes the single-row route, as before.
     @Test("the shortcut on a lane its provider cannot archive takes the single-row archive with no chooser")

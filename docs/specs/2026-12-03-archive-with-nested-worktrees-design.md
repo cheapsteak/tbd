@@ -28,8 +28,9 @@ other.
 
 ### The row menu
 
-A row with one or more active or creating nested worktrees shows two items in
-place of the disabled "Archive (has children)":
+A row with one or more active or creating nested worktrees, at least one of
+its direct ones local, shows two items in place of the disabled "Archive (has
+children)":
 
 - **Archive with Nested Worktrees** – archives the row and every nested
   worktree below it, at every level.
@@ -50,18 +51,23 @@ the choice would be noise. Only the direct nested worktrees count: a local
 worktree below a lane moves with the lane, as it does with the move item. One
 local direct nested worktree among the lanes brings back both items. The menu
 and the shortcut decide this by one rule (`NestedArchive.allRemote`), so they
-cannot disagree.
+cannot disagree. Such a row offers no "Archive with Nested Worktrees": to
+archive its lanes with it, the user selects the row and its nested worktrees
+together and uses Archive Selection.
 
 A row with no active or creating nested worktree keeps the plain "Archive". A
 menu that acts on a multi-row selection keeps its single "Archive Selection".
 
 Neither item asks for confirmation from the menu. Each label states what it
 does, and the bulk run's summary alert reports anything that was not archived.
+The plain "Archive" of a row whose nested worktrees are all remote lanes asks
+for none either: it archives no lane, and each lane it moves stays active where
+the row stood.
 
 ### The archive shortcut
 
-Cmd+Shift+A on one selected row with active or creating nested worktrees shows
-an alert before it sends anything:
+Cmd+Shift+A on one selected row with active or creating nested worktrees, at
+least one of its direct ones local, shows an alert before it sends anything:
 
 - **Title:** `Archive "<row name>"?`
 - **Body:** `It has 2 nested worktrees: <name> (remote), <name>.` It names each
@@ -318,23 +324,47 @@ ordinary `worktree.archive` calls, which the app's bulk run already makes.
 
 ## Rollout
 
+Neither part ships behind a feature flag, on separate grounds.
+
+### The two nested-archive items
+
 The owner decided on 2026-12-02 that this ships without a feature flag. Both
 actions start only from a gesture that names the choice, and every row passes
-the daemon's existing guards. No local worktree moves unless the user picks
-the item that says it moves. A plain "Archive" moves nested worktrees only
-when every one is a remote lane, and that is the same act as the move item: it
-archives none of them and leaves each active where the row stood. The menu
-items replace an item that was disabled, so no action the user could take
-before goes away. Archive Selection shipped without a flag on the same
-grounds.
+the daemon's existing guards. Of the two, only the move item moves a row, and
+its label says so. The two items take the place of the disabled "Archive (has
+children)", so on a row that shows them they add actions and take none away.
+Archive Selection shipped without a flag on the same grounds.
+
+### The remote-lane rule
+
+A row whose active or creating direct nested worktrees are all remote lanes
+gets neither nested-archive item from the row menu and no alert from the
+shortcut: both archive it as the plain "Archive", which moves the lanes into
+its place (see [The row menu](#the-row-menu)). So such a row offers no
+"Archive with Nested Worktrees". The rule needs no flag for three reasons:
+
+- **It starts only from the Archive gesture.** Nothing runs on a timer or in
+  the background: the user picks Archive from the row or title menu, or
+  presses Cmd+Shift+A on the row.
+- **It moves the lanes and never archives one.** Each lane stays active where
+  the row stood, so a gesture made by mistake costs a drag to put a lane back
+  under another row, and loses nothing.
+- **Archiving the row with its lanes in one go stays possible.** Selecting
+  the row and its nested worktrees together and using Archive Selection, from
+  the row menu or the shortcut, archives them together, each parent after the
+  rows nested under it, under the same guards "Archive with Nested Worktrees"
+  meets.
+
+### A daemon that predates the field
 
 An app paired with a daemon that predates `moveNestedUp` gets the daemon's
 existing refusal ("Archive nested worktrees first.") from the move choice on a
-local worktree, and works again once the daemon restarts on the new build. On
-a remote lane such a daemon ignores the field and archives the lane, since its
-remote path never refused a lane for nested worktrees. The nested rows then
-stay under an archived row until the next reconcile moves them to the top
-level (`WorktreeStore.nullOrphanedParents`).
+local worktree, and from the plain "Archive" of a local worktree whose nested
+worktrees are all remote lanes, and works again once the daemon restarts on
+the new build. On a remote lane such a daemon ignores the field and archives
+the lane, since its remote path never refused a lane for nested worktrees. The
+nested rows then stay under an archived row until the next reconcile moves
+them to the top level (`WorktreeStore.nullOrphanedParents`).
 
 ## Scope
 
@@ -403,7 +433,8 @@ level (`WorktreeStore.nullOrphanedParents`).
   lanes gets the alert. While a run owns the row, or any run goes, the
   shortcut beeps and sends nothing. A lane whose provider cannot archive it
   takes the plain single-row route without the field, even with only lanes
-  nested.
+  nested. A scratch space with only lanes nested takes the scratch archive,
+  shows no alert and sends nothing with the field.
 - **Run behavior (`AppState`, stubbed archiver).** The row itself is archived
   through the single-row path only after every nested row succeeds. A nested
   failure leaves the row unattempted and appears in the summary, which lists
