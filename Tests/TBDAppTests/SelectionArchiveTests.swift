@@ -2200,6 +2200,57 @@ struct NestedArchiveCallSiteTests {
         #expect(siblingContext.nestedArchiveBlocker == nil)
     }
 
+    /// A row whose direct nested worktrees are all remote lanes gets the
+    /// plain Archive that moves them up, and its menu names no blocker: a
+    /// lane its provider cannot archive moves rather than being archived.
+    /// Only the direct rows count, so a local row below a lane changes
+    /// nothing. One local direct row brings both items back, with the lane
+    /// as the blocker.
+    @Test("the row menu's context marks a row whose nested worktrees are all remote lanes, and its menu is a plain Archive")
+    func menuContextMarksAllRemoteNested() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, parent: h.sibling.id, remote: "s1")
+        let otherLane = row("acme-other-lane", repoID: h.repo.id, parent: h.sibling.id, order: 1, remote: "s2")
+        let underLane = row("acme-under-lane", repoID: h.repo.id, parent: lane.id)
+        h.state.worktrees[h.repo.id, default: []] += [lane, otherLane, underLane]
+        h.state.remoteProviders = [acmeProvider()]
+        let archiveKinds: [RowActionMenu.Kind] = [.archive, .archiveWithNested, .archiveMovingNestedUp]
+
+        let allRemote = RowActionMenuActions(appState: h.state, worktree: h.sibling, onRename: {})
+        let context = allRemote.context()
+        #expect(context.hasActiveChildren)
+        #expect(context.nestedAreAllRemote)
+        #expect(context.nestedArchiveBlocker == nil)
+        let archiveItems = allRemote.items().compactMap { item -> RowActionMenu.Action? in
+            guard case let .action(action) = item, archiveKinds.contains(action.kind) else { return nil }
+            return action
+        }
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveMovingNestedUp, title: "Archive", role: .destructive),
+        ]
+        #expect(archiveItems == expected)
+
+        // The harness's parent has a local nested row only.
+        let parentContext = RowActionMenuActions(appState: h.state, worktree: h.parent, onRename: {}).context()
+        #expect(parentContext.hasActiveChildren)
+        #expect(!parentContext.nestedAreAllRemote)
+
+        let local = row("acme-local", repoID: h.repo.id, parent: h.sibling.id, order: 2)
+        h.state.worktrees[h.repo.id, default: []].append(local)
+        let mixed = RowActionMenuActions(appState: h.state, worktree: h.sibling, onRename: {})
+        let mixedContext = mixed.context()
+        #expect(!mixedContext.nestedAreAllRemote)
+        let blocker = NestedArchive.Blocker(name: "acme-lane", reason: .providerCannotArchive)
+        #expect(mixedContext.nestedArchiveBlocker == blocker)
+        let mixedKinds = mixed.items().compactMap { item -> RowActionMenu.Kind? in
+            guard case let .action(action) = item, archiveKinds.contains(action.kind) else { return nil }
+            return action.kind
+        }
+        let expectedKinds: [RowActionMenu.Kind] = [.archiveWithNested, .archiveMovingNestedUp]
+        #expect(mixedKinds == expectedKinds)
+    }
+
     // MARK: Archive with Nested Worktrees
 
     @Test("Archive with Nested Worktrees archives the subtree children first, then the row")
@@ -3478,6 +3529,45 @@ struct NestedArchiveCallSiteTests {
         #expect(h.chooser.asked.isEmpty)
     }
 
+    /// A scratch space's archive leaves nested worktrees alone, so the
+    /// remote-lane rule does not reach it: with only lanes nested it still
+    /// takes the scratch archive, asks nothing and moves nothing, and its
+    /// menu keeps the disabled "Archive (has children)".
+    @Test("the shortcut on a scratch space whose nested worktrees are all remote lanes takes the scratch archive and moves nothing")
+    func shortcutOnScratchWithOnlyRemoteNestedTakesTheScratchArchive() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let scratch = row("acme-scratch", repoID: nil)
+        h.state.scratchWorktrees = [scratch]
+        let lane = row("acme-lane-under-scratch", repoID: h.repo.id, parent: scratch.id, order: 2, remote: "s1")
+        let otherLane = row("acme-other-lane-under-scratch", repoID: h.repo.id, parent: scratch.id, order: 3,
+                            remote: "s2")
+        h.state.worktrees[h.repo.id, default: []] += [lane, otherLane]
+        let scratchChildren = h.state.children(of: scratch.id)
+        #expect(scratchChildren.count == 2)
+        #expect(h.state.nestedArchiveShortcut(for: scratch.id) == nil)
+        #expect(h.state.nestedArchivePrompt(for: scratch.id) == nil)
+
+        let menu = RowActionMenuActions(appState: h.state, worktree: scratch, onRename: {})
+        let archive = menu.items().compactMap { item -> RowActionMenu.Action? in
+            guard case let .action(action) = item, action.kind == .archiveScratch else { return nil }
+            return action
+        }.first
+        #expect(archive?.title == RowActionMenu.archiveHasChildrenLabel)
+        #expect(archive?.isEnabled == false)
+
+        h.state.selectedWorktreeIDs = [scratch.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForScratchCalls(1)
+        let expected = [scratch.id]
+        #expect(h.recorder.scratchCalls == expected)
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        let sentMoveNestedUp = h.recorder.moveNestedUpSent.contains(true)
+        #expect(!sentMoveNestedUp)
+        #expect(h.chooser.asked.isEmpty)
+        #expect(h.recorder.beeps == 0)
+    }
+
     /// Neither choice gets past a missing `archive` verb, so a lane whose
     /// provider cannot archive it takes the single-row route, as before.
     @Test("the shortcut on a lane its provider cannot archive takes the single-row archive with no chooser")
@@ -3489,6 +3579,111 @@ struct NestedArchiveCallSiteTests {
         h.state.worktrees[h.repo.id, default: []] += [lane, underLane]
         h.state.remoteProviders = [acmeProvider()]
         #expect(h.state.nestedArchivePrompt(for: lane.id) == nil)
+
+        h.state.selectedWorktreeIDs = [lane.id]
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(1)
+        let expected = [lane.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [false]
+        #expect(h.recorder.moveNestedUpSent == flags)
+        #expect(h.chooser.asked.isEmpty)
+    }
+
+    // MARK: Nested worktrees that are all remote lanes
+
+    /// A row whose direct nested worktrees are all remote lanes archives like
+    /// any other row: no chooser, and one single-row archive that moves the
+    /// lanes into its place, as its menu's plain Archive does. A local row
+    /// below a lane moves with it, so it does not count.
+    @Test("the shortcut on a row whose nested worktrees are all remote lanes moves them up with no chooser")
+    func shortcutOnRowWithOnlyRemoteNestedMovesThemUpUnasked() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, parent: h.sibling.id, remote: "s1")
+        let otherLane = row("acme-other-lane", repoID: h.repo.id, parent: h.sibling.id, order: 1, remote: "s2")
+        let underLane = row("acme-under-lane", repoID: h.repo.id, parent: lane.id)
+        h.state.worktrees[h.repo.id, default: []] += [lane, otherLane, underLane]
+        #expect(h.state.nestedArchivePrompt(for: h.sibling.id) == nil)
+        let action = h.state.nestedArchiveShortcut(for: h.sibling.id)
+        let expectedAction: NestedArchive.ShortcutAction? = .moveNestedUp
+        #expect(action == expectedAction)
+
+        h.state.selectedWorktreeIDs = [h.sibling.id]
+        h.chooser.answer = .archiveWithNested
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(1)
+        let expected = [h.sibling.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [true]
+        #expect(h.recorder.moveNestedUpSent == flags)
+        #expect(h.chooser.asked.isEmpty)
+        #expect(h.recorder.beeps == 0)
+    }
+
+    /// One local direct row among the lanes keeps the chooser.
+    @Test("the shortcut asks first on a row with a local nested worktree among remote lanes")
+    func shortcutOnRowWithMixedNestedAsksChooser() {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, parent: h.sibling.id, remote: "s1")
+        let local = row("acme-local", repoID: h.repo.id, parent: h.sibling.id, order: 1)
+        h.state.worktrees[h.repo.id, default: []] += [lane, local]
+        h.state.selectedWorktreeIDs = [h.sibling.id]
+        h.chooser.answer = .cancel
+        h.state.archiveSelectedWorktree()
+
+        #expect(h.chooser.asked.count == 1)
+        let body = h.chooser.asked.first?.body ?? ""
+        #expect(body.hasPrefix("It has 2 nested worktrees: acme-lane (remote), acme-local."))
+        #expect(h.recorder.worktreeCalls.isEmpty)
+        #expect(h.recorder.beeps == 0)
+    }
+
+    /// The same refusal the chooser gets: while a run owns the row, or any
+    /// run goes, the shortcut beeps and sends nothing, so nothing moves
+    /// under a running archive.
+    @Test("the shortcut on a row whose nested worktrees are all remote lanes beeps and sends nothing during a run")
+    func shortcutOnRowWithOnlyRemoteNestedRefusesDuringARun() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, parent: h.sibling.id, remote: "s1")
+        h.state.worktrees[h.repo.id, default: []].append(lane)
+        h.state.selectedWorktreeIDs = [h.sibling.id]
+
+        h.state.selectionArchivePendingIDs = [h.sibling.id]
+        h.state.archiveSelectedWorktree()
+        #expect(h.recorder.beeps == 1)
+
+        h.state.selectionArchivePendingIDs = []
+        h.state.selectionArchiveInFlight = true
+        h.state.archiveSelectedWorktree()
+        #expect(h.recorder.beeps == 2)
+
+        // Once the run is over, the row goes, with its lane moved up.
+        h.state.selectionArchiveInFlight = false
+        h.state.archiveSelectedWorktree()
+        await h.recorder.waitForWorktreeCalls(1)
+        let expected = [h.sibling.id]
+        #expect(h.recorder.worktreeCalls == expected)
+        let flags = [true]
+        #expect(h.recorder.moveNestedUpSent == flags)
+        #expect(h.recorder.beeps == 2)
+        #expect(h.chooser.asked.isEmpty)
+    }
+
+    /// Nothing done about nested worktrees gets past a missing `archive`
+    /// verb, so a lane its provider cannot archive takes the plain
+    /// single-row route even when its nested worktrees are all lanes.
+    @Test("the shortcut on a lane its provider cannot archive, with only lanes nested, takes the plain single-row archive")
+    func shortcutOnUnarchivableLaneWithOnlyRemoteNestedTakesThePlainRoute() async {
+        let h = makeHarness()
+        defer { h.tearDown() }
+        let lane = row("acme-lane", repoID: h.repo.id, order: 2, remote: "s1")
+        let underLane = row("acme-under-lane", repoID: h.repo.id, parent: lane.id, remote: "s2")
+        h.state.worktrees[h.repo.id, default: []] += [lane, underLane]
+        h.state.remoteProviders = [acmeProvider()]
+        #expect(h.state.nestedArchiveShortcut(for: lane.id) == nil)
 
         h.state.selectedWorktreeIDs = [lane.id]
         h.state.archiveSelectedWorktree()

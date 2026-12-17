@@ -464,6 +464,98 @@ struct RowActionMenuNestedArchiveTests {
         ]
         #expect(actions == expected)
     }
+
+    // MARK: Nested worktrees that are all remote lanes
+
+    /// A row whose nested worktrees are all remote lanes archives like any
+    /// other row: one enabled, destructive "Archive", right after Rename,
+    /// which moves the lanes into its place. Its title does not depend on
+    /// whether the row is itself nested.
+    @Test func rowWithOnlyRemoteNestedShowsPlainArchiveThatMovesThemUp() {
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveMovingNestedUp, title: "Archive", role: .destructive),
+        ]
+        for isNested in [false, true] {
+            let ctx = RowActionMenu.Context(hasActiveChildren: true, nestedAreAllRemote: true, isNested: isNested,
+                                            hasRepoID: true, branch: "b")
+            let actions = archiveActions(ctx)
+            #expect(actions == expected, "isNested: \(isNested)")
+            let items = RowActionMenu.items(context: ctx)
+            let menuKinds = kinds(items)
+            #expect(!menuKinds.contains(.archiveWithNested))
+            let leading = Array(menuKinds.prefix(2))
+            let expectedLeading: [RowActionMenu.Kind] = [.rename, .archiveMovingNestedUp]
+            #expect(leading == expectedLeading)
+            let titles = items.compactMap(\.action).map(\.title)
+            #expect(!titles.contains(NestedArchive.moveNestedToTopLevelLabel))
+            #expect(!titles.contains(NestedArchive.moveNestedUpOneLevelLabel))
+            expectWellFormedDividers(items)
+        }
+    }
+
+    /// A row with a local nested worktree, alone or among lanes, keeps both
+    /// nested-archive items.
+    @Test func rowWithALocalNestedKeepsBothItems() {
+        let ctx = RowActionMenu.Context(hasActiveChildren: true, nestedAreAllRemote: false,
+                                        hasRepoID: true, branch: "b")
+        let actions = archiveActions(ctx)
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveWithNested, title: NestedArchive.archiveWithNestedLabel, role: .destructive),
+            .init(kind: .archiveMovingNestedUp, title: NestedArchive.moveNestedToTopLevelLabel, role: .destructive),
+        ]
+        #expect(actions == expected)
+    }
+
+    /// With no active nested worktree there is nothing to move: the plain
+    /// Archive, whatever `nestedAreAllRemote` says.
+    @Test func allRemoteWithoutNestedIsThePlainArchive() {
+        let ctx = RowActionMenu.Context(hasActiveChildren: false, nestedAreAllRemote: true,
+                                        hasRepoID: true, branch: "b")
+        let actions = archiveActions(ctx)
+        let expected: [RowActionMenu.Action] = [.init(kind: .archive, title: "Archive", role: .destructive)]
+        #expect(actions == expected)
+    }
+
+    /// A lane whose provider has no `archive` verb shows the disabled
+    /// provider item alone even when its nested worktrees are all lanes; one
+    /// whose provider has it gets the plain Archive that moves them up.
+    @Test func providerCannotArchiveWinsOverAllRemoteNested() {
+        let blocked = RowActionMenu.Context(hasActiveChildren: true, nestedAreAllRemote: true,
+                                            hasRepoID: true, branch: "b",
+                                            location: Self.remoteLocation,
+                                            provider: "acme",
+                                            providerCapabilities: ["stop"])
+        let blockedExpected: [RowActionMenu.Action] = [
+            .init(kind: .archive, title: "Archive (provider can't archive)", role: .destructive,
+                  isEnabled: false, disabledHelp: RowActionMenu.archiveNeedsProviderCapabilityHelp),
+        ]
+        let blockedActions = archiveActions(blocked)
+        #expect(blockedActions == blockedExpected)
+
+        let declared = RowActionMenu.Context(hasActiveChildren: true, nestedAreAllRemote: true,
+                                             hasRepoID: true, branch: "b",
+                                             location: Self.remoteLocation,
+                                             provider: "acme",
+                                             providerCapabilities: ["archive"])
+        let declaredExpected: [RowActionMenu.Action] = [
+            .init(kind: .archiveMovingNestedUp, title: "Archive", role: .destructive),
+        ]
+        let declaredActions = archiveActions(declared)
+        #expect(declaredActions == declaredExpected)
+    }
+
+    /// A scratch space keeps its disabled Archive when its nested worktrees
+    /// are all lanes too: its archive leaves nested worktrees alone.
+    @Test func scratchWithOnlyRemoteNestedStillShowsHasChildren() {
+        let ctx = RowActionMenu.Context(hasActiveChildren: true, nestedAreAllRemote: true,
+                                        hasRepoID: false, isScratch: true)
+        let actions = archiveActions(ctx)
+        let expected: [RowActionMenu.Action] = [
+            .init(kind: .archiveScratch, title: "Archive (has children)", role: .destructive,
+                  isEnabled: false, disabledHelp: RowActionMenu.archiveNeedsChildrenGoneHelp),
+        ]
+        #expect(actions == expected)
+    }
 }
 
 /// Delete on a remote lane, behind the default-off `remote_delete_enabled`

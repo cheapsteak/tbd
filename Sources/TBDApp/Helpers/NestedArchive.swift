@@ -8,6 +8,9 @@ import TBDShared
 /// are unit-testable without an `AppState` or a daemon:
 ///
 /// - the labels both surfaces use, so each choice has one name everywhere;
+/// - `allRemote` – whether a row's nested worktrees are all remote lanes,
+///   which makes its archive a plain Archive that moves them up, with no
+///   choice offered;
 /// - `blocker` – the first nested row that "Archive with Nested Worktrees"
 ///   can never archive, and why;
 /// - `alert` – the shortcut's chooser: its title, body and buttons.
@@ -29,6 +32,21 @@ enum NestedArchive {
     /// whether the row itself has a parent.
     static func moveLabel(rowIsNested: Bool) -> String {
         rowIsNested ? moveNestedUpOneLevelLabel : moveNestedToTopLevelLabel
+    }
+
+    // MARK: - Nested worktrees that are all remote lanes
+
+    /// Whether a row's nested worktrees are all remote lanes: `direct`, its
+    /// active and creating direct nested worktrees (`AppState.children(of:)`),
+    /// is not empty, and none of them is local. Such a row archives like any
+    /// other, with one plain Archive that moves the lanes into its place and
+    /// asks nothing: a lane under a row is usually an agent session the user
+    /// means to keep, so archiving it with the row is rarely what they want.
+    /// The row menu and the archive shortcut both decide by it, so they
+    /// cannot disagree. Rows deeper down are not looked at: they move with
+    /// their own parent.
+    static func allRemote(_ direct: [Worktree]) -> Bool {
+        !direct.isEmpty && direct.allSatisfy { !$0.location.isLocal }
     }
 
     // MARK: - What keeps Archive with Nested Worktrees from running
@@ -81,6 +99,17 @@ enum NestedArchive {
         let name: String
         /// A remote lane: the body marks it "(remote)".
         let isRemote: Bool
+    }
+
+    /// What the archive shortcut does about one row's nested worktrees
+    /// before it sends anything (`AppState.nestedArchiveShortcut(for:)`).
+    enum ShortcutAction: Equatable {
+        /// Show the chooser.
+        case ask(Alert)
+        /// Archive the row with `moveNestedUp` and ask nothing, as the row
+        /// menu's plain Archive does: its nested worktrees are all remote
+        /// lanes (`allRemote`).
+        case moveNestedUp
     }
 
     /// What the user picked in the chooser.
