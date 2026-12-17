@@ -142,10 +142,12 @@ struct RowActionMenuActions {
             return RowActionMenu.Context(
                 selection: RowActionMenu.Selection(hasArchivableRow: appState.selectionHasArchivableRow()))
         }
-        let hasActiveChildren = !appState.children(of: worktree.id).isEmpty
-        // Only a regular row with nested worktrees offers "Archive with
-        // Nested Worktrees", so only it walks its subtree for a blocker.
-        let nestedArchiveBlocker = hasActiveChildren && !worktree.isScratch
+        let directNested = appState.children(of: worktree.id)
+        let hasActiveChildren = !directNested.isEmpty
+        let nestedAreAllRemote = NestedArchive.allRemote(directNested)
+        // Only a regular row with a local nested worktree offers "Archive
+        // with Nested Worktrees", so only it walks its subtree for a blocker.
+        let nestedArchiveBlocker = hasActiveChildren && !nestedAreAllRemote && !worktree.isScratch
             ? appState.nestedArchiveBlocker(of: worktree.id) : nil
         return RowActionMenu.Context(
             hasHibernatableClaude: !manuallyParkableTerminals.isEmpty,
@@ -160,6 +162,7 @@ struct RowActionMenuActions {
             },
             autoHibernateEnabled: appState.autoHibernateEnabled,
             hasActiveChildren: hasActiveChildren,
+            nestedAreAllRemote: nestedAreAllRemote,
             // A parent that is missing or archived counts as none, as the
             // daemon's move treats it (`AppState.nestingParentID(of:)`).
             isNested: appState.nestingParentID(of: worktree) != nil,

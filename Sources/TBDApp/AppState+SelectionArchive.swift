@@ -625,27 +625,43 @@ extension AppState {
         await archiveWorktree(id: id)
     }
 
-    /// The chooser the archive shortcut shows for row `id`, or nil when it
-    /// shows none and takes the single-row route: the row is gone, is a
-    /// scratch space (whose archive leaves nested worktrees alone), has no
-    /// active or creating nested worktree (`children(of:)`), or cannot be
-    /// archived on its own facts (`SelectionArchive.canArchiveItself`), as a
-    /// remote lane whose provider cannot archive it, since neither choice
-    /// gets past that.
-    func nestedArchivePrompt(for id: UUID) -> NestedArchive.Alert? {
+    /// What the archive shortcut does about row `id`'s nested worktrees
+    /// before it sends anything, or nil when it takes the plain single-row
+    /// route: the row is gone, is a scratch space (whose archive leaves
+    /// nested worktrees alone), has no active or creating nested worktree
+    /// (`children(of:)`), or cannot be archived on its own facts
+    /// (`SelectionArchive.canArchiveItself`), as a remote lane whose provider
+    /// cannot archive it, since nothing done about its nested worktrees gets
+    /// past that.
+    ///
+    /// Otherwise a row whose direct nested worktrees are all remote lanes
+    /// (`NestedArchive.allRemote`) is archived with `moveNestedUp` and no
+    /// question, as its row menu's plain Archive does, and any other row
+    /// gets the chooser.
+    func nestedArchiveShortcut(for id: UUID) -> NestedArchive.ShortcutAction? {
         guard let row = findWorktree(id: id), !row.isScratch else { return nil }
         let direct = children(of: id)
         guard !direct.isEmpty else { return nil }
         let candidate = RowActionMenuActions(appState: self, worktree: row, onRename: {}).archiveCandidate()
         guard SelectionArchive.canArchiveItself(candidate) else { return nil }
+        if NestedArchive.allRemote(direct) { return .moveNestedUp }
         let directIDs = Set(direct.map(\.id))
         let deeperCount = Set(nestedArchiveRunOrder(of: id)).subtracting(directIDs).count
-        return NestedArchive.alert(
+        return .ask(NestedArchive.alert(
             rowName: row.displayName,
             rowIsNested: nestingParentID(of: row) != nil,
             direct: direct.map { NestedArchive.NestedRow(name: $0.displayName, isRemote: !$0.location.isLocal) },
             deeperCount: deeperCount,
-            blocker: nestedArchiveBlocker(of: id))
+            blocker: nestedArchiveBlocker(of: id)))
+    }
+
+    /// The chooser the archive shortcut shows for row `id`
+    /// (`nestedArchiveShortcut(for:)`), or nil when it shows none: the row
+    /// takes the plain single-row route, or its nested worktrees are all
+    /// remote lanes and it is archived with `moveNestedUp` unasked.
+    func nestedArchivePrompt(for id: UUID) -> NestedArchive.Alert? {
+        guard case .ask(let alert)? = nestedArchiveShortcut(for: id) else { return nil }
+        return alert
     }
 
     /// The row `row`'s nested worktrees move under when it is archived with

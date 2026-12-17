@@ -716,7 +716,9 @@ extension AppState {
     /// Every other failure gets the plain alert.
     ///
     /// `moveNestedUp` is the row menu's "Archive, Move Nested to Top Level"
-    /// (or "Up One Level") and the shortcut chooser's matching button: the
+    /// (or "Up One Level") and the shortcut chooser's matching button, and
+    /// the plain Archive, from the menu or the shortcut, of a row whose
+    /// nested worktrees are all remote lanes (`NestedArchive.allRemote`): the
     /// daemon moves the row's direct nested worktrees into its place after
     /// the guards that refuse the row before it changes anything, so the
     /// refusals this method offers back to the user move nothing, and a
@@ -1846,7 +1848,8 @@ extension AppState {
     ///
     /// Everything else proceeds, and the daemon judges it: a lane whose
     /// provider cannot archive it, say, comes back as `archiveWorktree(id:)`'s
-    /// alert. A row with nested worktrees is asked about them first
+    /// alert. A row with nested worktrees is asked about them first, unless
+    /// they are all remote lanes, which move up unasked
     /// (`archiveSelectedWorktree()`).
     nonisolated static func archiveShortcutTarget(
         selectedWorktree: Worktree?
@@ -1883,36 +1886,47 @@ extension AppState {
     /// selection with nothing archivable in it plays `refusalBeep`
     /// (`startArchive`).
     ///
-    /// One row with active or creating nested worktrees
-    /// (`nestedArchivePrompt(for:)`) first asks `nestedArchiveChooser`, and
-    /// takes the choice the row menu's item of the same name takes: the move
-    /// choice is the single-row archive with `moveNestedUp`, Archive with
-    /// Nested Worktrees is `archiveWithNested(id:)`, and Cancel sends
-    /// nothing. A scratch space, and a remote lane whose provider cannot
-    /// archive it, get no chooser and take the single-row route. While a
-    /// bulk run goes (`selectionArchiveInFlight`), or owns the row
-    /// (`selectionArchivePendingIDs`), the chooser is not shown: the
-    /// shortcut plays `refusalBeep` and sends nothing, as a second bulk run
-    /// does, so no modal opens over a running archive.
+    /// One row with active or creating nested worktrees is decided by
+    /// `nestedArchiveShortcut(for:)`. When they are all remote lanes, the
+    /// row is archived with `moveNestedUp` and nothing is asked, as its row
+    /// menu's plain Archive does. Otherwise the shortcut first asks
+    /// `nestedArchiveChooser`, and takes the choice the row menu's item of
+    /// the same name takes: the move choice is the single-row archive with
+    /// `moveNestedUp`, Archive with Nested Worktrees is
+    /// `archiveWithNested(id:)`, and Cancel sends nothing. A scratch space,
+    /// and a remote lane whose provider cannot archive it, get neither and
+    /// take the single-row route. While a bulk run goes
+    /// (`selectionArchiveInFlight`), or owns the row
+    /// (`selectionArchivePendingIDs`), the shortcut on a row with nested
+    /// worktrees asks nothing and moves nothing: it plays `refusalBeep` and
+    /// sends nothing, as a second bulk run does, so no modal opens over a
+    /// running archive and no nested worktree moves under one.
     func archiveSelectedWorktree() {
         let route = archiveShortcutRoute()
-        if case .single(let id) = route, let prompt = nestedArchivePrompt(for: id) {
-            if selectionArchiveInFlight || selectionArchivePendingIDs.contains(id) {
-                logger.info("Refused the archive shortcut on \(id, privacy: .public): a selection archive is running")
-                refusalBeep()
-                return
-            }
-            switch nestedArchiveChooser(prompt) {
-            case .moveNestedUp:
-                Task { await archiveWorktree(id: id, moveNestedUp: true) }
-            case .archiveWithNested:
-                Task { await archiveWithNested(id: id) }
-            case .cancel:
-                break
-            }
+        guard case .single(let id) = route, let nested = nestedArchiveShortcut(for: id) else {
+            startArchive(route)
             return
         }
-        startArchive(route)
+        if selectionArchiveInFlight || selectionArchivePendingIDs.contains(id) {
+            logger.info("Refused the archive shortcut on \(id, privacy: .public): a selection archive is running")
+            refusalBeep()
+            return
+        }
+        let choice: NestedArchive.Choice
+        switch nested {
+        case .moveNestedUp:
+            choice = .moveNestedUp
+        case .ask(let prompt):
+            choice = nestedArchiveChooser(prompt)
+        }
+        switch choice {
+        case .moveNestedUp:
+            Task { await archiveWorktree(id: id, moveNestedUp: true) }
+        case .archiveWithNested:
+            Task { await archiveWithNested(id: id) }
+        case .cancel:
+            break
+        }
     }
 
     /// Select a worktree by its index in the sidebar order (⌘1–9).

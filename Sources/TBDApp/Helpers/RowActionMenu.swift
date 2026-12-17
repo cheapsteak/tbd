@@ -41,11 +41,14 @@ enum RowActionMenu {
         /// Archive the row and every active or creating worktree below it:
         /// the nested rows as a bulk run, children first, then the row
         /// through the single-row archive (`AppState.archiveWithNested(id:)`).
-        /// Offered in place of Archive when the row has nested worktrees.
+        /// Offered in place of Archive when the row has nested worktrees and
+        /// at least one of them is local.
         case archiveWithNested
         /// Archive the row alone, after its direct nested worktrees take its
         /// place (`AppState.archiveWorktree(id:moveNestedUp: true)`). Offered
-        /// beside `archiveWithNested`.
+        /// beside `archiveWithNested`, titled by `NestedArchive.moveLabel`;
+        /// and alone, titled plain "Archive", when the row's nested
+        /// worktrees are all remote lanes (`Context.nestedAreAllRemote`).
         case archiveMovingNestedUp
         /// Archive every archivable row of a multi-row selection. Carries
         /// nothing: the rows, and the order they run in, are resolved from the
@@ -149,9 +152,17 @@ enum RowActionMenu {
         /// the toggle is hidden then.
         var autoHibernateEnabled: Bool
         /// Has at least one active or creating child worktree. A regular row
-        /// then offers the two nested-archive items in place of Archive; a
-        /// scratch space's Archive is disabled.
+        /// then offers the two nested-archive items in place of Archive, or,
+        /// when those children are all remote lanes (`nestedAreAllRemote`),
+        /// a plain Archive that moves them up; a scratch space's Archive is
+        /// disabled.
         var hasActiveChildren: Bool
+        /// Every active or creating direct child worktree is a remote lane
+        /// (`NestedArchive.allRemote`). With `hasActiveChildren`, a regular
+        /// row's archive is then one plain Archive that moves those lanes
+        /// into its place, with no choice offered. Ignored without
+        /// `hasActiveChildren`, and for a scratch space.
+        var nestedAreAllRemote: Bool
         /// The row has a parent that is listed and not archived
         /// (`AppState.nestingParentID(of:)`), so the move item reads "Up One
         /// Level" rather than "to Top Level" (`NestedArchive.moveLabel`).
@@ -227,6 +238,7 @@ enum RowActionMenu {
              hasKeepWarmClaude: Bool = false,
              autoHibernateEnabled: Bool = true,
              hasActiveChildren: Bool = false,
+             nestedAreAllRemote: Bool = false,
              isNested: Bool = false,
              nestedArchiveBlocker: NestedArchive.Blocker? = nil,
              pathIsEmpty: Bool = false,
@@ -251,6 +263,7 @@ enum RowActionMenu {
             self.hasKeepWarmClaude = hasKeepWarmClaude
             self.autoHibernateEnabled = autoHibernateEnabled
             self.hasActiveChildren = hasActiveChildren
+            self.nestedAreAllRemote = nestedAreAllRemote
             self.isNested = isNested
             self.nestedArchiveBlocker = nestedArchiveBlocker
             self.pathIsEmpty = pathIsEmpty
@@ -280,8 +293,8 @@ enum RowActionMenu {
     /// A scratch space's Archive title when it still has active nested
     /// children: the action stays visible (and destructive-styled) but is
     /// disabled, and the title itself explains why, since menu tooltips are
-    /// easy to miss. A regular row offers the two `NestedArchive` items
-    /// instead.
+    /// easy to miss. A regular row offers the `NestedArchive` items instead,
+    /// or a plain Archive that moves nested remote lanes up.
     static let archiveHasChildrenLabel = "Archive (has children)"
     /// Archive title for a remote lane whose provider has not declared the
     /// `archive` capability: same visible-but-disabled treatment as
@@ -342,13 +355,14 @@ enum RowActionMenu {
     /// The regular and scratch branches share a sectioned layout, top to bottom:
     ///
     /// 1. Identity — Rename, then the archive items, all destructive. A
-    ///    regular row shows one of three shapes, in this precedence: a remote
+    ///    regular row shows one of four shapes, in this precedence: a remote
     ///    lane whose provider has not declared the `archive` capability gets
     ///    the disabled "Archive (provider can't archive)" alone, nested
-    ///    worktrees or not; a row with active children gets "Archive with
-    ///    Nested Worktrees" and the move item; any other row gets Archive. A
-    ///    scratch space with active children gets the disabled "Archive (has
-    ///    children)".
+    ///    worktrees or not; a row whose active children are all remote lanes
+    ///    gets a plain "Archive" that moves them into its place; any other
+    ///    row with active children gets "Archive with Nested Worktrees" and
+    ///    the move item; any other row gets Archive. A scratch space with
+    ///    active children gets the disabled "Archive (has children)".
     /// 2. Hibernation — Wake / Hibernate now / keep-warm toggle (conditional).
     /// 3. Sessions & spawning — per-session Fork entries, plus (regular only)
     ///    Create Nested Worktree / New worktree from this branch.
@@ -556,11 +570,19 @@ enum RowActionMenu {
     ///    worktrees, and neither gets past a missing verb
     ///    (docs/specs/2026-12-03-archive-with-nested-worktrees-design.md
     ///    "Precedence in the row menu").
-    /// 2. A row with active or creating nested worktrees gets "Archive with
-    ///    Nested Worktrees", disabled with the blocker's sentence while a
-    ///    nested row can never be archived, and the move item, which is
-    ///    always enabled: it archives only the row.
-    /// 3. Any other row gets Archive.
+    /// 2. A row whose active or creating direct nested worktrees are all
+    ///    remote lanes (`Context.nestedAreAllRemote`) archives like any
+    ///    other: one enabled "Archive", which moves those lanes into the
+    ///    row's place (`.archiveMovingNestedUp`). A lane under a row is
+    ///    usually an agent session the user means to keep, so the choice
+    ///    would be noise
+    ///    (docs/specs/2026-12-03-archive-with-nested-worktrees-design.md
+    ///    "The row menu").
+    /// 3. Any other row with active or creating nested worktrees gets
+    ///    "Archive with Nested Worktrees", disabled with the blocker's
+    ///    sentence while a nested row can never be archived, and the move
+    ///    item, which is always enabled: it archives only the row.
+    /// 4. Any other row gets Archive.
     ///
     /// A `gone` lane is exempt from the capability gate entirely. The spec
     /// calls the `gone` exemption "the only route out for a lane whose
@@ -585,6 +607,9 @@ enum RowActionMenu {
                 isEnabled: false,
                 disabledHelp: archiveNeedsProviderCapabilityHelp
             )]
+        }
+        if context.hasActiveChildren && context.nestedAreAllRemote {
+            return [Action(kind: .archiveMovingNestedUp, title: "Archive", role: .destructive)]
         }
         if context.hasActiveChildren {
             let blocker = context.nestedArchiveBlocker

@@ -26,6 +26,32 @@ struct NestedArchiveTests {
         #expect(NestedArchive.archiveWithNestedLabel == "Archive with Nested Worktrees")
     }
 
+    /// A direct nested worktree: a lane on the `acme` provider when
+    /// `sessionID` is given, a local worktree otherwise.
+    private static func nested(_ name: String, sessionID: String? = nil) -> Worktree {
+        let location = sessionID.map { WorktreeLocation.remote(provider: "acme", sessionID: $0) } ?? .local
+        return Worktree(repoID: UUID(), name: name, displayName: name, branch: "feature",
+                        path: location.storagePath ?? "/tmp/acme-\(name)", tmuxServer: "acme",
+                        location: location)
+    }
+
+    /// A row with no nested worktree has none that are remote; one local row
+    /// among lanes keeps the choice.
+    @Test func allRemoteNeedsAtLeastOneRowAndNoLocalOne() {
+        let none: [Worktree] = []
+        #expect(!NestedArchive.allRemote(none))
+
+        let lanes = [Self.nested("a", sessionID: "s1"), Self.nested("b", sessionID: "s2")]
+        #expect(NestedArchive.allRemote(lanes))
+        let oneLane = [Self.nested("a", sessionID: "s1")]
+        #expect(NestedArchive.allRemote(oneLane))
+
+        let mixed = [Self.nested("a", sessionID: "s1"), Self.nested("local"), Self.nested("b", sessionID: "s2")]
+        #expect(!NestedArchive.allRemote(mixed))
+        let local = [Self.nested("local")]
+        #expect(!NestedArchive.allRemote(local))
+    }
+
     @Test func alertBodyListsDirectRowsAndMarksRemote() {
         let alert = Self.alert([.init(name: "a", isRemote: true), .init(name: "b", isRemote: false)])
         #expect(alert.title == "Archive \"acme\"?")
