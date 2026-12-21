@@ -245,4 +245,55 @@ struct PRPollScheduleTests {
         s.reconcile([wt(a, discoverable: false)], now: t0)
         #expect(s.nextDue(decision: run1) == nil)
     }
+
+    // MARK: - Closed PRs on a row with no branch to match
+
+    /// The closed PR keeps its own 30-minute item beside whatever else is bound.
+    @Test(arguments: [.blocked, .merged, nil] as [PRMergeableState?])
+    func aBranchlessRowsClosedPRKeepsItsItem(sibling: PRMergeableState?) {
+        let a = UUID()
+        var s = PRPollSchedule()
+        let row = wt(a, discoverable: false, [(1, .closed), (2, sibling)])
+        s.reconcile([row], now: t0)
+        #expect(PRPollSchedule.covers(row))
+        #expect(s.tier(of: .discover(a)) == .closedDiscovery)
+        #expect(s.tier(of: .track(key(1))) == nil)
+        s.markRan(s.due(at: t0, decision: run1), at: t0)
+        #expect(s.due(at: at(1799), decision: run1).discover.isEmpty)
+        #expect(s.due(at: at(1800), decision: run1).discover == [a])
+    }
+
+    @Test func aBranchlessRowsClosedPRIsNotAskedAboutWhileIdle() {
+        let a = UUID()
+        var s = PRPollSchedule()
+        let row = wt(a, active: false, discoverable: false, [(1, .closed), (2, .blocked)])
+        s.reconcile([row], now: t0)
+        #expect(s.tier(of: .discover(a)) == nil)
+        #expect(s.tier(of: .track(key(2))) == .waiting)
+    }
+
+    /// A PR seen to close while its sibling stays open waits a full interval
+    /// from that reading, as a lone closed PR does.
+    @Test func aBranchlessRowsNewlyClosedPRWaitsAFullInterval() {
+        let a = UUID()
+        var s = PRPollSchedule()
+        s.reconcile([wt(a, discoverable: false, [(1, .blocked), (2, .blocked)])], now: t0)
+        s.markRan(s.due(at: t0, decision: run1), at: t0)
+        s.reconcile([wt(a, discoverable: false, [(1, .closed), (2, .blocked)])], now: t0)
+        #expect(s.due(at: at(1799), decision: run1).discover.isEmpty)
+        #expect(s.due(at: at(1800), decision: run1).discover == [a])
+    }
+
+    /// With a branch, the branch query would answer for the closed PR, and a
+    /// tracked or merged sibling keeps the row out of discovery.
+    @Test(arguments: [PRMergeableState.blocked, .merged])
+    func aBranchMatchedRowsClosedPRYieldsToItsSibling(sibling: PRMergeableState) {
+        let a = UUID()
+        var s = PRPollSchedule()
+        s.reconcile([wt(a, [(1, .closed), (2, sibling)])], now: t0)
+        #expect(s.tier(of: .discover(a)) == nil)
+        #expect(s.tier(of: .track(key(1))) == nil)
+        let siblingTier: PRPollTier? = sibling == .blocked ? .waiting : nil
+        #expect(s.tier(of: .track(key(2))) == siblingTier)
+    }
 }

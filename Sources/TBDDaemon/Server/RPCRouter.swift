@@ -1356,8 +1356,8 @@ public final class RPCRouter: Sendable {
             }
             // A row with no branch to match that the schedule does not cover is
             // asked about by no pass, so nothing would replace an unresolved
-            // outcome left on it. Dropped on the wake, because a wake with nothing due runs no
-            // pass.
+            // outcome left on it. Dropped on the wake, because a wake with
+            // nothing due runs no pass.
             let unasked = Set(facts.filter { !$0.discoverable && !PRPollSchedule.covers($0) }
                 .map(\.worktreeID))
             await clearUndetermined(on: unasked, among: worktrees, mirrorWasRead: mirrorRows != nil)
@@ -1419,7 +1419,9 @@ public final class RPCRouter: Sendable {
             // wake, a new pass window would let `evaluate` fan out again.
             track.formUnion(discovery.newlyBound)
             // A bindings-only row in discovery holds a closed PR and has no
-            // branch to query, so that PR is asked about by number.
+            // branch to query, so that PR is asked about by number. Only the
+            // closed ones: an open sibling is asked about when its own item is
+            // due.
             track.formUnion(await closedKeys(among: discovery.bindingsOnlyIDs))
             track.formUnion(await reopenedClosedKeys(among: Set(discovered.map(\.id)),
                                                      observedSince: passStartedAt))
@@ -2100,13 +2102,17 @@ public final class RPCRouter: Sendable {
         var bindingsOnly: [(id: UUID, worktreePath: String)] = []
 
         /// A bindings-only row's directory to run `gh` in when no row was
-        /// matched by branch. The first one that exists on disk: a scratch
-        /// space's folder can be deleted under its row, and a launch in a
-        /// missing directory would fail the refresh of every other row's
+        /// matched by branch. The first one that is a directory on disk: a
+        /// scratch space's folder can be deleted under its row, and a launch in
+        /// a missing directory would fail the refresh of every other row's
         /// bindings too.
         var bindingsOnlyDirectory: String? {
-            (bindingsOnly.first { FileManager.default.fileExists(atPath: $0.worktreePath) }
-                ?? bindingsOnly.first)?.worktreePath
+            let present = bindingsOnly.first { row in
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: row.worktreePath, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            }
+            return (present ?? bindingsOnly.first)?.worktreePath
         }
     }
 

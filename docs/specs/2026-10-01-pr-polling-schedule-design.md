@@ -139,13 +139,16 @@ Why these are the right shapes:
 
   A row with no branch to query (a scratch space, or a remote lane that reports
   no branch of its own) has its closed PR asked about by number instead, on the
-  same interval. That catches a reopened PR but not a replacement.
+  same interval and only while the row is active. That catches a reopened PR but
+  not a replacement. An open or merged PR on the same row does not stop it,
+  because neither says anything about the closed one, and the open one keeps its
+  own tier.
 
-  The schedule never asks about such a row when nothing is bound, or when a
-  bound PR has merged and none is open. Nothing would then replace an undetermined outcome
-  left on it, so each wake clears that outcome. The cached status and any
-  settled outcome stay. A remote lane is skipped on a wake that could not read
-  the session mirror, because its branch is then unknown rather than absent.
+  The schedule never asks about such a row when nothing is bound, or when every
+  bound PR has merged. Nothing would then replace an undetermined outcome left
+  on it, so each wake clears that outcome. The cached status and any settled
+  outcome stay. A remote lane is skipped on a wake that could not read the
+  session mirror, because its branch is then unknown rather than absent.
 - **Merged.** GitHub does not allow reopening a merged PR. Nothing can change.
   The PR leaves the schedule. Its cached status stays, so the status-bar chip,
   auto-archive, and auto-hibernate on merge keep working.
@@ -409,7 +412,9 @@ delete the flag and the old loop.
   go out as one query; a merged result removes the item; a closed result removes
   the by-number item and returns the branch to discovery at 30 minutes while
   active and not at all while idle; an idle-to-active change makes that branch
-  due at once; two worktrees on one PR produce one query and two updates.
+  due at once; two worktrees on one PR produce one query and two updates. A row
+  with no branch keeps a closed PR's 30-minute item beside an open or merged PR,
+  and a branch-matched row does not.
 - **Triggers.** The git refresh reports a remote-tip change exactly once per
   change, and a local commit with no push does not fire it.
 - **Flag branches.** With the column NULL or 0, the old loop runs and the

@@ -31,14 +31,18 @@ struct PRPollScratchRowTests {
         let scratch = try await h.db.worktrees.createScratch(
             name: "s", displayName: "s", path: "/tmp/prscratch-\(UUID().uuidString)",
             tmuxServer: "tbd-scratch")
-        if let number {
-            let url = "https://github.com/acme/acme-prod/pull/\(number)"
-            _ = try await h.db.prBindings.upsert(PRBinding(
-                worktreeID: scratch.id, owner: "acme", repo: "acme-prod", number: number, url: url,
-                status: state.map { PRStatus(number: number, url: url, state: $0) },
-                source: .hook))
-        }
+        if let number { try await bind(h, scratch.id, number: number, state: state) }
         return scratch.id
+    }
+
+    private static func bind(
+        _ h: PRPollLegsHarness, _ id: UUID, number: Int, state: PRMergeableState?
+    ) async throws {
+        let url = "https://github.com/acme/acme-prod/pull/\(number)"
+        _ = try await h.db.prBindings.upsert(PRBinding(
+            worktreeID: id, owner: "acme", repo: "acme-prod", number: number, url: url,
+            status: state.map { PRStatus(number: number, url: url, state: $0) },
+            source: .hook))
     }
 
     private static func boundState(_ h: PRPollLegsHarness, _ id: UUID) async throws -> PRMergeableState? {
@@ -99,6 +103,28 @@ struct PRPollScratchRowTests {
 
         #expect(try await Self.boundState(h, scratch) == .mergeable)
         #expect(await h.gh.branchQueries().isEmpty)
+    }
+
+    /// The row's closed PR is asked about by its own item. Its open sibling is not
+    /// due here and must not be asked at the same time.
+    @Test("a closed PR beside another PR is asked about alone, and replaces an unresolved outcome",
+          arguments: [PRMergeableState.pending, .merged])
+    func closedPRBesideSiblingIsAskedAlone(_ sibling: PRMergeableState) async throws {
+        let h = try await PRPollLegsHarness.make(
+            bindings: [], responses: [7: "MERGEABLE_CLEAN", 8: "MERGEABLE_CLEAN"])
+        let scratch = try await Self.addScratch(to: h, number: 7, state: .closed)
+        try await Self.bind(h, scratch, number: 8, state: sibling)
+        await h.prManager.hydrateObservations([scratch: Self.unresolved(PRUndeterminedCause.queryFailed)])
+
+        await h.router.runScheduledPass(PRPollDue(discover: [scratch], track: []))
+
+        let stored = try await h.db.prBindings.list(worktreeID: scratch)
+        #expect(stored.first { $0.number == 7 }?.status?.state == .mergeable)
+        #expect(stored.first { $0.number == 8 }?.status?.state == sibling)
+        let asked = await h.gh.numberedQueries()
+        #expect(asked.count == 1)
+        #expect(asked.allSatisfy { !$0.contains("pullRequest(number: 8)") })
+        #expect(await h.prManager.observation(for: scratch)?.outcome == .observed)
     }
 
     @Test("pr.refresh on a scratch row asks nothing, reports no attempt, and marks it active")
@@ -192,14 +218,13 @@ struct PRPollScratchRowTests {
         #expect(try await h.db.worktrees.get(id: scratch)?.prObservation == nil)
     }
 
-    /// The wake clears exactly the rows the schedule does not cover. One merged
-    /// PR ends discovery, so a closed PR beside it is not asked about either.
-    /// Closed PRs alone are asked about once the row is active, so an idle row
-    /// keeps its outcome too.
+    /// The wake clears exactly the rows the schedule does not cover. A closed PR
+    /// is asked about once the row is active, whatever is bound beside it, so an
+    /// idle row holding one keeps its outcome too.
     @Test("the wake drops a scratch row's unresolved outcome only when the schedule never asks about it",
           arguments: [
             ([PRMergeableState.merged], true),
-            ([.merged, .closed], true),
+            ([.merged, .closed], false),
             ([.closed], false),
             ([.merged, .pending], false)
           ] as [([PRMergeableState], Bool)])
@@ -207,11 +232,7 @@ struct PRPollScratchRowTests {
         let h = try await PRPollLegsHarness.make(bindings: [], responses: [:])
         let scratch = try await Self.addScratch(to: h)
         for (index, state) in states.enumerated() {
-            let number = 7 + index
-            let url = "https://github.com/acme/acme-prod/pull/\(number)"
-            _ = try await h.db.prBindings.upsert(PRBinding(
-                worktreeID: scratch, owner: "acme", repo: "acme-prod", number: number, url: url,
-                status: PRStatus(number: number, url: url, state: state), source: .hook))
+            try await Self.bind(h, scratch, number: 7 + index, state: state)
         }
         let failed = Self.unresolved(PRUndeterminedCause.queryFailed)
         await h.prManager.hydrateObservations([scratch: failed])
@@ -330,15 +351,22 @@ struct PRPollScratchRowTests {
     }
 
     /// A scratch folder can be deleted under its row. `gh` cannot launch in a
-    /// missing directory, and one directory serves every row's refresh.
+    /// missing directory, or in a file that took its place, and one directory
+    /// serves every row's refresh.
     @Test("gh runs in the first bindings-only directory that exists")
-    func missingDirectoryIsPassedOver() {
+    func missingDirectoryIsPassedOver() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("prscratch-file-\(UUID().uuidString)")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
         let missing = "/tmp/prscratch-missing-\(UUID().uuidString)"
         let present = FileManager.default.temporaryDirectory.path
         var plan = RPCRouter.PollPlan()
         #expect(plan.bindingsOnlyDirectory == nil)
         plan.bindingsOnly = [(id: UUID(), worktreePath: missing)]
         #expect(plan.bindingsOnlyDirectory == missing)
+        plan.bindingsOnly.append((id: UUID(), worktreePath: file.path))
+        #expect(plan.bindingsOnlyDirectory == missing, "a regular file is no directory to run gh in")
         plan.bindingsOnly.append((id: UUID(), worktreePath: present))
         #expect(plan.bindingsOnlyDirectory == present)
     }
