@@ -3,12 +3,11 @@ import Foundation
 @testable import TBDApp
 @testable import TBDShared
 
-/// Direct, falsifiable proof of the sidebar's Scratch-section gate, mirroring
-/// `ScratchExclusionTests.pollableWorktreesDiscriminatesScratchFromRegular`'s
-/// pattern of testing the extracted pure function instead of live view
-/// behavior. Exercises `AppState.scratchSectionVisible` in isolation — no
-/// SwiftUI render, no `@EnvironmentObject` — so an inverted or dropped gate
-/// fails this test immediately.
+/// Direct, falsifiable proof of the sidebar's Scratch-section gate, testing the
+/// extracted pure function instead of live view behavior. Exercises
+/// `AppState.scratchSectionVisible` in isolation — no SwiftUI render, no
+/// `@EnvironmentObject` — so an inverted or dropped gate fails this test
+/// immediately.
 @MainActor
 @Suite("scratchSectionVisible gate")
 struct ScratchSectionVisibleTests {

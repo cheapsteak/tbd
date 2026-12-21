@@ -229,7 +229,7 @@ because `listLocal` does not return one.
 
 PR polling is the one local-only subsystem a remote lane genuinely wants back:
 a lane carries a PR badge like any other row. It is fenced anyway, because
-everything below `pollableWorktrees` is keyed on the worktree's **path** —
+everything below the poll's row list is keyed on the worktree's **path** —
 `branchFacts` runs `git` inside the directory and caches its answer under that
 path, and `PRStatusManager` runs `gh` there. Pointed at a remote row, all of it
 operates on a directory that does not exist.

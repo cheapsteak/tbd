@@ -1514,8 +1514,8 @@ the coordinator's location guard becomes a branch into the same remote path the
 manual gesture takes, and the rail participates under the per-worktree opt-in it
 already has. A cloud lane is reachable by it — PR polling is keyed on the branch
 and runs `git` and `gh` in the repository's own checkout, so a remote row carries
-a PR badge like any other (`RPCRouter.pollableWorktrees`,
-`Sources/TBDDaemon/Server/RPCRouter.swift`:946) — and once its provider
+a PR badge like any other (`RPCRouter.pollBranch`,
+`Sources/TBDDaemon/Server/RPCRouter.swift`) — and once its provider
 declares `archive`, nothing will decline on cloud's behalf.
 
 **The arming gesture is therefore the whole of what stands between a merged PR

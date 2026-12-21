@@ -117,7 +117,7 @@ struct PRPollLegsHarness {
 
     /// Every active worktree row, in the shape a pass hands `runDiscoveryLeg`.
     func activeWorktrees() async throws -> [Worktree] {
-        RPCRouter.pollableWorktrees(try await db.worktrees.list(status: .active))
+        try await db.worktrees.list(status: .active)
     }
 
     /// The single `Worktree.prStatus` column for worktree `wt`.
@@ -144,6 +144,8 @@ actor PRPollLegsGH {
     private let responses: [Int: String]
     private let branchNodes: [String]
     private var queries: [String] = []
+    /// How many times `gh` was run at all, whatever it was asked.
+    private(set) var invocations = 0
 
     init(responses: [Int: String], branchNodes: [String] = []) {
         self.responses = responses
@@ -165,6 +167,7 @@ actor PRPollLegsGH {
     func allQueries() -> [String] { queries }
 
     func run(args: [String], repoPath: String) -> GHCommandResult? {
+        invocations += 1
         if args.first == "repo" {
             return GHCommandResult(stdout: #"{"nameWithOwner":"acme/acme-prod","#
                 + #""url":"https://github.com/acme/acme-prod"}"#)

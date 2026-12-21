@@ -136,6 +136,10 @@ Why these are the right shapes:
     its stored status becomes open, and from then on it is tracked on its tier.
   - **A new PR number.** It is bound like any newly discovered PR and tracked
     at once. The closed PR's binding stays, and no longer affects the schedule.
+
+  A row with no branch to query (a scratch space, or a remote lane that reports
+  no branch of its own) has its closed PR asked about by number instead, on the
+  same interval. That catches a reopened PR but not a replacement.
 - **Merged.** GitHub does not allow reopening a merged PR. Nothing can change.
   The PR leaves the schedule. Its cached status stays, so the status-bar chip,
   auto-archive, and auto-hibernate on merge keep working.

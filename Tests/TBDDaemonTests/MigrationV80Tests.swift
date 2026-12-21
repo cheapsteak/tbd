@@ -7,7 +7,7 @@ import GRDB
 /// `v80_clear_scratch_pr_observation` erases the PR attempt outcome recorded
 /// against scratch rows.
 ///
-/// The guard in `RPCRouter.isPollable` stops new ones being written, but it
+/// `RPCRouter.pollBranch` keeps a scratch row from being queried by branch, but it
 /// cannot reach the ones already on disk: the daemon re-hydrates them into
 /// `PRStatusManager` at every start, and the app seeds `prObservations` straight
 /// off the worktree row, so a scratch lane kept its unresolvable "?" badge
