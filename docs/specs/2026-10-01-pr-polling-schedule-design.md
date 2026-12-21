@@ -140,6 +140,12 @@ Why these are the right shapes:
   A row with no branch to query (a scratch space, or a remote lane that reports
   no branch of its own) has its closed PR asked about by number instead, on the
   same interval. That catches a reopened PR but not a replacement.
+
+  The schedule never asks about such a row when nothing is bound, or when a
+  bound PR has merged and none is open. Nothing would then replace an undetermined outcome
+  left on it, so each wake clears that outcome. The cached status and any
+  settled outcome stay. A remote lane is skipped on a wake that could not read
+  the session mirror, because its branch is then unknown rather than absent.
 - **Merged.** GitHub does not allow reopening a merged PR. Nothing can change.
   The PR leaves the schedule. Its cached status stays, so the status-bar chip,
   auto-archive, and auto-hibernate on merge keep working.

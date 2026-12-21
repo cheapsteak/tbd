@@ -147,6 +147,188 @@ struct PRPollScratchRowTests {
         #expect(try await h.db.worktrees.get(id: scratch)?.status == .active)
     }
 
+    // MARK: - An unresolved outcome does not outlive its cause
+
+    private static func unresolved(_ cause: String) -> PRObservation {
+        PRObservation(outcome: .undetermined(cause: cause), observedAt: Date(timeIntervalSinceNow: -3600))
+    }
+
+    /// Persists outcomes as `Daemon` wires it, so a test can read the column.
+    private static func persistObservations(_ h: PRPollLegsHarness) async {
+        let db = h.db
+        await h.prManager.setOnObservationPersist { id, observation in
+            try? await db.worktrees.setPRObservation(id: id, observation: observation)
+        }
+    }
+
+    /// What each driver does on a tick with nothing due: the fixed poller runs
+    /// its whole pass, and the scheduler only reads the facts.
+    private static func idleTick(_ pass: Pass, _ h: PRPollLegsHarness) async throws {
+        switch pass {
+        case .fixed: try await h.router.runPollPass()
+        case .scheduled: _ = try #require(await h.router.pollScheduleFacts())
+        }
+    }
+
+    @Test("untracking a scratch row's unreadable PR clears the unknown status, on disk too",
+          arguments: Pass.allCases)
+    func untrackingClearsUndetermined(_ pass: Pass) async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [:])
+        await Self.persistObservations(h)
+        let scratch = try await Self.addScratch(to: h, number: 7, state: .pending)
+        let failed = PRObservation.Outcome.undetermined(cause: PRUndeterminedCause.queryFailed)
+
+        await h.router.runScheduledPass(PRPollDue(discover: [], track: [h.key(7)]))
+        // Still bound: the outcome is about a PR the row holds, so it stands.
+        try await Self.idleTick(pass, h)
+        #expect(await h.prManager.observation(for: scratch)?.outcome == failed)
+        #expect(try await h.db.worktrees.get(id: scratch)?.prObservation?.outcome == failed)
+
+        let binding = try #require(try await h.db.prBindings.list(worktreeID: scratch).first)
+        _ = try await h.db.prBindings.tombstone(binding, insertIfMissing: false)
+        try await Self.idleTick(pass, h)
+
+        #expect(await h.prManager.observation(for: scratch) == nil)
+        #expect(try await h.db.worktrees.get(id: scratch)?.prObservation == nil)
+    }
+
+    /// The wake clears exactly the rows the schedule does not cover. One merged
+    /// PR ends discovery, so a closed PR beside it is not asked about either.
+    /// Closed PRs alone are asked about once the row is active, so an idle row
+    /// keeps its outcome too.
+    @Test("the wake drops a scratch row's unresolved outcome only when the schedule never asks about it",
+          arguments: [
+            ([PRMergeableState.merged], true),
+            ([.merged, .closed], true),
+            ([.closed], false),
+            ([.merged, .pending], false)
+          ] as [([PRMergeableState], Bool)])
+    func wakeClearsUncoveredRows(_ states: [PRMergeableState], cleared: Bool) async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [:])
+        let scratch = try await Self.addScratch(to: h)
+        for (index, state) in states.enumerated() {
+            let number = 7 + index
+            let url = "https://github.com/acme/acme-prod/pull/\(number)"
+            _ = try await h.db.prBindings.upsert(PRBinding(
+                worktreeID: scratch, owner: "acme", repo: "acme-prod", number: number, url: url,
+                status: PRStatus(number: number, url: url, state: state), source: .hook))
+        }
+        let failed = Self.unresolved(PRUndeterminedCause.queryFailed)
+        await h.prManager.hydrateObservations([scratch: failed])
+
+        _ = try #require(await h.router.pollScheduleFacts())
+        #expect(await h.prManager.observation(for: scratch) == (cleared ? nil : failed))
+
+        // Active, the row holds a schedule item exactly when it was kept.
+        await h.router.activityLedger.recordSelection(worktreeID: scratch, at: Date())
+        let facts = try #require(await h.router.pollScheduleFacts())
+        #expect(await h.prManager.observation(for: scratch) == (cleared ? nil : failed))
+        var schedule = PRPollSchedule()
+        schedule.reconcile(facts, now: Date())
+        #expect(schedule.loads().isEmpty == cleared)
+    }
+
+    /// The refusal is seeded as startup hydration leaves it, so this covers one
+    /// recorded before a restart as well.
+    @Test("a fixed pass that reads a scratch row's PR again retracts a credential refusal")
+    func fixedPassRetractsAuthFailure() async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [7: "MERGEABLE_CLEAN"])
+        await Self.persistObservations(h)
+        let scratch = try await Self.addScratch(to: h, number: 7, state: .pending)
+        let refusal = Self.unresolved(PRUndeterminedCause.forgeAuthFailed(host: "git.acme.example"))
+        await h.prManager.hydrateObservations([scratch: refusal])
+
+        try await h.router.runPollPass()
+
+        #expect(await h.prManager.observation(for: scratch)?.outcome == .observed)
+        #expect(try await h.db.worktrees.get(id: scratch)?.prObservation?.outcome == .observed)
+        #expect(await h.prManager.allStatuses()[scratch]?.state == .mergeable)
+    }
+
+    @Test("a fixed pass that still cannot read a scratch row's PR keeps the refusal")
+    func fixedPassKeepsAuthFailureUntilRead() async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [:])
+        let scratch = try await Self.addScratch(to: h, number: 7, state: .pending)
+        let refusal = Self.unresolved(PRUndeterminedCause.forgeAuthFailed(host: "git.acme.example"))
+        await h.prManager.hydrateObservations([scratch: refusal])
+
+        try await h.router.runPollPass()
+
+        #expect(await h.prManager.observation(for: scratch) == refusal)
+    }
+
+    /// A branch-matched row's outcome belongs to the branch query. With nothing
+    /// bound, an unresolved one stands until that query runs again.
+    @Test("a branch-matched row with nothing bound keeps its unresolved outcome")
+    func branchMatchedRowKeepsUndetermined() async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [:], worktreeCount: 1)
+        let failed = Self.unresolved(PRUndeterminedCause.queryFailed)
+        await h.prManager.hydrateObservations([h.worktreeID(0): failed])
+
+        _ = try #require(await h.router.pollScheduleFacts())
+
+        #expect(await h.prManager.observation(for: h.worktreeID(0)) == failed)
+    }
+
+    /// The branch query finds no PR here while the binding refresh reads one, so
+    /// the outcome shows which of the two wrote it.
+    @Test("a fixed pass leaves a bound branch-matched row the branch query's answer")
+    func branchMatchedRowKeepsBranchAnswer() async throws {
+        let h = try await PRPollLegsHarness.make(
+            bindings: [(wt: 0, number: 7, state: .pending)], responses: [7: "MERGEABLE_CLEAN"])
+
+        try await h.router.runPollPass()
+
+        #expect(try await h.bindingState(wt: 0, number: 7) == .mergeable)
+        let observation = try #require(await h.prManager.observation(for: h.worktreeID(0)))
+        #expect(observation.outcome == PRObservation.Outcome.none)
+        #expect(await h.prManager.allStatuses()[h.worktreeID(0)] == nil)
+    }
+
+    /// With no mirror row the lane reports no live branch, as during a gap in
+    /// its provider's listing. What an earlier branch match learned still stands.
+    @Test("a remote lane that loses its live branch keeps its cached status and outcome",
+          arguments: Pass.allCases)
+    func laneWithoutLiveBranchKeepsStatus(_ pass: Pass) async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [:])
+        let lane = try await h.db.worktrees.createRemote(
+            repoID: h.repoID, name: "lane", branch: "main", provider: "agentbox", sessionID: "s-a")
+        let status = PRStatus(
+            number: 7, url: "https://github.com/acme/acme-prod/pull/7", state: .mergeable)
+        let observed = PRObservation(outcome: .observed, observedAt: Date(timeIntervalSinceNow: -3600))
+        await h.prManager.hydrate([lane.id: status])
+        await h.prManager.hydrateObservations([lane.id: observed])
+
+        try await Self.idleTick(pass, h)
+
+        #expect(await h.prManager.allStatuses()[lane.id] == status)
+        #expect(await h.prManager.observation(for: lane.id) == observed)
+    }
+
+    /// A lane with a readable mirror and no live branch is asked about by nobody.
+    /// With the mirror unreadable its branch is unknown, so its outcome stands;
+    /// a scratch row never had a branch, so the mirror does not matter to it.
+    @Test("an unbound lane's unresolved outcome is dropped only when the mirror was read",
+          arguments: Pass.allCases, [true, false])
+    func unreadableMirrorKeepsLaneOutcome(_ pass: Pass, mirrorReadable: Bool) async throws {
+        let h = try await PRPollLegsHarness.make(bindings: [], responses: [:])
+        let scratch = try await Self.addScratch(to: h)
+        let lane = try await h.db.worktrees.createRemote(
+            repoID: h.repoID, name: "lane", branch: "main", provider: "agentbox", sessionID: "s-a")
+        let failed = Self.unresolved(PRUndeterminedCause.queryFailed)
+        await h.prManager.hydrateObservations([scratch: failed, lane.id: failed])
+        if !mirrorReadable {
+            try await h.db.writerForTests.write { conn in
+                try conn.execute(sql: "DROP TABLE remote_session")
+            }
+        }
+
+        try await Self.idleTick(pass, h)
+
+        #expect(await h.prManager.observation(for: lane.id) == (mirrorReadable ? nil : failed))
+        #expect(await h.prManager.observation(for: scratch) == nil)
+    }
+
     /// A scratch folder can be deleted under its row. `gh` cannot launch in a
     /// missing directory, and one directory serves every row's refresh.
     @Test("gh runs in the first bindings-only directory that exists")
