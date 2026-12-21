@@ -20,8 +20,13 @@ project's worktree pollutes both contexts.
 - Agent-driven promotion: when a scratch project takes shape, Claude moves it
   to a permanent location and registers it as a real TBD repo
   (move-on-promote). No promotion UI.
-- Scratch spaces are excluded from all repo-driven behavior (PR polling,
-  reconcile, merge flows) **by construction**, not by remembered guards.
+- Scratch spaces are excluded from all repo-driven behavior (PR discovery by
+  branch, reconcile, merge flows) **by construction**, not by remembered
+  guards. A PR bound to a scratch space, as when the space's folder is itself a
+  git checkout and a session runs `gh pr create` there, is still refreshed by
+  number, so its status shows. Its merge never archives or hibernates the space.
+  A PR from a clone in a subfolder of a space that is not a checkout never
+  binds, because the bind resolves the repo from the space's own folder.
 
 ## Non-goals
 
@@ -226,7 +231,8 @@ Per the gated-branch rule (a test per branch of any new toggle):
   unaffected.
 - `terminal.create` on a nil-repo worktree: default profile resolved,
   global-only env scopes, scratch prompt layer present, repo layer absent.
-- PR poller and reconcile provably never touch scratch rows.
+- The PR poller never matches a scratch row by branch, and makes no `gh` call
+  for one with no PR bound. Reconcile provably never touches scratch rows.
 - `repo.add` rejects paths under the scratch dir.
 - `scratch promote`: happy path (move + repo.add + promoted marker), and
   no-git failure leaves everything untouched.

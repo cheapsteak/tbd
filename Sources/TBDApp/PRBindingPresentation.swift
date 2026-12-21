@@ -160,7 +160,8 @@ enum PRBindingPresentation {
     /// surfaces that use it: the status bar's `+N` menu is opened from beside
     /// the chips themselves, and a multi-PR worktree can show a chip reading
     /// "In merge queue" next to a row that used to say only "Checks pending"
-    /// for the very same PR.
+    /// for the very same PR. A PR whose status has never been read says so
+    /// (`PRStatusPresentation.unobservedDescription`), as its chip does.
     ///
     /// A row describes ONE binding, so it takes the per-binding wording rule
     /// rather than the neutral aggregate one: `refLabel` reads the forge from
@@ -169,10 +170,11 @@ enum PRBindingPresentation {
     /// this row's subject is `!412`.
     static func menuRows(_ bindings: [PRBinding]) -> [MenuRow] {
         bindings.map { binding in
-            var parts = [binding.refLabel]
-            if let status = binding.status {
-                parts.append(PRStatusPresentation.stateDescription(for: status))
-            }
+            var parts = [
+                binding.refLabel,
+                binding.status.map { PRStatusPresentation.stateDescription(for: $0) }
+                    ?? PRStatusPresentation.unobservedDescription,
+            ]
             if let branch = binding.headBranch {
                 parts.append(branch)
             }

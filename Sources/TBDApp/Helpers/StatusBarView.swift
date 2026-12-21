@@ -197,7 +197,8 @@ struct StatusBarView: View {
         /// nil only when nothing has been observed. `state` and `reason` both
         /// come from `binding.status`, so they are absent together — and a chip
         /// with no status carries no `mergeQueuePosition` either, so nothing is
-        /// left unsaid by returning nil on that branch.
+        /// left unsaid by returning nil on that branch. The surfaces say
+        /// `PRStatusPresentation.unobservedDescription` in its place.
         ///
         /// It keeps the default interpunct even on the path that ends up spoken
         /// (`openLabel`, which is this chip's `.help` AND its
@@ -219,8 +220,8 @@ struct StatusBarView: View {
         /// from a cached `Worktree.prStatus` has none). The hover overlay then
         /// leads with the reference and state rather than a placeholder.
         let title: String?
-        /// When `state` was read. nil = never, which the overlay says out loud
-        /// rather than passing the cached state off as current.
+        /// When `state` was read. nil = no time on record, which the overlay
+        /// says out loud rather than passing the cached state off as current.
         let observedAt: Date?
         /// The worktree's last poll attempt, carried whole rather than as a
         /// rendered clause so the overlay composes its warning through the same
@@ -394,9 +395,9 @@ struct StatusBarView: View {
     /// pointer. Without a title the card falls back to naming the request and
     /// its state in one line, so it never opens on an empty slot.
     ///
-    /// Everything but the number is optional and degrades by *omission*: a
-    /// synthetic chip has no title, a never-polled binding has no state, and
-    /// an empty `()` may appear for neither.
+    /// A synthetic chip has no title, and a never-polled binding has no state:
+    /// the first degrades by omission, and the second reads
+    /// `PR#412 (Status not known yet)`. An empty `()` may appear for neither.
     nonisolated static func chipHeadline(_ chip: PRChip) -> String {
         if let title = chipTitle(chip) { return title }
         let reference = "\(chip.forge.refNoun)\(chip.label)"
@@ -405,8 +406,8 @@ struct StatusBarView: View {
     }
 
     /// The line under a titled chip's headline: `PR#412 · Checks failing`, or
-    /// the bare `PR#412` when no state has been observed — never a dangling
-    /// separator.
+    /// `PR#412 · Status not known yet` when no state has been observed — never
+    /// a dangling separator.
     ///
     /// The noun is the chip's own `forge.refNoun`, and `refNoun` rather than
     /// `refLabel` because it is glued to the number the chip is *already
@@ -432,8 +433,10 @@ struct StatusBarView: View {
     /// The status's own words when it has any, composed by the very function
     /// the overflow menu composes its rows with —
     /// including the queue clause a queued PR leads with. See
-    /// `PRStatusPresentation.stateDescription`.
+    /// `PRStatusPresentation.stateDescription`. A chip whose status has never
+    /// been read says that instead.
     private nonisolated static func chipState(_ chip: PRChip) -> String? {
+        guard chip.state != nil else { return PRStatusPresentation.unobservedDescription }
         guard let state = chip.stateDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
               !state.isEmpty else { return nil }
         return state
@@ -453,12 +456,17 @@ struct StatusBarView: View {
     /// The caution under a chip's overlay, or nil when the reading is fresh and
     /// the last attempt to reconfirm it did not fail.
     ///
-    /// Shown when the reading is older than `chipStaleAfter`, was never
-    /// observed at all, or the worktree's last poll came back undetermined. In
-    /// every one of those cases it is the full `PRFreshness.clauses` sentence —
-    /// age first, then the undetermined clause — so the caveat always carries
-    /// the age it qualifies and reads exactly as the sidebar words it.
+    /// Shown when the reading is older than `chipStaleAfter`, carries no time,
+    /// or the worktree's last poll came back undetermined. In every one of
+    /// those cases it is the full `PRFreshness.clauses` sentence — age first,
+    /// then the undetermined clause — so the caveat always carries the age it
+    /// qualifies and reads exactly as the sidebar words it.
+    ///
+    /// A chip with no state has no reading to qualify, and the line above
+    /// already says its status is not known, so an age here would claim a check
+    /// that never happened. It shows the undetermined clause alone, if any.
     nonisolated static func chipFreshnessWarning(_ chip: PRChip, now: Date) -> String? {
+        guard chip.state != nil else { return PRFreshness.undeterminedClause(chip.observation) }
         let isStale = chip.observedAt.map { now.timeIntervalSince($0) >= Self.chipStaleAfter } ?? true
         let isUnresolved = PRFreshness.undeterminedClause(chip.observation) != nil
         guard isStale || isUnresolved else { return nil }
@@ -483,8 +491,7 @@ struct StatusBarView: View {
     /// and, for a queued PR, would announce the pending wording the bus glyph
     /// under the pointer flatly contradicts.
     nonisolated static func openLabel(_ chip: PRChip) -> String {
-        guard let state = chip.stateDescription else { return "Open \(chip.refLabel)" }
-        return "Open \(chip.refLabel) — \(state)"
+        "Open \(chip.refLabel) — \(chip.stateDescription ?? PRStatusPresentation.unobservedDescription)"
     }
 
     /// What the leading icon slot's tooltip says, and therefore what clicking it
@@ -520,6 +527,18 @@ struct StatusBarView: View {
     /// unpinned.
     nonisolated static func iconSlotSide(for chip: PRChip) -> CGFloat {
         chip.mergeQueuePosition == nil ? 9 : PRStatusPresentation.busSide
+    }
+
+    /// How a chip's resting status dot is drawn: filled in its state's colour,
+    /// or a hollow ring while no status has been read. The ring keeps "not known
+    /// yet" from looking like a draft, whose filled dot is the same grey.
+    nonisolated enum ChipDot: Equatable {
+        case filled(PRMergeableState)
+        case hollow
+    }
+
+    nonisolated static func chipDot(for chip: PRChip) -> ChipDot {
+        chip.state.map(ChipDot.filled) ?? .hollow
     }
 
     /// What the bar says when the selected worktree is armed to archive itself
@@ -853,12 +872,17 @@ private struct PRChipView: View {
     /// position is faithful rather than lossy: this is reached only on the
     /// non-queued branch, and `make(for:)` reads nothing but `state` once
     /// `mergeQueuePosition` is nil.
-    private var dotColor: Color {
-        guard let state = chip.state,
-              let presentation = PRStatusPresentation.make(
-                for: PRStatus(number: 0, url: "", state: state)
-              ) else { return .secondary }
-        return presentation.color
+    private func dotColor(_ state: PRMergeableState) -> Color {
+        PRStatusPresentation.make(for: PRStatus(number: 0, url: "", state: state))?.color ?? .secondary
+    }
+
+    /// The status dot, or the ring that stands in for it (`StatusBarView.ChipDot`).
+    /// `strokeBorder` draws inside the shape, so both are 6pt across.
+    @ViewBuilder private var statusDot: some View {
+        switch StatusBarView.chipDot(for: chip) {
+        case .filled(let state): Circle().fill(dotColor(state))
+        case .hollow: Circle().strokeBorder(Color.secondary, lineWidth: 1)
+        }
     }
 
     var body: some View {
@@ -950,8 +974,7 @@ private struct PRChipView: View {
                     .resizable()
                     .scaledToFit()
             } else {
-                Circle()
-                    .fill(dotColor)
+                statusDot
                     .frame(width: 6, height: 6)
             }
         }

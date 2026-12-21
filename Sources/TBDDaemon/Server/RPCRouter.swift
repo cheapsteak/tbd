@@ -1280,7 +1280,7 @@ public final class RPCRouter: Sendable {
         // and the trigger dedupes the fan-out within the pass it is told about.
         await mergeTrigger?.beginPollPass()
         // Fetch fresh PR data for all active worktrees before returning the cache.
-        let worktrees = Self.pollableWorktrees(try await db.worktrees.list(status: .active))
+        let worktrees = try await db.worktrees.list(status: .active)
         let discovery = try await runDiscoveryLeg(worktrees, forceBranchMatch: false)
         // A bindings-only row still counts as polled: its bound PRs refresh by
         // number. The `gh` directory falls back to a bindings-only row's so a
@@ -1288,7 +1288,7 @@ public final class RPCRouter: Sendable {
         // own cwd.
         await refreshBindingStatuses(
             polled: discovery.infos, bindingsOnly: discovery.bindingsOnlyIDs,
-            repoPath: discovery.infos.first?.worktreePath ?? discovery.bindingsOnlyFirstPath)
+            repoPath: discovery.infos.first?.worktreePath ?? discovery.bindingsOnlyDirectory)
         await pruneAfterPass(infos: discovery.infos,
                              activeIDs: Set(discovery.infos.map(\.id)).union(discovery.bindingsOnlyIDs))
     }
@@ -1299,8 +1299,8 @@ public final class RPCRouter: Sendable {
     /// whole fleet. See `lastFullPrune`.
     static let scheduledFullPruneInterval: TimeInterval = 3600
 
-    /// The facts the PR schedule is rebuilt from on every wake: each pollable
-    /// active row, whether it is active, whether it has a branch discovery can
+    /// The facts the PR schedule is rebuilt from on every wake: each row in the
+    /// active fleet, whether it is active, whether it has a branch discovery can
     /// match on, and its live bindings with their stored states.
     ///
     /// Activity comes from the session rows' activity column, which the agents'
@@ -1314,7 +1314,7 @@ public final class RPCRouter: Sendable {
     /// rebuild the whole fleet as due at once.
     func pollScheduleFacts() async -> [PRPollWorktreeFacts]? {
         do {
-            let worktrees = Self.pollableWorktrees(try await db.worktrees.list(status: .active))
+            let worktrees = try await db.worktrees.list(status: .active)
             let bindings = try await db.prBindings.listAll().filter { !$0.detached }
             let terminals = try await db.terminals.list()
             let repos = try await db.repos.list()
@@ -1369,7 +1369,7 @@ public final class RPCRouter: Sendable {
         // Open the pass before anything can observe a merge, as `runPollPass`
         // does and for the same reason.
         await mergeTrigger?.beginPollPass()
-        let worktrees = Self.pollableWorktrees(try await db.worktrees.list(status: .active))
+        let worktrees = try await db.worktrees.list(status: .active)
         var track = due.track
 
         if !due.discover.isEmpty {
@@ -1386,6 +1386,9 @@ public final class RPCRouter: Sendable {
             // that pass's two edges, as `runPollPass` does. Left to the next
             // wake, a new pass window would let `evaluate` fan out again.
             track.formUnion(discovery.newlyBound)
+            // A bindings-only row in discovery holds a closed PR and has no
+            // branch to query, so that PR is asked about by number.
+            track.formUnion(await closedKeys(among: discovery.bindingsOnlyIDs))
             track.formUnion(await reopenedClosedKeys(among: Set(discovered.map(\.id)),
                                                      observedSince: passStartedAt))
         }
@@ -1399,7 +1402,7 @@ public final class RPCRouter: Sendable {
             let trackStartedAt = now()
             let report = await refreshBindingStatuses(
                 polled: plan.matched, bindingsOnly: Set(plan.bindingsOnly.map(\.id)),
-                repoPath: plan.matched.first?.worktreePath ?? plan.bindingsOnly.first?.worktreePath,
+                repoPath: plan.matched.first?.worktreePath ?? plan.bindingsOnlyDirectory,
                 onlyKeys: track)
             // A tracked worktree never reaches `fetchAll`, which is where the
             // fixed poller keeps each worktree's observation and cached status
@@ -1416,7 +1419,7 @@ public final class RPCRouter: Sendable {
             }
         }
 
-        // `activeIDs` is the whole pollable fleet, never the due subset: a row
+        // `activeIDs` is the whole active fleet, never the due subset: a row
         // that was not due this round still holds its PR facts.
         let activeIDs = Set(worktrees.map(\.id))
         let current = now()
@@ -1471,13 +1474,21 @@ public final class RPCRouter: Sendable {
         return keys
     }
 
+    /// The keys of the closed bindings on `worktreeIDs`.
+    private func closedKeys(among worktreeIDs: Set<UUID>) async -> Set<PRPollKey> {
+        guard !worktreeIDs.isEmpty, let live = try? await db.prBindings.listAll() else { return [] }
+        return Set(live.filter {
+            !$0.detached && worktreeIDs.contains($0.worktreeID) && $0.status?.state == .closed
+        }.map { PRPollKey($0) })
+    }
+
     /// What one discovery leg composed and matched: the rows matched by branch
-    /// (`infos`), and the rows polled for their bindings alone, with the first
-    /// such row's working directory as a `gh` fallback.
+    /// (`infos`), and the rows polled for their bindings alone, with such a
+    /// row's working directory as a `gh` fallback (`PollPlan.bindingsOnlyDirectory`).
     struct DiscoveryLegResult {
         let infos: [PRStatusManager.PollWorktree]
         let bindingsOnlyIDs: Set<UUID>
-        let bindingsOnlyFirstPath: String?
+        let bindingsOnlyDirectory: String?
         /// The keys of the bindings this leg created — branch matches and
         /// provenance seeds whose `bind` answered `.bound`. A key that was
         /// already bound is not here.
@@ -1534,14 +1545,14 @@ public final class RPCRouter: Sendable {
         }
         newlyBound.formUnion(await seedProvenanceBindings(worktrees))
         return DiscoveryLegResult(infos: infos, bindingsOnlyIDs: bindingsOnlyIDs,
-                                  bindingsOnlyFirstPath: plan.bindingsOnly.first?.worktreePath,
+                                  bindingsOnlyDirectory: plan.bindingsOnlyDirectory,
                                   newlyBound: newlyBound)
     }
 
     /// The end of a poll pass: drop what the fleet no longer holds.
     ///
     /// `activeIDs` is every row still in the fleet — a scheduler passes the
-    /// full pollable set here, never the subset that was due, or a row merely
+    /// full active set here, never the subset that was due, or a row merely
     /// not due this round would lose its facts.
     func pruneAfterPass(infos: [PRStatusManager.PollWorktree], activeIDs: Set<UUID>) async {
         // Prune at the END so we never drop an entry this pass just populated,
@@ -1607,9 +1618,11 @@ public final class RPCRouter: Sendable {
     /// already live.
     ///
     /// `bindingsOnly` names the polled rows that had no branch to match on this
-    /// pass (a remote row without a valid live branch). Their bindings refresh
-    /// like any other; with no poll entry, the merge rule judges them against
-    /// no branch candidates, so its ownership arm fails closed for that pass.
+    /// pass (a scratch row, or a remote row without a valid live branch). Their
+    /// bindings refresh like any other; with no poll entry, the merge rule
+    /// judges them against no branch candidates and no provenance number, so its
+    /// ownership arm fails closed for that pass. A scratch row never has an
+    /// entry, so a merge never archives or hibernates it.
     ///
     /// `onlyKeys` narrows what is *asked*, never what is *judged*. Nil asks
     /// about every binding, as a full poll pass does. A set asks about only
@@ -1790,17 +1803,17 @@ public final class RPCRouter: Sendable {
         observed.status != binding.status
     }
 
-    /// Test seam: one binding refresh over every pollable row, as a full pass
+    /// Test seam: one binding refresh over every active row, as a full pass
     /// composes it, narrowed by `onlyKeys`. Skips discovery and pruning, so a
     /// test sees exactly what the refresh leg asks and writes.
     func refreshBindingStatusesForTests(onlyKeys: Set<PRPollKey>?) async {
         guard let rows = try? await db.worktrees.list(status: .active),
               let repos = try? await db.repos.list() else { return }
         let mirrorMeta = Self.mirrorMetaByOrigin((try? await db.remoteSessions.list()) ?? [])
-        let plan = await pollEntries(Self.pollableWorktrees(rows), repos: repos, mirrorMeta: mirrorMeta)
+        let plan = await pollEntries(rows, repos: repos, mirrorMeta: mirrorMeta)
         await refreshBindingStatuses(
             polled: plan.matched, bindingsOnly: Set(plan.bindingsOnly.map(\.id)),
-            repoPath: plan.matched.first?.worktreePath ?? plan.bindingsOnly.first?.worktreePath,
+            repoPath: plan.matched.first?.worktreePath ?? plan.bindingsOnlyDirectory,
             onlyKeys: onlyKeys)
     }
 
@@ -1837,8 +1850,7 @@ public final class RPCRouter: Sendable {
     /// merge whose archive failed would never re-fire. A worktree whose worst
     /// binding is merged simply keeps its previous column value.
     ///
-    /// Pure and static so the rule is unit-testable without git/gh machinery,
-    /// like `pollableWorktrees`.
+    /// Pure and static so the rule is unit-testable without git/gh machinery.
     static func worktreePRStatusUpdates(
         _ bindings: [PRBinding]
     ) -> [(worktreeID: UUID, status: PRStatus)] {
@@ -1882,37 +1894,6 @@ public final class RPCRouter: Sendable {
             await git.pushBranchName(worktreePath: worktreePath, branch: branch)
         }
         return (upstream, push)
-    }
-
-    /// Scratch spaces are repo-less and have no PR — exclude them so the
-    /// poller only queries real checkouts (worktrees may span multiple repos;
-    /// by-number lookups scope to each worktree's own repo). Pulled out
-    /// as a pure function (rather than inlined `.filter` in `computePRList`)
-    /// so it's directly unit-testable without spinning up git/gh machinery.
-    ///
-    /// Remote rows ARE pollable: a lane carries a PR badge like any other row.
-    /// Everything downstream is keyed on the *branch*, and the directory it runs
-    /// in comes from `pollWorkingDirectory` — the repo's own checkout for a
-    /// remote row — so no caller ever sees the synthetic `remote://` path.
-    static func pollableWorktrees(_ worktrees: [Worktree]) -> [Worktree] {
-        worktrees.filter(isPollable)
-    }
-
-    /// Whether one row is asked about at all. The single predicate behind BOTH
-    /// the sweep's enumeration and `pr.refresh`, because the two disagreeing is
-    /// itself the bug: a scratch row the sweep skips forever used to be queried
-    /// the moment it was selected, the query failed in a directory that is not a
-    /// checkout, and the failure was recorded as `.undetermined`, which every PR
-    /// surface renders as "PR status unknown" for a row that cannot have a pull
-    /// request. Then the next sweep's `prManager.retain(active:)` evicted the
-    /// observation again, so the indicator blinked on select and off ~30s later.
-    ///
-    /// A scratch row is repo-less and branch-less by construction, so "no pull
-    /// request applies here" is settled knowledge and the right answer is to make
-    /// no attempt at all: not `.none` (which claims the forge answered), and not
-    /// `.undetermined` (which claims someone tried and could not tell).
-    static func isPollable(_ worktree: Worktree) -> Bool {
-        !worktree.isScratch
     }
 
     /// The directory this row's poll runs `git` and `gh` in, or nil when there
@@ -1972,7 +1953,7 @@ public final class RPCRouter: Sendable {
     }
 
     /// Compose one poll pass's input: the branch facts and working directory
-    /// each pollable row is judged on.
+    /// each row is judged on.
     ///
     /// Split out of `computePRList` so a test can assert what the poll *is*
     /// given a set of rows, rather than inferring it from whatever `gh` was
@@ -1986,7 +1967,8 @@ public final class RPCRouter: Sendable {
     /// stored branch, and a remote row's LIVE branch from `mirrorMeta` (keyed by
     /// the row's provider and session). A remote row with no valid live branch,
     /// or whose live branch is its repo's default branch, is not matched by
-    /// branch at all; it lands in `bindingsOnly`, so its bindings still refresh.
+    /// branch at all, and neither is a scratch row; each lands in
+    /// `bindingsOnly`, so its bindings still refresh.
     func pollEntries(
         _ worktrees: [Worktree], repos: [Repo], mirrorMeta: [WorktreeOrigin: [String: String]]
     ) async -> PollPlan {
@@ -2067,6 +2049,16 @@ public final class RPCRouter: Sendable {
     struct PollPlan {
         var matched: [PRStatusManager.PollWorktree] = []
         var bindingsOnly: [(id: UUID, worktreePath: String)] = []
+
+        /// A bindings-only row's directory to run `gh` in when no row was
+        /// matched by branch. The first one that exists on disk: a scratch
+        /// space's folder can be deleted under its row, and a launch in a
+        /// missing directory would fail the refresh of every other row's
+        /// bindings too.
+        var bindingsOnlyDirectory: String? {
+            (bindingsOnly.first { FileManager.default.fileExists(atPath: $0.worktreePath) }
+                ?? bindingsOnly.first)?.worktreePath
+        }
     }
 
     /// Which branch a row is matched on. A remote row reads the LATEST
@@ -2082,8 +2074,16 @@ public final class RPCRouter: Sendable {
     /// record's stored value (`Repo.defaultBranch`), read with the rows rather
     /// than asked of the forge each poll; nil (repo unknown) compares equal to
     /// nothing. Local rows are unaffected.
+    ///
+    /// A scratch row (no repo) is always bindings-only. It records no branch, so
+    /// there is nothing to match, but its folder can itself be a checkout whose
+    /// `gh pr create` bound a PR to it, and that PR is refreshed by number. With
+    /// nothing bound the row costs no `gh` call and gets no observation: not
+    /// `.none` (which claims the forge answered), and not `.undetermined` (which
+    /// claims someone tried and could not tell).
     static func pollBranch(for worktree: Worktree, mirrorMeta: [String: String]?,
                            defaultBranch: String?) -> PollBranchChoice {
+        guard !worktree.isScratch else { return .bindingsOnly }
         switch worktree.location {
         case .local:
             return .match(worktree.branch)
@@ -2143,16 +2143,9 @@ public final class RPCRouter: Sendable {
             // from `.none` and `.undetermined` and must not be dressed as either.
             return try RPCResponse(result: PRRefreshResult(status: nil, observation: nil))
         }
-        // The same predicate the sweep enumerates through. A scratch row is not
-        // polled, so it must not be refreshed either: no attempt is made, and
-        // "no attempt" is reported rather than a failure invented by asking a
-        // question that has no answer here.
-        guard Self.isPollable(wt) else {
-            return try RPCResponse(result: PRRefreshResult(status: nil, observation: nil))
-        }
         // The app sends this on selection, so it is the PR schedule's
-        // "the user is looking at this worktree" signal. Only a pollable row
-        // is stamped: an unpolled one has no schedule item to make due.
+        // "the user is looking at this worktree" signal. A scratch row is
+        // stamped like any other: its bindings are schedule items.
         await activityLedger.recordSelection(worktreeID: wt.id, at: now())
         var repo: Repo?
         if let repoID = wt.repoID {
@@ -2164,9 +2157,10 @@ public final class RPCRouter: Sendable {
         }
         // The branch the poll matches this row on, chosen by the same rule: a
         // remote row's live branch from its mirror row, never its stored one.
-        // A remote row with no valid live branch, or on its repo's default
-        // branch, gets "no attempt", like a scratch row — its bindings still
-        // refresh on the poll.
+        // A scratch row, and a remote row with no valid live branch or on its
+        // repo's default branch, gets "no attempt": asking would query a branch
+        // that does not exist and record the failure as `.undetermined`. Its
+        // bindings still refresh on the poll.
         var mirrorMeta: [String: String]?
         if case .remote(let provider, let sessionID) = wt.location {
             mirrorMeta = (try? await db.remoteSessions.row(provider: provider, sessionID: sessionID))?

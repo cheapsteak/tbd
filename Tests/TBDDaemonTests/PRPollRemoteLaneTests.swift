@@ -92,6 +92,15 @@ struct PRPollRemoteLaneTests {
                                      defaultBranch: "main") == .match("tbd/local"))
     }
 
+    @Test("a scratch row is bindings-only, whatever branch a mirror names")
+    func scratchRowIsBindingsOnly() {
+        let scratch = Worktree(repoID: nil, name: "s", displayName: "s", branch: "",
+                               path: "/tmp/scratch", tmuxServer: "tbd-scratch")
+        #expect(RPCRouter.pollBranch(for: scratch, mirrorMeta: nil, defaultBranch: nil) == .bindingsOnly)
+        #expect(RPCRouter.pollBranch(for: scratch, mirrorMeta: ["branch": "tbd/x"],
+                                     defaultBranch: nil) == .bindingsOnly)
+    }
+
     /// A landed lane is `.local` with its origin retained, so the mirror still
     /// has a row for its session. It is a local worktree now.
     @Test("a landed lane polls on its local stored branch, not the mirror's live one")
@@ -111,24 +120,6 @@ struct PRPollRemoteLaneTests {
         let byOrigin = RPCRouter.mirrorMetaByOrigin(try await db.remoteSessions.list())
         #expect(byOrigin[WorktreeOrigin(provider: "agentbox", sessionID: "s-a")] == ["branch": "tbd/a"])
         #expect(byOrigin[WorktreeOrigin(provider: "agentbox", sessionID: "s-b")] == nil)
-    }
-
-    // MARK: - Which rows are pollable
-
-    /// The fence that this change removes. A remote lane survives
-    /// `pollableWorktrees`; a scratch row still does not, because it is repo-less
-    /// and has no PR to poll for at all.
-    @Test("pollableWorktrees keeps remote lanes and still drops scratch rows")
-    func pollableKeepsRemoteDropsScratch() {
-        let repoID = UUID()
-        let local = Self.localRow(repoID: repoID, branch: "tbd/local", path: "/tmp/local")
-        let remote = Self.remoteRow(repoID: repoID, branch: "tbd/lane", sessionID: "s-1")
-        let scratch = Worktree(repoID: nil, name: "s", displayName: "s", branch: "",
-                               path: "/tmp/scratch", tmuxServer: "tbd-scratch")
-
-        let pollable = RPCRouter.pollableWorktrees([local, remote, scratch])
-
-        #expect(pollable.map(\.id) == [local.id, remote.id])
     }
 
     // MARK: - Where a row's poll runs
@@ -226,17 +217,18 @@ struct PRPollRemoteLaneTests {
             path: tempDir.appendingPathComponent("scratch").path, tmuxServer: "tbd-scratch")
 
         let router = Self.makeRouter(db: db, gh: nil)
-        let rows = RPCRouter.pollableWorktrees(try await db.worktrees.list(status: .active))
+        let rows = try await db.worktrees.list(status: .active)
         let plan = await router.pollEntries(
             rows, repos: try await db.repos.list(),
             mirrorMeta: RPCRouter.mirrorMetaByOrigin(try await db.remoteSessions.list()))
         let entries = plan.matched
 
-        #expect(!rows.contains { $0.id == scratch.id })
         #expect(entries.count == 3)
         #expect(!entries.contains { $0.id == laneC.id })
-        #expect(plan.bindingsOnly.map(\.id) == [laneC.id])
-        #expect(plan.bindingsOnly.first?.worktreePath == repoDir.path)
+        // A scratch row is polled for its bindings alone, in its own folder.
+        #expect(Set(plan.bindingsOnly.map(\.id)) == [laneC.id, scratch.id])
+        #expect(plan.bindingsOnly.first { $0.id == laneC.id }?.worktreePath == repoDir.path)
+        #expect(plan.bindingsOnly.first { $0.id == scratch.id }?.worktreePath == scratch.localPath)
         let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
 
         // The local row is untouched by the change: its own checkout, its own branch.
@@ -285,7 +277,7 @@ struct PRPollRemoteLaneTests {
 
         let router = Self.makeRouter(db: db, gh: nil)
         let plan = await router.pollEntries(
-            RPCRouter.pollableWorktrees(try await db.worktrees.list(status: .active)),
+            try await db.worktrees.list(status: .active),
             repos: try await db.repos.list(),
             mirrorMeta: RPCRouter.mirrorMetaByOrigin(try await db.remoteSessions.list()))
         let byID = Dictionary(uniqueKeysWithValues: plan.matched.map { ($0.id, $0) })
@@ -328,7 +320,7 @@ struct PRPollRemoteLaneTests {
 
         let router = Self.makeRouter(db: db, gh: nil)
         let plan = await router.pollEntries(
-            RPCRouter.pollableWorktrees(try await db.worktrees.list(status: .active)),
+            try await db.worktrees.list(status: .active),
             repos: [repo], mirrorMeta: [:])
 
         #expect(plan.matched.first { $0.id == local.id }?.upstreamBranch == "main")
@@ -356,7 +348,7 @@ struct PRPollRemoteLaneTests {
 
         let router = Self.makeRouter(db: db, gh: nil)
         let plan = await router.pollEntries(
-            RPCRouter.pollableWorktrees(try await db.worktrees.list(status: .active)),
+            try await db.worktrees.list(status: .active),
             repos: try await db.repos.list(),
             mirrorMeta: RPCRouter.mirrorMetaByOrigin(try await db.remoteSessions.list()))
         let byID = Dictionary(uniqueKeysWithValues: plan.matched.map { ($0.id, $0) })
@@ -431,7 +423,7 @@ struct PRPollRemoteLaneTests {
 
         let router = Self.makeRouter(db: db, gh: nil)
         let plan = await router.pollEntries(
-            RPCRouter.pollableWorktrees(try await db.worktrees.list(status: .active)),
+            try await db.worktrees.list(status: .active),
             repos: try await db.repos.list(),
             mirrorMeta: RPCRouter.mirrorMetaByOrigin(try await db.remoteSessions.list()))
 

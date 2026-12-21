@@ -237,29 +237,31 @@ struct StatusBarViewChipsTests {
         #expect(card.rows.isEmpty)
     }
 
-    @Test("a chip with no observed state names only its number, on either line")
+    @Test("a chip with no observed state says its status is not known yet, on either line")
     func overlayWithoutState() {
         let titled = StatusBarView.chipHoverCard(
             chip(state: nil, title: "Relay the GitHub event"), now: Self.now)
         #expect(titled.title == "Relay the GitHub event")
-        #expect(titled.titleCaption == "PR#412")
+        #expect(titled.titleCaption == "PR#412 · Status not known yet")
 
         let bare = StatusBarView.chipHoverCard(chip(state: nil, title: nil), now: Self.now)
-        #expect(bare.title == "PR#412")
+        #expect(bare.title == "PR#412 (Status not known yet)")
         #expect(bare.titleCaption == nil)
     }
 
-    /// Every part but the number is optional, and an absent one is *omitted*
-    /// rather than filled: no empty `()`, and no dangling ` · `.
+    /// A missing title is omitted and a missing state is named: no empty `()`,
+    /// and no dangling ` · `.
     @Test("the title and reference lines degrade to whichever facts were observed")
-    func headlineDegradesByOmission() {
+    func headlineDegrades() {
         let state = PRMergeableState.merged.displayReason
         #expect(StatusBarView.chipHeadline(chip(state: .merged, title: "Relay the GitHub event"))
                 == "Relay the GitHub event")
         #expect(StatusBarView.chipHeadline(chip(state: .merged, title: nil)) == "PR#412 (\(state))")
-        #expect(StatusBarView.chipHeadline(chip(state: nil, title: nil)) == "PR#412")
+        #expect(StatusBarView.chipHeadline(chip(state: nil, title: nil))
+                == "PR#412 (\(PRStatusPresentation.unobservedDescription))")
         #expect(StatusBarView.chipReference(chip(state: .merged)) == "PR#412 · \(state)")
-        #expect(StatusBarView.chipReference(chip(state: nil)) == "PR#412")
+        #expect(StatusBarView.chipReference(chip(state: nil))
+                == "PR#412 · \(PRStatusPresentation.unobservedDescription)")
         for line in [StatusBarView.chipHeadline(chip(state: nil, title: nil)),
                      StatusBarView.chipHeadline(chip(state: .merged, title: nil)),
                      StatusBarView.chipReference(chip(state: nil)),
@@ -273,7 +275,7 @@ struct StatusBarViewChipsTests {
     @Test("a whitespace-only title counts as absent")
     func overlayBlankTitle() {
         let card = StatusBarView.chipHoverCard(chip(state: nil, title: "   \n"))
-        #expect(card.title == "PR#412")
+        #expect(card.title == "PR#412 (\(PRStatusPresentation.unobservedDescription))")
         #expect(card.titleCaption == nil)
     }
 
@@ -333,9 +335,24 @@ struct StatusBarViewChipsTests {
         #expect(StatusBarView.chipStaleAfter == 300)
     }
 
-    @Test("a chip with no observed status says the age is unknown")
-    func neverObservedSaysSo() {
-        let card = StatusBarView.chipHoverCard(chip(state: nil, observedAt: nil), now: Self.now)
+    /// "Last checked at an unknown time" would claim a check that never
+    /// happened, so a chip with no status carries no age, only the reason the
+    /// last attempt failed when there is one.
+    @Test("a chip with no observed status claims no check, and still names a failed attempt")
+    func neverObservedClaimsNoCheck() {
+        #expect(StatusBarView.chipHoverCard(chip(state: nil), now: Self.now).rows.isEmpty)
+
+        let failed = StatusBarView.prChips([binding(412, nil)], observation: PRObservation(
+            outcome: .undetermined(cause: "gh unauthenticated"), observedAt: Self.now)).chips[0]
+        let card = StatusBarView.chipHoverCard(failed, now: Self.now)
+        #expect(card.rows.map(\.value) == ["last check did not resolve (gh unauthenticated)"])
+        #expect(card.rows.first?.tint == .caution)
+    }
+
+    @Test("a status with no recorded check time says the age is unknown")
+    func unstampedStatusSaysSo() {
+        let card = StatusBarView.chipHoverCard(
+            chip(state: .mergeable, observedAt: nil), now: Self.now)
         #expect(card.rows.first?.value == "last checked at an unknown time")
         #expect(card.rows.first?.value
                 == PRFreshness.checkedLabel(observedAt: nil, now: Self.now))
@@ -383,11 +400,25 @@ struct StatusBarViewChipsTests {
         #expect(label != StatusBarView.openLabel(chip()))
     }
 
-    @Test("the open target names the state when there is one, and doesn't invent one when there isn't")
+    @Test("the open target names the state, or says it is not known yet")
     func openLabelCarriesState() {
         #expect(StatusBarView.openLabel(chip(state: .checksFailed))
                 == "Open PR #412 — \(PRMergeableState.checksFailed.displayReason)")
-        #expect(StatusBarView.openLabel(chip(state: nil)) == "Open PR #412")
+        #expect(StatusBarView.openLabel(chip(state: nil))
+                == "Open PR #412 — Status not known yet")
+    }
+
+    /// A draft's dot is the same grey the ring is drawn in, so the shape is
+    /// what tells "draft" from "not known yet".
+    @Test("a chip with no status draws a hollow ring, and every known state a filled dot")
+    func onlyAnUnknownStatusIsHollow() {
+        #expect(StatusBarView.chipDot(for: chip(state: nil)) == .hollow)
+        let known: [PRMergeableState] = [
+            .pending, .blocked, .changesRequested, .checksFailed, .draft, .mergeable, .merged, .closed,
+        ]
+        for state in known {
+            #expect(StatusBarView.chipDot(for: chip(state: state)) == .filled(state))
+        }
     }
 
     /// The icon slot draws a status dot at rest and an xmark while hovered, and
@@ -569,9 +600,6 @@ struct StatusBarViewChipsTests {
             == "Open PR #412 — \(PRMergeableState.checksFailed.displayReason)")
         #expect(StatusBarView.chipReference(plain).contains("merge queue") == false)
         #expect(StatusBarView.openLabel(plain).contains("merge queue") == false)
-        // A chip with no status at all still says only what it observed.
-        #expect(StatusBarView.chipHeadline(chip(state: nil)) == "PR#412")
-        #expect(StatusBarView.openLabel(chip(state: nil)) == "Open PR #412")
     }
 
     // MARK: - Forge vocabulary
@@ -591,8 +619,10 @@ struct StatusBarViewChipsTests {
 
         // Every degradation arm carries the noun too: a chip with neither state
         // nor title is the shortest line there is, and still not a "PR".
-        #expect(StatusBarView.chipHeadline(gitlabChip(state: nil)) == "MR#412")
-        #expect(StatusBarView.chipReference(gitlabChip(state: nil)) == "MR#412")
+        #expect(StatusBarView.chipHeadline(gitlabChip(state: nil))
+                == "MR#412 (\(PRStatusPresentation.unobservedDescription))")
+        #expect(StatusBarView.chipReference(gitlabChip(state: nil))
+                == "MR#412 · \(PRStatusPresentation.unobservedDescription)")
     }
 
     @Test("a GitLab chip's card says MR, never PR")

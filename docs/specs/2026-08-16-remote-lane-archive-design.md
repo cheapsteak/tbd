@@ -45,7 +45,7 @@ unfenced one.
 
 The merged-transition rail reaches remote lanes today, so its refusal is load
 bearing rather than theoretical: PR polling was re-keyed on the branch when
-adoption shipped, and `pollableWorktrees` admits remote rows so a lane carries a
+adoption shipped, and the poll covers remote rows, so a lane carries a
 PR badge like any other.
 
 ## Archive

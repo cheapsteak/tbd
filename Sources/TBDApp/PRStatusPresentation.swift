@@ -292,6 +292,10 @@ struct PRStatusPresentation: Equatable {
         return "\(queued)\(separator)\(reason)"
     }
 
+    /// What stands in for that sentence when a bound PR's status has never been
+    /// read, so the surface says so instead of naming the PR alone.
+    static let unobservedDescription = "Status not known yet"
+
     /// The same sentence for a caller holding a whole `PRStatus`. `reason`
     /// falls back to the state's generic words exactly as each render site did
     /// before this was shared, so nothing changes for an unqueued PR.

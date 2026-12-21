@@ -323,6 +323,12 @@ struct PRBindingPresentationTests {
         #expect(PRBindingPresentation.menuRows(bindings).map(\.number) == [30, 10, 20])
     }
 
+    @Test("a menu row for a PR never observed says its status is not known yet")
+    func menuRowUnobserved() {
+        #expect(PRBindingPresentation.menuRows([unobserved(8)])[0].title
+                == "PR #8  Status not known yet")
+    }
+
     @Test("a menu row carries number, reason and branch")
     func menuRowContent() {
         var b = binding(412, .checksFailed)

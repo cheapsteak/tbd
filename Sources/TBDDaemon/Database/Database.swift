@@ -1602,14 +1602,14 @@ public final class TBDDatabase: Sendable {
         }
 
         // Clear the PR attempt outcome recorded against scratch rows. A scratch
-        // row (`repoID IS NULL`) has no repo, no branch, and a path that is not a
-        // checkout, so the poll skips it. `pr.refresh` queried it anyway on
+        // row (`repoID IS NULL`) has no repo, no branch, and a path that need not be a
+        // checkout, so no PR can be matched to it by branch. `pr.refresh` queried it anyway on
         // select, failed in that directory, and wrote `.undetermined` to the row.
         // Every PR surface renders that as "PR status unknown", so a scratch lane
         // grew a `?` badge it can never resolve.
         //
-        // `RPCRouter.isPollable` now gates both paths, so no row can acquire one
-        // again, but the recorded ones outlive the guard, and by two separate
+        // `RPCRouter.pollBranch` keeps every path from querying a scratch row by
+        // branch, but the recorded ones outlive that rule, and by two separate
         // readers: the daemon re-hydrates them into `PRStatusManager` at every
         // start, and the app seeds `prObservations` straight off the worktree row.
         // Both read the column, so the column is where the fix has to land.
