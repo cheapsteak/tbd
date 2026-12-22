@@ -444,10 +444,11 @@ public final class RPCRouter: Sendable {
     let processTableReader: @Sendable () -> ProcessTableSnapshot?
 
     /// Behavior seam for the handlers that wait: an attach's bound, the
-    /// session restore's gap between batches, the PR poll schedule. A
-    /// `Duration` is behavior, so this is the `Clock` seam rather than the
-    /// `now` date seam beside it, and it is existential (`any Clock<Duration>`)
-    /// for the reason every other subsystem here holds one that way — a generic
+    /// session restore's gap between batches, the PR poll schedule, the
+    /// turn-end transcript catch-up. A `Duration` is behavior, so this is
+    /// the `Clock` seam rather than the `now` date seam beside it, and it is
+    /// existential (`any Clock<Duration>`) for the reason every other
+    /// subsystem here holds one that way — a generic
     /// parameter would infect the `Sendable` conformances the router already
     /// carries.
     let clock: any Clock<Duration>
