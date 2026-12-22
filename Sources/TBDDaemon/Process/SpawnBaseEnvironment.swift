@@ -163,6 +163,11 @@ enum SpawnBaseEnvironment {
         "TMUX_PANE",
     ]
 
+    /// Claude Code's own switch for its "This session belongs to another
+    /// account" dialog: `1` turns the dialog off. Declared here, below the
+    /// `Claude` layer that sets it, because the scrub names it too.
+    static let claudeAccountDialogVariable = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
+
     /// The variables an operator setting adds to every Claude session TBD
     /// starts (`ClaudeLaunchSettings.processEnvironment`). A daemon restarted
     /// from such a session inherits them. Passed on, they would reach shell and
@@ -175,7 +180,7 @@ enum SpawnBaseEnvironment {
     /// shell reads that file again, and TBD's env overrides are merged on top
     /// of this base.
     static let claudeLaunchSettingExports: Set<String> = [
-        ClaudeLaunchSettings.accountDialogVariable,
+        claudeAccountDialogVariable,
     ]
 
     /// The names that describe whatever launched the daemon rather than the

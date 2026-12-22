@@ -1993,7 +1993,8 @@ public struct Config: Codable, Sendable, Equatable {
     /// Whether a Claude session resumed under another account continues
     /// without Claude Code's "This session belongs to another account" dialog:
     /// on, every Claude session TBD starts gets
-    /// `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`; off, TBD adds nothing. Resolved as
+    /// `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, whether the user or TBD picked
+    /// the account; off, TBD adds nothing and Claude Code asks. Resolved as
     /// `claude_cross_account_resume_enabled ?? Config.claudeCrossAccountResumeEnabledDefault`.
     /// Every Claude spawn path reads it when it builds the session's
     /// environment, so a change applies at a session's next start or resume.

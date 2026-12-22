@@ -30,14 +30,15 @@ private let logger = Logger(subsystem: "com.tbd.daemon", category: "claude-launc
 struct ClaudeLaunchSettings: Equatable, Sendable {
     /// Claude Code's own switch for its "This session belongs to another
     /// account" dialog: `1` turns the dialog off.
-    static let accountDialogVariable = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
+    static let accountDialogVariable = SpawnBaseEnvironment.claudeAccountDialogVariable
 
     /// Whether both Claude branches carry `--dangerously-skip-permissions`.
     let skipPermissions: Bool
     /// Whether both Claude branches carry `--chrome`.
     let chrome: Bool
     /// Whether the session's environment turns Claude Code's account dialog
-    /// off, so a resume under another account continues without asking.
+    /// off, so a resume under another account continues without asking, whether
+    /// the user or TBD picked that account.
     let crossAccountResume: Bool
 
     init(skipPermissions: Bool, chrome: Bool, crossAccountResume: Bool) {

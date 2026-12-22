@@ -197,7 +197,8 @@ struct DaemonFlagSettingsTests {
         let help = GeneralSettingsTab.claudeCrossAccountResumeHelp
         #expect(help.contains(
             "conversation, including files Claude read, is shared with the new account without a prompt"))
-        #expect(help.contains("Off: TBD adds nothing, and Claude asks"))
+        #expect(help.contains("picked by you or by TBD"))
+        #expect(help.contains("Off: Claude asks."))
         #expect(help.contains("applies from the next start"))
         #expect(help.contains("On by default."))
     }

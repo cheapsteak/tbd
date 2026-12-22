@@ -628,12 +628,10 @@ struct GeneralSettingsTab: View {
     }
 
     static let claudeCrossAccountResumeHelp =
-        "On: when you switch a Claude session to a profile on another account, it continues there "
+        "On: a Claude session that resumes on another account, picked by you or by TBD, continues "
         + "without Claude's \u{201C}This session belongs to another account\u{201D} prompt. The "
         + "conversation, including files Claude read, is shared with the new account without a "
-        + "prompt. The first reply may be slower and use more tokens. Off: TBD adds nothing, and "
-        + "Claude asks. A change applies from the next start; running sessions keep what they "
-        + "started with. On by default."
+        + "prompt. Off: Claude asks. A change applies from the next start. On by default."
 
     /// Pre-accept Claude's folder-trust dialog for the worktrees of registered
     /// repos. Reads the persisted flag from `daemon.capabilities` and writes via

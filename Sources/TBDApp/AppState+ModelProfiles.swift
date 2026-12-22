@@ -417,9 +417,9 @@ extension AppState {
             try await claudeCrossAccountResumeSetter(enabled)
             await refreshDaemonCapabilities()
         } catch {
-            logger.error("Failed to set Claude account switching: \(error, privacy: .public)")
+            logger.error("Failed to set the Claude account prompt: \(error, privacy: .public)")
             showAlert(
-                "Failed to set Claude account switching: \(error.localizedDescription)", isError: true)
+                "Failed to set the Claude account prompt: \(error.localizedDescription)", isError: true)
         }
     }
 
