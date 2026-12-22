@@ -1220,5 +1220,201 @@ JSON
   rm -rf "$root"
 }
 
+# --- a rail that cannot read its answer holds the worktree back ----------------
+# A rail that reads "I could not find out" as "no" lets the reaper delete a
+# worktree that is in use. The cases below break one read at a time and expect
+# the worktree to be held back, with one warning that names it.
+
+# held|free: what rail $1 says about the worktree $2.
+_rail_says() { if "$1" "$2" 2>/dev/null; then echo held; else echo free; fi; }
+
+# Rail $1 holds back $2, and says so in exactly one warning that names it.
+_assert_holds_back() { # label rail worktree
+  local out
+  assert_eq "$2 holds back $1" held "$(_rail_says "$2" "$3")"
+  out="$("$2" "$3" 2>&1 >/dev/null)"
+  assert_eq "$2 warns once about $1" 1 "$(grep -c '^WARNING: ' <<<"$out")"
+  assert_contains "$2 names the worktree in the warning" "$out" "$3"
+}
+
+test_git_rails_hold_back_a_worktree_git_cannot_read() {
+  local d rail; d="$(mktmpd)"
+  printf 'gitdir: /nonexistent-dir-for-tests/gone\n' > "$d/.git"   # its repo is gone
+  for rail in reclaim_opted_out is_worktree_locked is_dirty; do
+    _assert_holds_back "an unreadable git worktree" "$rail" "$d"
+  done
+  rm -rf "$d"
+}
+
+test_git_rails_let_a_folder_that_is_not_a_git_worktree_pass() {
+  local d rail where; d="$(mktmpd)"
+  for rail in reclaim_opted_out is_worktree_locked is_dirty; do
+    for where in "$d" "$d/missing"; do
+      assert_eq "$rail passes a non-git path" free "$(_rail_says "$rail" "$where")"
+      assert_eq "$rail does not warn about a non-git path" "" "$("$rail" "$where" 2>&1)"
+    done
+  done
+  rm -rf "$d"
+}
+
+test_ps_rails_hold_back_when_ps_fails() {
+  local rail RECLAIM_PS_CMD='exit 1'
+  for rail in has_live_binary has_active_build; do
+    _assert_holds_back "a worktree when ps fails" "$rail" "/Users/x/tbd/worktrees/tbd/w1"
+  done
+}
+
+# git status exits 0 when it could not open a folder, and leaves the files in it
+# out of its answer, so neither its exit status nor its stdout shows the gap.
+test_is_dirty_holds_back_when_git_reads_only_part_of_the_tree() {
+  local d; d="$(mktmpd)"
+  git init -q "$d"
+  mkdir "$d/closed"; : > "$d/closed/new"; chmod 000 "$d/closed"
+  _assert_holds_back "a tree git read only in part" is_dirty "$d"
+  chmod 700 "$d/closed"
+  rm -rf "$d"
+}
+
+# canon_path always prints something when it runs, so nothing means it did not.
+test_path_rails_hold_back_when_the_real_path_is_unknown() {
+  local d; d="$(mktmpd)"
+  (
+    FAIL=0
+    canon_path() { :; }
+    LIVE_CWDS=/Users/x/elsewhere
+    RECLAIM_PS_CMD="$NO_PS"
+    for rail in is_worktree_locked has_live_binary is_live_cwd; do
+      _assert_holds_back "a worktree with no real path" "$rail" "$d"
+    done
+    exit "$FAIL"
+  ) || FAIL=1
+  rm -rf "$d"
+}
+
+# /bin/bash is named in every case from here on. On macOS it is bash 3.2, the
+# one launchd runs, and a `bash` from PATH may be a newer one without its faults.
+
+# bash 3.2 feeds `<<<` from a temp file. When that file cannot be written (a full
+# disk, stood in for here by a file size limit of 0) the loop reading it never
+# runs, which must not pass for a loop that ran and found nothing.
+test_rails_hold_back_when_a_here_string_cannot_be_written() {
+  local d out; d="$(mktmpd)"
+  : > "$d/.git"   # a git worktree, so its lock is worth asking about
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  out="$(/bin/bash -c '
+    source "$1"; wt="$2"
+    RECLAIM_PS_CMD="echo 901 $wt/.build/debug/TBDDaemon"
+    RECLAIM_WORKTREE_LIST_CMD="printf \"worktree %s\nlocked\n\" $wt"
+    LIVE_CWDS="$(canon_path "$wt")"
+    trap "" XFSZ; ulimit -f 0
+    for rail in has_live_binary is_worktree_locked is_live_cwd; do
+      if "$rail" "$wt" 2>/dev/null; then echo "$rail held"; else echo "$rail free"; fi
+    done' _ "$HERE/reclaim-build.sh" "$d")"
+  assert_eq "no rail reads an unwritable here-string as a no" \
+    $'has_live_binary held\nis_worktree_locked held\nis_live_cwd held' "$out"
+  rm -rf "$d"
+}
+
+# One run checks more worktrees than it may have files open, so a descriptor
+# left behind per worktree runs it dry before it reaches the last one.
+test_main_checks_more_worktrees_than_the_open_file_limit() {
+  local root i; root="$(mktmpd)"; local now=2000000000
+  local a="$root/last"
+  _mk_worktree "$a" "$now" 200000 200000
+  local j="$root/wt.json"
+  {
+    printf '['
+    for ((i = 0; i < 40; i++)); do printf '{"path":"%s/missing-%s","status":"active"},' "$root" "$i"; done
+    printf '{"path":"%s","status":"active"}]' "$a"
+  } > "$j"
+  local out
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  out="$(RECLAIM_NOW=$now RECLAIM_WT_JSON="$j" RECLAIM_REPO_ROOTS="$root" RECLAIM_PS_CMD="$NO_PS" RECLAIM_LSOF_CMD="$LSOF_NO_MATCH" \
+    /bin/bash -c 'ulimit -n 32; exec /bin/bash "$1" --dry-run' _ "$HERE/reclaim-build.sh" 2>&1)"
+  assert_contains "the worktree past the open-file limit is planned" "$out" "PLAN tier2 $a"
+  assert_missing  "the run never runs out of open files" "$out" "Too many open files"
+  rm -rf "$root"
+}
+
+# Start the script with only N descriptors free, for N from "nothing works" to
+# "everything works". In between, some reads fail and others do not, and at no
+# step may a worktree that is in use be planned. The dirt sits six folders down,
+# because git needs one descriptor per level to reach it and quietly reports a
+# clean tree when it runs out.
+test_main_never_plans_a_worktree_in_use_when_open_files_run_short() {
+  local root d free; root="$(mktmpd)"; local now=2000000000
+  local dirty="$root/dirty" clean="$root/clean"
+  local used="$root/.claude/worktrees/agent-used" idle="$root/.claude/worktrees/agent-idle"
+  for d in "$dirty" "$clean"; do
+    git init -q "$d"
+    _mk_worktree "$d" "$now" 200000 200000
+    mkdir -p "$d/.git/info"; printf '/.build\n/Package.swift\n' > "$d/.git/info/exclude"
+  done
+  mkdir -p "$dirty/a/b/c/d/e/f"; : > "$dirty/a/b/c/d/e/f/new"
+  # Not git worktrees, so the git rails let both pass and the idle clock alone
+  # tells them apart.
+  for d in "$used" "$idle"; do
+    mkdir -p "$d"
+    : > "$d/package.json"; touch_age "$d/package.json" "$now" 200000
+    _mk_install_dir "$d" "$now" 200000 node_modules
+  done
+  : > "$used/main.js"; touch_age "$used/main.js" "$now" 60
+  local j="$root/wt.json"
+  printf '[{"path":"%s","status":"active"},{"path":"%s","status":"active"}]' "$dirty" "$clean" > "$j"
+  local out="" hits="" wrong=""
+  for free in 0 1 2 3 4 5 6 7 8 10 12 20; do
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    out="$(RECLAIM_NOW=$now RECLAIM_WT_JSON="$j" RECLAIM_REPO_ROOTS="$root" RECLAIM_PS_CMD="$NO_PS" RECLAIM_LSOF_CMD="$LSOF_NO_MATCH" \
+      /bin/bash -c '
+        ulimit -n 64
+        for ((fd = 3; fd < 64 - $1; fd++)); do eval "exec $fd</dev/null"; done
+        exec /bin/bash "$2" --dry-run' _ "$free" "$HERE/reclaim-build.sh" 2>&1)"
+    hits="$(grep -E "^PLAN [a-z0-9]+ ($dirty|$used)\$" <<<"$out" | sed "s|^|[$free free] |")"
+    wrong+="${hits:+$hits$'\n'}"
+  done
+  assert_eq "a worktree in use is never planned, however few files can be opened" "" "$wrong"
+  # The last step has room for everything, so the silence above is the rails' doing.
+  assert_contains "with room, the dirty worktree is seen as dirty" "$out" "SKIP dirty $dirty"
+  assert_contains "with room, the clean worktree is planned" "$out" "PLAN tier2 $clean"
+  assert_contains "with room, the idle agent worktree is planned" "$out" "PLAN installs $idle"
+  assert_missing  "with room, nothing warns" "$out" "WARNING"
+  rm -rf "$root"
+}
+
+# An eligible install always has its manifest beside it, so "no file found" means
+# the files could not be read, never that the worktree is idle.
+test_plan_installs_held_back_when_last_use_cannot_be_read() {
+  local d out; d="$(mktmpd)"; local now=2000000000
+  : > "$d/package.json"; touch_age "$d/package.json" "$now" 200000
+  _mk_install_dir "$d" "$now" 200000 node_modules
+  out="$(worktree_newest_mtime() { :; }; RECLAIM_NOW=$now RECLAIM_PS_CMD="$NO_PS" plan_worktree "$d" 0 agent 2>&1)"
+  assert_eq "unknown last use -> a warning and no plan" \
+    "WARNING: holding back $d: could not read when it was last used" "$out"
+  rm -rf "$d"
+}
+
+# The recency guard at reap time is all that stands between an install that is
+# still running and its deletion: planning reads the worktree's own files, which
+# an install does not touch.
+test_main_keeps_installs_whose_age_cannot_be_read() {
+  local root; root="$(mktmpd)"; local now=2000000000
+  local agent="$root/.claude/worktrees/agent-node"
+  mkdir -p "$agent" "$root/bin"
+  : > "$agent/package.json"; touch_age "$agent/package.json" "$now" 200000
+  _mk_install_dir "$agent" "$now" 0 node_modules
+  # A stat that fails for the install dir and works for everything else.
+  # shellcheck disable=SC2016 # expanded by the shim
+  printf '#!/bin/sh\ncase "$*" in *node_modules) exit 1 ;; esac\nexec /usr/bin/stat "$@"\n' > "$root/bin/stat"
+  chmod +x "$root/bin/stat"
+  local j="$root/wt.json"; printf '[]' > "$j"
+  local out
+  out="$(PATH="$root/bin:$PATH" RECLAIM_NOW=$now RECLAIM_WT_JSON="$j" RECLAIM_REPO_ROOTS="$root" RECLAIM_PS_CMD="$NO_PS" RECLAIM_LSOF_CMD="$LSOF_NO_MATCH" \
+    /bin/bash "$HERE/reclaim-build.sh" 2>&1)"
+  assert_contains "the installs were planned" "$out" "PLAN installs $agent"
+  assert_eq "installs of unknown age survive" "true" "$([[ -d "$agent/node_modules" ]] && echo true || echo false)"
+  assert_contains "and the run says why" "$out" "WARNING: "
+  rm -rf "$root"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 exit $FAIL

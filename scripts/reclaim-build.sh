@@ -26,11 +26,17 @@
 #   - never reap a target touched within RECLAIM_ACTIVE_GRACE (recency guard)
 #   - never reap a worktree with a running swift-* build process
 #
-# The live-process probe fails closed: when lsof cannot be resolved, or reports
-# no cwd at all, every worktree counts as live and the run reclaims nothing.
-# Every live process has a cwd, so an empty answer means a broken probe, never
-# an idle machine, and reading it as "nothing is live" would wave every
-# worktree past the rail that protects a running session.
+# The rails that ask git, ps or the file system fail closed: "could not find
+# out" does not count as "no".
+#   - A rail that cannot read its answer (git, ps or a path lookup failed, or the
+#     shell is out of open files) holds that worktree back and logs one WARNING
+#     saying what could not be read. The worktree gets that rail's usual SKIP
+#     label. When git cannot answer for a folder with no .git of its own, the git
+#     rails let it pass without a warning.
+#   - When lsof cannot be resolved, or reports no cwd at all, every worktree
+#     counts as live and the run reclaims nothing. Every live process has a cwd,
+#     so an empty answer means a broken probe, never an idle machine.
+#   - Installs whose idle time cannot be read are neither planned nor reaped.
 #
 # Test seams (env):
 #   RECLAIM_WT_JSON     file with `tbd worktree list --json` output (default: run the CLI)
@@ -105,6 +111,27 @@ _lsof_lines()    { if [[ -n "${RECLAIM_LSOF_CMD:-}" ]]; then eval "$RECLAIM_LSOF
 _lsof_available() { [[ -n "${RECLAIM_LSOF_CMD:-}" ]] || _lsof_bin >/dev/null; }
 _worktree_list_lines() { if [[ -n "${RECLAIM_WORKTREE_LIST_CMD:-}" ]]; then eval "$RECLAIM_WORKTREE_LIST_CMD"; else git -C "$1" worktree list --porcelain 2>/dev/null; fi; }
 
+# --- rails fail closed -------------------------------------------------------
+# bash 3.2 (macOS /bin/bash) hides a failed read. When it is out of open files,
+# `$(cmd)` gives an empty string with exit status 0, and a `<<<` loop whose temp
+# file cannot be written never runs. Both look like "nothing found". So the text
+# a rail reads ends in the line PROBE_END, and a rail answers "no" only when it
+# has seen that line.
+PROBE_END="reclaim-probe-end"
+
+# probe CMD [ARG...] -> CMD's output, then PROBE_END if CMD ran and exited 0.
+probe() { "$@" && printf '\n%s\n' "$PROBE_END"; }
+
+# hold_back WORKTREE WHAT -> logs that WHAT could not be read. Always exits 0,
+# which is a rail's "yes, skip this one": callers only ask `if rail; then skip`,
+# so any other status would let the worktree through.
+hold_back() { log "WARNING: holding back $1: could not read $2"; return 0; }
+
+# _git_status_lines WORKTREE -> porcelain status with git's own warnings mixed
+# in. git exits 0 after "could not open directory", with that folder's files
+# missing from its answer, so the warning is the only sign of the gap.
+_git_status_lines() { git -C "$1" status --porcelain 2>&1; }
+
 # --- helpers -----------------------------------------------------------------
 
 # canon_path PATH -> physical path (symlinks resolved, trailing slash dropped);
@@ -177,7 +204,8 @@ worktree_newest_mtime() {
 # (or a dsymutil step). The matcher lives in dsym-prune-lib.sh, which also uses
 # it to hold the dSYM prune off a link in progress.
 has_active_build() {
-  local lines; lines="$(_ps_lines)" || true
+  local lines; lines="$(probe _ps_lines)" || true
+  [[ "$lines" == *"$PROBE_END" ]] || { hold_back "$1" "the process list"; return 0; }
   printf '%s\n' "$lines" | build_procs_name "$1"
 }
 
@@ -198,12 +226,14 @@ live_cwds() {
 is_live_cwd() {
   local wt line
   wt="$(canon_path "${1%/}")"
+  [[ -n "$wt" ]] || { hold_back "$1" "its real path"; return 0; }
   [[ -n "${LIVE_CWDS:-}" ]] || return 1
   while IFS= read -r line; do
+    [[ "$line" == "$PROBE_END" ]] && return 1
     [[ -n "$line" ]] || continue
     [[ "$line" == "$wt" || "$line" == "$wt"/* ]] && return 0
-  done <<< "$LIVE_CWDS"
-  return 1
+  done <<< "$LIVE_CWDS"$'\n'"$PROBE_END"
+  hold_back "$1" "the list of live cwds"
 }
 
 # scan_live_cwds -> sets LIVE_CWDS, and LIVE_OK=1 only when the answer can be
@@ -231,43 +261,63 @@ scan_live_cwds() {
 # metacharacters, and a sibling worktree whose path merely shares a prefix must
 # never protect this one.
 has_live_binary() {
-  local wt raw lines cmd
+  local wt raw lines pid cmd
   raw="${1%/}"
   [[ -n "$raw" ]] || return 1
   wt="$(canon_path "$raw")"
-  lines="$(_ps_lines)" || true
-  [[ -n "$lines" ]] || return 1
-  while read -r _ cmd; do
+  [[ -n "$wt" ]] || { hold_back "$1" "its real path"; return 0; }
+  lines="$(probe _ps_lines)" || true
+  while read -r pid cmd; do
+    [[ "$pid" == "$PROBE_END" ]] && return 1
     [[ -n "$cmd" ]] || continue
     # Both spellings: a process's argv carries whatever path it was launched
     # with, which need not be the canonical one when the worktree is listed
     # through a symlink or an unnormalized path.
     [[ "$cmd" == "$wt"/.build/* || "$cmd" == "$raw"/.build/* ]] && return 0
   done <<< "$lines"
-  return 1
+  hold_back "$1" "the process list"
 }
 
-# is_dirty WORKTREE -> exit 0 if the worktree has uncommitted changes. A non-git
-# path yields no porcelain output and is treated as clean.
+# is_dirty WORKTREE -> exit 0 if the worktree has uncommitted changes, or if git
+# could not read all of it. When git cannot answer for a path with no .git of
+# its own, the path counts as clean.
 is_dirty() {
-  local wt="$1"
-  [[ -n "$(git -C "$wt" status --porcelain 2>/dev/null | head -1)" ]]
+  local wt="$1" out
+  out="$(probe _git_status_lines "$wt")" || true
+  [[ "$out" == $'\n'"$PROBE_END" ]] && return 1
+  # "XY path" is a change. Anything else is git saying what went wrong.
+  [[ "$out" == ??" "* ]] && return 0
+  [[ -e "$wt/.git" ]] || return 1
+  hold_back "$wt" "git status${out:+ (${out%%$'\n'*})}"
 }
 
 # is_worktree_locked WORKTREE -> exit 0 if git reports this worktree as locked.
 # Parses --porcelain output: each block starts with "worktree <path>", and a locked
 # worktree's block contains a line that is exactly "locked" or starts with "locked ".
-# Paths are canonicalized before comparing.
+# Paths are canonicalized before comparing. When git cannot answer for a path
+# with no .git of its own, the path counts as not locked.
+#
+# The list is read into a variable, never from `< <(...)`: bash 3.2 closes the
+# descriptor behind a process substitution only when control is back outside
+# every function. main() calls this once per worktree, so each call would leave
+# one open until the run has none left.
 is_worktree_locked() {
-  local target cur=""; target="$(canon_path "${1%/}")"
-  local line
+  local target lines line cur=""
+  target="$(canon_path "${1%/}")"
+  [[ -n "$target" ]] || { hold_back "$1" "its real path"; return 0; }
+  lines="$(probe _worktree_list_lines "$1")" || true
   while IFS= read -r line; do
     case "$line" in
-      "worktree "*) cur="$(canon_path "${line#worktree }")" ;;
-      "locked"|"locked "*) [[ "$cur" == "$target" ]] && return 0 ;;
+      "$PROBE_END") return 1 ;;
+      "worktree "*) cur="${line#worktree }" ;;
+      "locked"|"locked "*)
+        cur="$(canon_path "$cur")"
+        [[ -n "$cur" ]] || break
+        [[ "$cur" == "$target" ]] && return 0 ;;
     esac
-  done < <(_worktree_list_lines "$1")
-  return 1
+  done <<< "$lines"
+  [[ -e "$1/.git" ]] || return 1
+  hold_back "$1" "its git worktree lock"
 }
 
 # has_reclaimable WORKTREE -> exit 0 if the reaper can act on this worktree at
@@ -283,12 +333,18 @@ has_reclaimable() {
 # reclaim_opted_out WORKTREE -> exit 0 if opted out via marker file.
 # Per-worktree or per-repo opt-out marker makes the reaper skip it on EVERY
 # invocation path (launchd, restart.sh, manual), unlike TBD_SKIP_RECLAIM which
-# only gates restart.sh's background launch.
+# only gates restart.sh's background launch. A path that is not in a git repo has
+# no repo marker to look for.
 reclaim_opted_out() {
   local wt="$1" root
   [[ -e "$wt/$RECLAIM_OPTOUT_FILE" ]] && return 0
-  root="$(repo_root_for_worktree "$wt")" || return 1
-  [[ -n "$root" && -e "$root/$RECLAIM_OPTOUT_FILE" ]]
+  root="$(probe repo_root_for_worktree "$wt")" || true
+  if [[ "$root" != *"$PROBE_END" ]]; then
+    [[ -e "$wt/.git" ]] || return 1
+    hold_back "$wt" "its repo root"
+    return 0
+  fi
+  [[ -e "${root%%$'\n'*}/$RECLAIM_OPTOUT_FILE" ]]
 }
 
 # list_worktrees_tsv -> "<path>\t<liveSessions>\t<source>" for each active worktree
@@ -405,8 +461,12 @@ plan_worktree() {
   # mtime. Installs on TBD-managed worktrees are never reaped (they're never
   # orphaned, only idle, and idle-clock reaping would footgun daily-driver worktrees).
   if [[ "$source" == "agent" ]] && (( sessions == 0 )) && [[ -n "$(eligible_install_dirs "$wt")" ]]; then
+    # An eligible install has a manifest beside it, which is a file this clock
+    # counts, so an empty answer means the files could not be read.
     local act; act="$(worktree_newest_mtime "$wt")"
-    if [[ -z "$act" ]] || (( now - act >= t2 )); then
+    if [[ -z "$act" ]]; then
+      hold_back "$wt" "when it was last used"
+    elif (( now - act >= t2 )); then
       echo "PLAN installs $wt"; emitted=true
     fi
   fi
@@ -497,10 +557,12 @@ main() {
           local d newest_dir="" m
           while IFS= read -r d; do
             [[ -n "$d" ]] || continue
-            m="$(dir_mtime "$path/$d")"; [[ -n "$m" ]] || continue
+            m="$(dir_mtime "$path/$d")"
+            [[ -n "$m" ]] || { newest_dir=""; break; }
             if [[ -z "$newest_dir" ]] || (( m > newest_dir )); then newest_dir="$m"; fi
           done <<< "$elig"
-          if [[ -n "$newest_dir" ]] && (( $(_now) - newest_dir < RECLAIM_ACTIVE_GRACE )); then
+          if [[ -z "$newest_dir" ]]; then hold_back "$path" "the age of its installs"; continue; fi
+          if (( $(_now) - newest_dir < RECLAIM_ACTIVE_GRACE )); then
             log "skip (recently active installs): $path"; continue
           fi
           while IFS= read -r d; do
