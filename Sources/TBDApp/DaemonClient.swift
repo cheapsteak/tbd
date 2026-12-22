@@ -1515,6 +1515,16 @@ actor DaemonClient {
         )
     }
 
+    /// Persist whether a Claude session resumed under another account continues
+    /// without Claude Code's account dialog (default ON). Applies to each
+    /// Claude session's next start or resume.
+    func setClaudeCrossAccountResumeEnabled(_ enabled: Bool) async throws {
+        try await callVoidAsync(
+            method: RPCMethod.configSetClaudeCrossAccountResumeEnabled,
+            params: ConfigSetClaudeCrossAccountResumeParams(enabled: enabled)
+        )
+    }
+
     /// Set or clear a repo's free-form env overrides.
     func setRepoEnvOverrides(repoID: UUID, overrides: [String: String]) async throws {
         try await callVoidAsync(

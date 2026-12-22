@@ -621,6 +621,7 @@ import Testing
             "20261203203203_add_remote_session_exited_at",
             "20261209225555_config_claude_chrome_enabled",
             "20261210044049_config_claude_skip_permissions_enabled",
+            "20261222170000_config_claude_cross_account_resume_enabled",
         ]
         let expectedInline = ["20261101170100_side_panel_notes"]
         let found = try SQLMigrationLoader.bundled.get()

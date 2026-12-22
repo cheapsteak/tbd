@@ -472,6 +472,13 @@ public enum RPCMethod {
     /// path reads it when it builds the command. Reading needs no method of
     /// its own: `config.get` and `daemon.capabilities` carry the resolved value.
     public static let configSetClaudeSkipPermissionsEnabled = "config.setClaudeSkipPermissionsEnabled"
+    /// Whether a Claude session resumed under another account continues
+    /// without Claude Code's account dialog
+    /// (`claude_cross_account_resume_enabled`, default ON). Every Claude spawn
+    /// path reads it when it builds the session's environment. Reading needs no
+    /// method of its own: `config.get` and `daemon.capabilities` carry the
+    /// resolved value.
+    public static let configSetClaudeCrossAccountResumeEnabled = "config.setClaudeCrossAccountResumeEnabled"
     public static let gcList = "gc.list"
     public static let gcRestore = "gc.restore"
     public static let gcSweepNow = "gc.sweepNow"
@@ -3846,6 +3853,22 @@ public struct ConfigSetClaudeSkipPermissionsParams: Codable, Sendable {
     public init(enabled: Bool) { self.enabled = enabled }
 }
 
+/// Params for `config.setClaudeCrossAccountResumeEnabled` — whether TBD turns
+/// off Claude Code's "This session belongs to another account" dialog (default
+/// ON, design 2026-12-22). Off adds nothing. The change applies to each
+/// session's next start or resume; no daemon restart is needed.
+///
+/// Sending either value is an explicit gesture: the backing column is NULL
+/// until this verb writes to it, and a written value survives a later change
+/// to the shipped default.
+///
+/// Named without the method's trailing `Enabled`, which would pass the 40
+/// characters SwiftLint's `type_name` rule allows.
+public struct ConfigSetClaudeCrossAccountResumeParams: Codable, Sendable {
+    public let enabled: Bool
+    public init(enabled: Bool) { self.enabled = enabled }
+}
+
 /// Params for `config.setGCEnabled` — the orphan-GC master switch.
 public struct ConfigSetGCEnabledParams: Codable, Sendable {
     public var enabled: Bool
@@ -4492,6 +4515,15 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
     /// Assigned after construction rather than passed to the initializer, for
     /// the type-checker reason `profileBalancingEnabled` gives.
     public var claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault
+    /// Whether a Claude session resumed under another account continues
+    /// without Claude Code's account dialog
+    /// (`claude_cross_account_resume_enabled`). Default ON. Resolved through
+    /// `Config.claudeCrossAccountResumeEnabledDefault`; Settings reads the
+    /// toggle back from it.
+    ///
+    /// Assigned after construction rather than passed to the initializer, for
+    /// the type-checker reason `profileBalancingEnabled` gives.
+    public var claudeCrossAccountResumeEnabled: Bool = Config.claudeCrossAccountResumeEnabledDefault
 
     public init(autoCloseSetupEnabled: Bool = Config.autoCloseSetupDefault,
                 deliveryVerificationEnabled: Bool = false,
@@ -4622,6 +4654,11 @@ public struct DaemonCapabilitiesResult: Codable, Sendable {
         claudeSkipPermissionsEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .claudeSkipPermissionsEnabled)
             ?? Config.claudeSkipPermissionsEnabledDefault
+        // A daemon that does not send it knows nothing about the setting, so
+        // fall through to the shipped default.
+        claudeCrossAccountResumeEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .claudeCrossAccountResumeEnabled)
+            ?? Config.claudeCrossAccountResumeEnabledDefault
     }
 }
 

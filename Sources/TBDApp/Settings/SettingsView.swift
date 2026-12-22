@@ -222,6 +222,7 @@ struct GeneralSettingsTab: View {
             Section("Claude") {
                 claudeSkipPermissionsToggle
                 claudeChromeToggle
+                claudeCrossAccountResumeToggle
                 autoTrustWorktreesToggle
                 Toggle("Auto-resume Claude sessions when the usage limit resets",
                        isOn: Binding(
@@ -608,6 +609,29 @@ struct GeneralSettingsTab: View {
         + "with Claude in Chrome whichever profile it runs under. Off: TBD adds nothing, and each "
         + "profile's own \u{201C}Enabled by default\u{201D} Chrome setting decides. A change "
         + "applies from the next start; running sessions keep what they started with. On by default."
+
+    /// Whether a Claude session resumed under another account continues without
+    /// Claude Code's "This session belongs to another account" dialog. Reads
+    /// the persisted value from `daemon.capabilities` and writes via
+    /// `config.setClaudeCrossAccountResumeEnabled`. On by default.
+    @ViewBuilder
+    private var claudeCrossAccountResumeToggle: some View {
+        let capabilities = appState.daemonCapabilities
+        Toggle("Continue sessions on another account without asking", isOn: Binding(
+            get: {
+                capabilities?.claudeCrossAccountResumeEnabled
+                    ?? Config.claudeCrossAccountResumeEnabledDefault
+            },
+            set: { newValue in Task { await appState.setClaudeCrossAccountResumeEnabled(newValue) } }
+        ))
+        .help(Self.claudeCrossAccountResumeHelp)
+    }
+
+    static let claudeCrossAccountResumeHelp =
+        "On: a Claude session that resumes on another account, picked by you or by TBD, continues "
+        + "without Claude's \u{201C}This session belongs to another account\u{201D} prompt. The "
+        + "conversation, including files Claude read, is shared with the new account without a "
+        + "prompt. Off: Claude asks. A change applies from the next start. On by default."
 
     /// Pre-accept Claude's folder-trust dialog for the worktrees of registered
     /// repos. Reads the persisted flag from `daemon.capabilities` and writes via

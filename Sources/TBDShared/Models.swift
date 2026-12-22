@@ -1990,6 +1990,17 @@ public struct Config: Codable, Sendable, Equatable {
     /// by the daemon, like `composerDraftEnabled`.
     /// Design: docs/specs/2026-12-09-claude-skip-permissions-toggle-design.md.
     public var claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault
+    /// Whether a Claude session resumed under another account continues
+    /// without Claude Code's "This session belongs to another account" dialog:
+    /// on, every Claude session TBD starts gets
+    /// `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, whether the user or TBD picked
+    /// the account; off, TBD adds nothing and Claude Code asks. Resolved as
+    /// `claude_cross_account_resume_enabled ?? Config.claudeCrossAccountResumeEnabledDefault`.
+    /// Every Claude spawn path reads it when it builds the session's
+    /// environment, so a change applies at a session's next start or resume.
+    /// Assigned after construction by the daemon, like `composerDraftEnabled`.
+    /// Design: docs/specs/2026-12-22-claude-account-switch-dialog-design.md.
+    public var claudeCrossAccountResumeEnabled: Bool = Config.claudeCrossAccountResumeEnabledDefault
     /// Launch the daemon through the TBD Server helper app, outside any GUI
     /// app's launchd coalition. Resolved as
     /// `daemon_launch_helper_enabled ?? Config.daemonLaunchHelperDefault`.
@@ -2165,6 +2176,11 @@ public struct Config: Codable, Sendable, Equatable {
     /// backing column has no SQL default, so changing this constant reaches
     /// everyone who never chose and keeps every explicit choice.
     public static let claudeSkipPermissionsEnabledDefault = true
+    /// The shipped default for `claudeCrossAccountResumeEnabled`, and the
+    /// single place it lives. Ships on: an operator preference, not a soak
+    /// flag. The backing column has no SQL default, so a change here reaches
+    /// everyone who never chose and keeps every explicit choice.
+    public static let claudeCrossAccountResumeEnabledDefault = true
     /// The shipped default for `daemonLaunchHelperEnabled`, and the single
     /// place it lives. Ships off; the backing column has no SQL default, so
     /// graduation is a change to this constant, reaching everyone who never
@@ -2219,7 +2235,9 @@ public struct Config: Codable, Sendable, Equatable {
                 holderOwnerToken: String? = nil,
                 sessionRestoreEnabled: Bool = Config.sessionRestoreDefault,
                 claudeChromeEnabled: Bool = Config.claudeChromeEnabledDefault,
-                claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault) {
+                claudeSkipPermissionsEnabled: Bool = Config.claudeSkipPermissionsEnabledDefault,
+                claudeCrossAccountResumeEnabled: Bool =
+                    Config.claudeCrossAccountResumeEnabledDefault) {
         self.defaultProfileID = defaultProfileID
         self.primaryAgentPreference = primaryAgentPreference
         self.envSettingOverrides = envSettingOverrides
@@ -2256,6 +2274,7 @@ public struct Config: Codable, Sendable, Equatable {
         self.sessionRestoreEnabled = sessionRestoreEnabled
         self.claudeChromeEnabled = claudeChromeEnabled
         self.claudeSkipPermissionsEnabled = claudeSkipPermissionsEnabled
+        self.claudeCrossAccountResumeEnabled = claudeCrossAccountResumeEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -2387,6 +2406,10 @@ public struct Config: Codable, Sendable, Equatable {
         claudeSkipPermissionsEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .claudeSkipPermissionsEnabled)
             ?? Config.claudeSkipPermissionsEnabledDefault
+        // Absent, like a NULL column, follows the shipped default.
+        claudeCrossAccountResumeEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .claudeCrossAccountResumeEnabled)
+            ?? Config.claudeCrossAccountResumeEnabledDefault
         daemonLaunchHelperEnabled = try c.decodeIfPresent(
             Bool.self, forKey: .daemonLaunchHelperEnabled) ?? Config.daemonLaunchHelperDefault
         phoneRelayURL = try c.decodeIfPresent(String.self, forKey: .phoneRelayURL)

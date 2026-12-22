@@ -4,39 +4,81 @@ import os
 
 private let logger = Logger(subsystem: "com.tbd.daemon", category: "claude-launch")
 
-/// The two operator settings that decide a Claude spawn's launch flags:
-/// `--dangerously-skip-permissions` (`Config.claudeSkipPermissionsEnabled`)
-/// and `--chrome` (`Config.claudeChromeEnabled`). Every spawn path passes them
-/// to `ClaudeSpawnCommandBuilder.build` as `skipPermissions:` and `chrome:`.
+/// The operator settings every Claude spawn path applies at launch.
 ///
-/// **A spawn that cannot read config adds neither flag** (`failSafe`). A failed
+/// Two decide launch flags: `--dangerously-skip-permissions`
+/// (`Config.claudeSkipPermissionsEnabled`) and `--chrome`
+/// (`Config.claudeChromeEnabled`). Every spawn path passes them to
+/// `ClaudeSpawnCommandBuilder.build` as `skipPermissions:` and `chrome:`.
+///
+/// The third decides an environment variable, `accountDialogVariable`
+/// (`Config.claudeCrossAccountResumeEnabled`). Every spawn path composes the
+/// session's process environment with `processEnvironment(overrides:builder:)`,
+/// which adds it.
+///
+/// **A spawn that cannot read config adds none of them** (`failSafe`). A failed
 /// read must not start a session in bypass when the operator may have turned
-/// bypass off, and without `--chrome` each profile's own "Enabled by default"
-/// setting decides, as it does when Chrome is off. Only these two flags fail
-/// safe; every other use of the config at a spawn site keeps its own fallback.
+/// bypass off, nor share a conversation with another account unasked when the
+/// operator may have kept the dialog; and without `--chrome` each profile's own
+/// "Enabled by default" setting decides, as it does when Chrome is off. Only
+/// these settings fail safe; every other use of the config at a spawn site
+/// keeps its own fallback.
 ///
 /// Designs: `docs/specs/2026-12-09-claude-skip-permissions-toggle-design.md`,
-/// `docs/specs/2026-12-09-claude-chrome-default-design.md`.
+/// `docs/specs/2026-12-09-claude-chrome-default-design.md`,
+/// `docs/specs/2026-12-22-claude-account-switch-dialog-design.md`.
 struct ClaudeLaunchSettings: Equatable, Sendable {
+    /// Claude Code's own switch for its "This session belongs to another
+    /// account" dialog: `1` turns the dialog off.
+    static let accountDialogVariable = SpawnBaseEnvironment.claudeAccountDialogVariable
+
     /// Whether both Claude branches carry `--dangerously-skip-permissions`.
     let skipPermissions: Bool
     /// Whether both Claude branches carry `--chrome`.
     let chrome: Bool
+    /// Whether the session's environment turns Claude Code's account dialog
+    /// off, so a resume under another account continues without asking, whether
+    /// the user or TBD picked that account.
+    let crossAccountResume: Bool
 
-    init(skipPermissions: Bool, chrome: Bool) {
+    init(skipPermissions: Bool, chrome: Bool, crossAccountResume: Bool) {
         self.skipPermissions = skipPermissions
         self.chrome = chrome
+        self.crossAccountResume = crossAccountResume
     }
 
     /// The operator's settings, as `config` resolves them.
     init(config: Config) {
         self.init(
             skipPermissions: config.claudeSkipPermissionsEnabled,
-            chrome: config.claudeChromeEnabled)
+            chrome: config.claudeChromeEnabled,
+            crossAccountResume: config.claudeCrossAccountResumeEnabled)
     }
 
-    /// What a spawn starts with when it cannot read config: no launch flag.
-    static let failSafe = ClaudeLaunchSettings(skipPermissions: false, chrome: false)
+    /// What a spawn starts with when it cannot read config: no launch flag,
+    /// and Claude Code's account dialog left as it is.
+    static let failSafe = ClaudeLaunchSettings(
+        skipPermissions: false, chrome: false, crossAccountResume: false)
+
+    /// The process environment a Claude spawn runs with, in rising order of
+    /// precedence: the variable these settings add, the user's merged env
+    /// overrides, then the command builder's auth and routing environment.
+    ///
+    /// The settings' variable goes underneath, so a user's own override of
+    /// `accountDialogVariable`, at any scope, wins over the value TBD adds.
+    ///
+    /// - Parameter overrides: the free-form overrides, merged across scopes
+    ///   (`EnvOverrideResolver.merge`).
+    /// - Parameter builder: `ClaudeSpawnCommandBuilder.Result.sensitiveEnv`.
+    func processEnvironment(
+        overrides: [String: String], builder: [String: String]
+    ) -> [String: String] {
+        var environment: [String: String] = [:]
+        if crossAccountResume { environment[Self.accountDialogVariable] = "1" }
+        environment.merge(overrides) { _, user in user }
+        environment.merge(builder) { _, built in built }
+        return environment
+    }
 
     /// The settings a config read gives, without logging a failure: the
     /// operator's when the read succeeded, `failSafe` when it failed.
@@ -86,7 +128,7 @@ struct ClaudeLaunchSettings: Equatable, Sendable {
 
         /// Logs the line as an error.
         func emit() {
-            logger.error("\(self.context, privacy: .public): could not read config, so this Claude spawn starts with no launch flags (no --dangerously-skip-permissions, no --chrome): \(self.reason, privacy: .public)")
+            logger.error("\(self.context, privacy: .public): could not read config, so this Claude spawn starts with no launch flags (no --dangerously-skip-permissions, no --chrome) and Claude Code's account dialog left on: \(self.reason, privacy: .public)")
         }
     }
 }

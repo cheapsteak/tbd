@@ -2366,6 +2366,10 @@ final class AppState {
     /// injectable for the same reason as `autoCloseSetupSetter`.
     @ObservationIgnored lazy var claudeChromeFlagSetter: @MainActor (Bool) async throws -> Void =
         { [daemonClient] enabled in try await daemonClient.setClaudeChromeEnabled(enabled) }
+    /// How `setClaudeCrossAccountResumeEnabled` persists the account-dialog
+    /// setting — injectable for the same reason as `autoCloseSetupSetter`.
+    @ObservationIgnored lazy var claudeCrossAccountResumeSetter: @MainActor (Bool) async throws -> Void =
+        { [daemonClient] enabled in try await daemonClient.setClaudeCrossAccountResumeEnabled(enabled) }
     /// How `setGCCollectorEnabled` persists one opt-in GC collector's switch —
     /// injectable for the same reason as `autoCloseSetupSetter`.
     @ObservationIgnored lazy var gcCollectorSetter: @MainActor (GCCollector, Bool) async throws -> Void =

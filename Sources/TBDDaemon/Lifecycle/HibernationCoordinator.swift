@@ -1386,7 +1386,8 @@ public actor HibernationCoordinator {
             )
             // The free-form overrides, with the builder's auth env layered on top
             // so auth wins — the same merge the create path makes.
-            sensitiveEnv = mergedEnvOverrides.merging(spawn.sensitiveEnv) { _, builder in builder }
+            sensitiveEnv = launch.processEnvironment(
+                overrides: mergedEnvOverrides, builder: spawn.sensitiveEnv)
             spawnCommand = spawn.command
             spawnTitle = claudeTitle
             overlay = claudeOverlay

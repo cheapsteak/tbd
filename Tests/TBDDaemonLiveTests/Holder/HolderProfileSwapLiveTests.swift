@@ -654,16 +654,49 @@ struct HolderProfileSwapLiveTests {
                 "the resumed session ran on the wrong model: \(modelEnv)")
     }
 
-    /// A switch that cannot read config resumes the session with neither launch
-    /// flag: no `--dangerously-skip-permissions` and no `--chrome`. Both
-    /// settings are on before the read starts to fail, and both shipped
-    /// defaults are on, so a switch that fell back to either would carry them.
-    @Test func inPlaceSwapWhoseConfigReadFailsResumesWithNeitherLaunchFlag() async throws {
+    /// The session an in-place switch resumes under the new account is told not
+    /// to ask about the account while the setting is on, and gets nothing from
+    /// TBD while it is off.
+    @Test(arguments: [true, false])
+    func inPlaceSwapFollowsTheAccountDialogSetting(_ enabled: Bool) async throws {
+        let fixture = try await SwapFixture.make()
+        defer { fixture.tearDown() }
+        let terminal = try await fixture.spawnHolderRow(blank: false)
+        try await fixture.db.config.setClaudeCrossAccountResumeEnabled(enabled)
+
+        let response = await fixture.router.handle(try RPCRequest(
+            method: RPCMethod.terminalSwapProfile,
+            params: TerminalSwapProfileParams(
+                terminalID: terminal.id,
+                newProfileID: fixture.destProfileID,
+                mode: .inPlace)))
+        #expect(response.success, "the swap failed: \(response.error ?? "")")
+
+        let after = try #require(try await fixture.db.terminals.get(id: terminal.id))
+        if let newHolder = after.holderPID, let newChild = after.childPID {
+            fixture.remember(holderPID: newHolder, childPID: newChild)
+        }
+        #expect(after.profileID == fixture.destProfileID, "the row is not on the new account")
+
+        let argv = await Self.launchedArgv(fixture)
+        #expect(Self.flag(argv, "--resume", Self.sessionID),
+                "the swap did not resume the tab's session: \(argv)")
+        let expected = enabled ? ["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1"] : []
+        #expect(try Self.launchedDialogEnv(fixture) == expected)
+    }
+
+    /// A switch that cannot read config resumes the session with no launch
+    /// setting: no `--dangerously-skip-permissions`, no `--chrome` and no
+    /// account-dialog variable. Every setting is on before the read starts to
+    /// fail, and every shipped default is on, so a switch that fell back to
+    /// either would carry them.
+    @Test func inPlaceSwapWhoseConfigReadFailsResumesWithNoLaunchSetting() async throws {
         let fixture = try await SwapFixture.make()
         defer { fixture.tearDown() }
         let terminal = try await fixture.spawnHolderRow(blank: false)
         try await fixture.db.config.setClaudeSkipPermissionsEnabled(true)
         try await fixture.db.config.setClaudeChromeEnabled(true)
+        try await fixture.db.config.setClaudeCrossAccountResumeEnabled(true)
         try await fixture.db.makeConfigUnreadable()
 
         let response = await fixture.router.handle(try RPCRequest(
@@ -687,6 +720,16 @@ struct HolderProfileSwapLiveTests {
                 "the switch resumed in bypass on a failed config read: \(argv)")
         #expect(!argv.contains(ClaudeSpawnCommandBuilder.chromeFlag),
                 "the switch passed --chrome on a failed config read: \(argv)")
+        #expect(try Self.launchedDialogEnv(fixture).isEmpty,
+                "the switch turned the account dialog off on a failed config read")
+    }
+
+    /// The account-dialog variable the `claude` stub saw, as `NAME=value`, or
+    /// empty when it was unset. Read it after `launchedArgv`, which waits for
+    /// the stub to finish recording.
+    private static func launchedDialogEnv(_ fixture: SwapFixture) throws -> [String] {
+        try String(contentsOfFile: fixture.launchDialogEnvPath, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
     }
 
     /// The argv the switch's launch handed the `claude` stub, once the stub has
@@ -787,12 +830,13 @@ private final class SwapFixture {
     let destProfileID: UUID
 
     /// Where the stub `claude` records the argv it was launched with, one
-    /// argument per line, the `ANTHROPIC_MODEL` it saw, and the `TBD_`
-    /// environment it saw. None exists until the swap has actually launched
+    /// argument per line, the `ANTHROPIC_MODEL` and the account-dialog variable
+    /// it saw, and the `TBD_` environment it saw. None exists until the swap has actually launched
     /// something. The argv file is written first and the `TBD_` env file last,
-    /// so a reader that waits for that file has the other two complete.
+    /// so a reader that waits for that file has the others complete.
     var launchArgvPath: String { "\(home)/launch-argv" }
     var launchModelEnvPath: String { "\(home)/launch-model-env" }
+    var launchDialogEnvPath: String { "\(home)/launch-dialog-env" }
     var launchEnvPath: String { "\(home)/launch-env" }
 
     /// A real folder under this fixture's scratch root, for a tab's plugin
@@ -892,6 +936,7 @@ private final class SwapFixture {
         printf '%s\\n' "$@" > "\(home)/launch-argv"
         printf 'SWAPPED-OK\\n'
         env | grep '^ANTHROPIC_MODEL=' > "\(home)/launch-model-env"
+        env | grep '^CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=' > "\(home)/launch-dialog-env"
         env | grep '^TBD_' > "\(home)/launch-env"
         """.write(toFile: "\(binDir)/claude", atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes(

@@ -1067,6 +1067,8 @@ public final class RPCRouter: Sendable {
                 return try await handleConfigSetClaudeChromeEnabled(request.paramsData)
             case RPCMethod.configSetClaudeSkipPermissionsEnabled:
                 return try await handleConfigSetClaudeSkipPermissionsEnabled(request.paramsData)
+            case RPCMethod.configSetClaudeCrossAccountResumeEnabled:
+                return try await handleConfigSetClaudeCrossAccountResumeEnabled(request.paramsData)
             case RPCMethod.configSetGCEnabled:
                 return try await handleConfigSetGCEnabled(request.paramsData)
             case RPCMethod.configSetGCProfileDirsEnabled:
@@ -1233,6 +1235,7 @@ public final class RPCRouter: Sendable {
         result.sessionRestoreEnabled = config.sessionRestoreEnabled
         result.claudeChromeEnabled = config.claudeChromeEnabled
         result.claudeSkipPermissionsEnabled = config.claudeSkipPermissionsEnabled
+        result.claudeCrossAccountResumeEnabled = config.claudeCrossAccountResumeEnabled
         return try RPCResponse(result: result)
     }
 
