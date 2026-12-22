@@ -1416,5 +1416,127 @@ test_main_keeps_installs_whose_age_cannot_be_read() {
   rm -rf "$root"
 }
 
+# The recency guard at reap time reads the whole .build, which planning does
+# not. A find that fails there, or finds nothing, must keep the build.
+test_main_keeps_a_build_whose_age_cannot_be_read_at_reap_time() {
+  local root a how out; root="$(mktmpd)"; local now=2000000000
+  a="$root/wt"; mkdir -p "$root/bin"
+  local j="$root/wt.json"; printf '[{"path":"%s","status":"active"}]' "$a" > "$j"
+  for how in 'exit 1' 'exit 0'; do
+    rm -rf "$a"; _mk_worktree "$a" "$now" 200000 200000   # tier2 on every clock
+    # A find that gives no answer for the whole .build and works elsewhere.
+    # shellcheck disable=SC2016 # expanded by the shim
+    printf '#!/bin/sh\ncase "$1 $2" in */.build" -type") %s ;; esac\nexec /usr/bin/find "$@"\n' "$how" > "$root/bin/find"
+    chmod +x "$root/bin/find"
+    out="$(PATH="$root/bin:$PATH" RECLAIM_NOW=$now RECLAIM_WT_JSON="$j" RECLAIM_REPO_ROOTS="$root" RECLAIM_PS_CMD="$NO_PS" RECLAIM_LSOF_CMD="$LSOF_NO_MATCH" \
+      /bin/bash "$HERE/reclaim-build.sh" 2>&1)"
+    assert_contains "[find: $how] the build was planned" "$out" "PLAN tier2 $a"
+    assert_eq "[find: $how] a build of unknown age survives" true "$([[ -d "$a/.build/arm64-apple-macosx" ]] && echo true || echo false)"
+    assert_contains "[find: $how] and the run says why" "$out" "WARNING: holding back $a"
+  done
+  rm -rf "$root"
+}
+
+# Plan worktree $1 for source $3 after putting a file written a minute ago in a
+# folder under $2 that cannot be opened.
+_plan_with_closed_folder() { # worktree folder source
+  local f="$1/$2/closed/new" out
+  mkdir -p "$1/$2/closed"; : > "$f"; touch_age "$f" 2000000000 60
+  chmod 000 "$1/$2/closed"
+  out="$(RECLAIM_NOW=2000000000 RECLAIM_PS_CMD="$NO_PS" plan_worktree "$1" 0 "$3" 2>&1)"
+  chmod 700 "$1/$2/closed"
+  printf '%s\n' "$out"
+}
+
+# find skips a folder it cannot open and still prints the rest, so the newest
+# file drops out and an older one sets the clock.
+test_plan_holds_back_when_a_clock_reads_only_part_of_the_tree() {
+  local d out; local now=2000000000
+  d="$(mktmpd)"; _mk_worktree "$d" "$now" 200000 200000     # tier2 by its clock
+  out="$(_plan_with_closed_folder "$d" .build/arm64-apple-macosx/debug tbd)"
+  assert_missing  "a debug build read in part is not planned" "$out" "PLAN"
+  assert_contains "a debug build read in part is held back" "$out" "WARNING: holding back $d"
+  rm -rf "$d"
+  d="$(mktmpd)"; _mk_worktree "$d" "$now" 200000 3600       # tier1 by its clock
+  out="$(_plan_with_closed_folder "$d" .build/index-build tbd)"
+  assert_missing  "an index read in part is not planned" "$out" "PLAN"
+  assert_contains "an index read in part is held back" "$out" "WARNING: holding back $d"
+  rm -rf "$d"
+  d="$(mktmpd)"                                              # idle installs by its clock
+  : > "$d/package.json"; touch_age "$d/package.json" "$now" 200000
+  _mk_install_dir "$d" "$now" 200000 node_modules
+  out="$(_plan_with_closed_folder "$d" src agent)"
+  assert_missing  "a worktree read in part is not planned" "$out" "PLAN"
+  assert_contains "a worktree read in part is held back" "$out" "WARNING: holding back $d"
+  rm -rf "$d"
+}
+
+# The exclusion is all that keeps restart.sh's background reclaim off the build
+# it overlaps, so a path lookup that gives nothing must not switch it off.
+test_main_excludes_when_a_real_path_cannot_be_read() {
+  local root a out; root="$(mktmpd)"; local now=2000000000
+  a="$root/real"
+  _mk_worktree "$a" "$now" 200000 200000   # tier2 on every clock
+  ln -s "$a" "$root/link"
+  local j="$root/wt.json"; printf '[{"path":"%s","status":"active"}]' "$a" > "$j"
+  # Runs main with RECLAIM_EXCLUDE_PATH=$2, where the first lookup of the real
+  # path of $3 gives nothing and every later one works.
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  local run='
+    source "$1"; blank="$3"; once="$4"
+    eval "real_$(declare -f canon_path)"
+    canon_path() {
+      if [[ "$1" == "$blank" && ! -e "$once" ]]; then : > "$once"; return 0; fi
+      real_canon_path "$@"
+    }
+    set -euo pipefail
+    RECLAIM_EXCLUDE_PATH="$2" main --dry-run'
+  out="$(RECLAIM_NOW=$now RECLAIM_WT_JSON="$j" RECLAIM_REPO_ROOTS="$root" RECLAIM_PS_CMD="$NO_PS" RECLAIM_LSOF_CMD="$LSOF_NO_MATCH" \
+    /bin/bash -c "$run" _ "$HERE/reclaim-build.sh" "$a" "$a" "$root/once-1" 2>&1)"
+  assert_contains "an exclusion with no real path still matches as given" "$out" "SKIP excluded $a"
+  assert_missing  "an exclusion with no real path still blocks the plan" "$out" "PLAN"
+  out="$(RECLAIM_NOW=$now RECLAIM_WT_JSON="$j" RECLAIM_REPO_ROOTS="$root" RECLAIM_PS_CMD="$NO_PS" RECLAIM_LSOF_CMD="$LSOF_NO_MATCH" \
+    /bin/bash -c "$run" _ "$HERE/reclaim-build.sh" "$root/link" "$a" "$root/once-2" 2>&1)"
+  assert_contains "a worktree with no real path is held back" "$out" "SKIP excluded $a"
+  assert_missing  "a worktree with no real path is not planned" "$out" "PLAN"
+  assert_contains "and the run says why" "$out" "WARNING: holding back $a"
+  rm -rf "$root"
+}
+
+# Only grep's 1 means "no match". A grep that fails, or cannot start, says
+# nothing about the builds, and here one is running.
+test_has_active_build_holds_back_when_grep_fails() {
+  local wt=/Users/x/tbd/worktrees/tbd/w1 how
+  # shellcheck disable=SC2016 # expanded when the stand-in grep runs
+  for how in 'return 2' 'return 126' 'return 127' '[[ $1 != -Ei ]] || return 2; command grep "$@"'; do
+    (
+      FAIL=0
+      RECLAIM_PS_CMD="echo 901 /usr/bin/swift-frontend -c $wt/Sources/A.swift"
+      eval "grep() { $how; }"
+      said="$(_rail_says has_active_build "$wt")"
+      warned="$(has_active_build "$wt" 2>&1 >/dev/null)"
+      unset -f grep
+      assert_eq "has_active_build holds back when grep does: $how" held "$said"
+      assert_contains "has_active_build warns when grep does: $how" "$warned" "WARNING: holding back $wt"
+      exit "$FAIL"
+    ) || FAIL=1
+  done
+}
+
+# git searches the folders above for a repo, and says "not a git repository"
+# when it cannot read that repo's .git. So when git fails, only a folder with
+# no .git anywhere above it can pass.
+test_git_rails_hold_back_a_folder_inside_a_repo_git_cannot_read() {
+  local root d rail; root="$(mktmpd)"; d="$root/.claude/worktrees/plain"
+  git init -q "$root"; mkdir -p "$d"
+  : > "$root/$RECLAIM_OPTOUT_FILE"   # the repo opts out
+  chmod 000 "$root/.git"
+  for rail in reclaim_opted_out is_dirty is_worktree_locked; do
+    _assert_holds_back "a folder inside a repo git cannot read" "$rail" "$d"
+  done
+  chmod 700 "$root/.git"
+  rm -rf "$root"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 exit $FAIL

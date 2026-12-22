@@ -33,9 +33,15 @@ dsym_prune_disabled() {
 # link or dsymutil step whose command line names <root>. Shared with
 # reclaim-build.sh's has_active_build. Neither grep uses -q: an early exit would
 # SIGPIPE the writer, and under `pipefail` that turns a match into a miss.
+# Exit 1 means no match. Above 1, a grep failed: when the first one fails, the
+# second reads nothing and says 1, so the first one's status is passed on.
 build_procs_name() {
+    local status
     grep -Ei 'swift-build|swift-frontend|swiftc|swift-driver|dsymutil' |
         grep -F -- "${1:?build_procs_name needs a path}" >/dev/null
+    status=("${PIPESTATUS[@]}")
+    [ "${status[0]}" -gt 1 ] && return "${status[0]}"
+    return "${status[1]}"
 }
 
 # Exit 0 when a build in the worktree at $1 is still running. Read once into a
