@@ -6,11 +6,20 @@ default, turns this off.
 
 ## Why
 
-TBD resumes a session under another account when the user switches a tab's profile, or wakes a tab
-whose profile changed while it was parked. Claude Code answers such a resume with a dialog that
-asks whether to copy the conversation to the new account.
+Claude Code answers a resume under another account with a dialog that asks whether to copy the
+conversation to the new account. TBD resumes a session under another account in two kinds of case.
 
-- **The user already answered.** They picked the other profile in TBD.
+- **The user picked the account.** They switched a tab's profile, or a tab's profile changed while
+  it was parked and the tab then wakes.
+- **TBD picked the account.** Reopening a tab from Closed Terminals, reviving an archived worktree,
+  and `terminal.create` with a `resumeSessionID` and no profile can each resolve a profile other
+  than the one the session last ran under. The repo's override or the default profile may have
+  changed since, for example.
+
+The dialog gets in the way in both.
+
+- **People who rotate accounts want a resume never to stop.** They treat their accounts as
+  interchangeable, and a session that waits for an answer is a session that is not working.
 - **The dialog is invisible to TBD.** It opens before any hook runs, so the tab looks idle instead
   of blocked.
 - **Accepting it changes the session's identity.** Claude Code copies the conversation into a new
@@ -34,8 +43,11 @@ Measured on Claude Code 2.1.356, moving one session between two accounts.
 ## What the user gives up
 
 **The conversation, including files Claude read, is shared with the new account without a prompt.**
-With the dialog off, nothing asks before that happens. The checkbox's help text says so. A user who
-moves between accounts that must not see each other's work should turn the setting off.
+The checkbox's help text says so.
+
+This includes the cases where TBD picked the account. The conversation then goes to the account TBD
+resolves, without a prompt, and the user may not have expected that account. Turning the setting
+off brings the dialog back. A user whose accounts must not see each other's work should turn it off.
 
 ## Design
 
@@ -46,14 +58,17 @@ moves between accounts that must not see each other's work should turn the setti
 - **On:** TBD sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, Claude Code's documented switch for the
   dialog, on every Claude process it starts.
 - **Off:** TBD adds nothing, and Claude Code asks.
+- **It covers any account dialog Claude Code would show** for a session TBD starts, whatever caused
+  it. Logging a profile in to a different account may also bring the dialog up at the session's next
+  wake. That case is not measured.
 - **A change applies at the next start.** Every spawn path reads the setting when it starts a
   session. A running session keeps what it started with. No daemon restart is needed.
 - **Scope:** new tabs, resumes, wakes, in-place profile switches, forks, reopened tabs and revived
   worktrees. Shell and Codex tabs never get the variable from TBD, and neither do cloud or remote
-  sessions.
+  sessions. `tbd profile exec` does not set it either.
 
-This is an operator preference, not a soak flag. It acts only when a session starts, after a user
-chose the account. It is on by default because the user asked for no dialog.
+This is an operator preference, not a soak flag. It acts only when a session starts. It is on by
+default so that a resume never stops to ask, as the checkbox's label says.
 
 ### Storage
 
@@ -78,9 +93,10 @@ reaches the same spawn paths. Each path composes the process environment with
 
 So a user's own override of `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` wins over the value TBD adds.
 
-**A failed config read adds nothing.** A spawn path that cannot read config uses
-`ClaudeLaunchSettings.failSafe`, as it does for the launch flags. TBD then cannot tell whether the
-user kept the dialog, and must not share a conversation on a guess.
+**A failed config read adds nothing.** TBD then cannot tell whether the user kept the dialog, and
+must not share a conversation on a guess. A new tab, a reopened tab, a wake and a profile switch
+still start the session, with `ClaudeLaunchSettings.failSafe`, as they do for the launch flags.
+Creating or reviving a worktree stops with the error instead, so it starts no session.
 
 **The variable is not inherited through the daemon.** A daemon restarted from inside a TBD Claude
 tab inherits that tab's environment. `SpawnBaseEnvironment` drops the variable from what the daemon
@@ -94,9 +110,10 @@ startup file or in TBD's env overrides still applies.
   the default; the RPC round-trips both values.
 - **Environment:** on sets the variable to `1`, off does not, a failed read does not, and a user's
   override wins.
-- **Spawn paths:** each path that starts a Claude session is run with the setting untouched, on and
-  off. A profile switch of a parked tab followed by its wake runs through the real swap and wake
-  code, and a live test covers the in-place switch. Shell and Codex tabs never carry the variable.
+- **Spawn paths:** each path except the in-place switch is run with the setting untouched, on and
+  off. The in-place switch needs a real terminal, so a live test runs it on, off and with a failed
+  config read. A profile switch of a parked tab followed by its wake runs through the real swap and
+  wake code. Shell and Codex tabs never carry the variable.
 - **App:** the checkbox's setter sends both values, and the help text states what is shared.
 
 ## Rejected alternatives
@@ -109,6 +126,11 @@ startup file or in TBD's env overrides still applies.
   meantime would be lost, and the dialog would still block the tab.
 - **An entry in `ClaudeEnvRegistry`.** It needs no column, but its values are layered over the
   user's env overrides, and it applies its default when config cannot be read. Both are wrong here.
+- **Leaving the variable out when TBD picked the account.** The dialog would then still guard the
+  cases where the user may not expect the new account. But reopened tabs and revived worktrees would
+  keep stopping at a dialog TBD cannot see, and accepting it would still change the session's id and
+  name. The checkbox would not do what its label says. People who want that guard can turn the
+  setting off, at the cost of being asked on their own switches too.
 - **Setting the variable only when the account changes.** TBD would have to work out which account a
   session last ran under. The variable has no effect on a session that stays on its account, so
   setting it everywhere is simpler and misses no path.
