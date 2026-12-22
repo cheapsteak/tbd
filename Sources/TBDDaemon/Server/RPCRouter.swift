@@ -1286,9 +1286,22 @@ public final class RPCRouter: Sendable {
         // number. The `gh` directory falls back to a bindings-only row's so a
         // pass where no row was branch-matched never runs `gh` in the daemon's
         // own cwd.
-        await refreshBindingStatuses(
+        let refreshStartedAt = now()
+        let report = await refreshBindingStatuses(
             polled: discovery.infos, bindingsOnly: discovery.bindingsOnlyIDs,
             repoPath: discovery.infos.first?.worktreePath ?? discovery.bindingsOnlyDirectory)
+        // `fetchAll` keeps a branch-matched row's observation current and never
+        // sees a bindings-only row, so a full read of that row's bindings is
+        // recorded here. Without it a credential refusal `refreshBindings` put
+        // on the row would outlast the refusal. A read that did not resolve
+        // records nothing, as `PRStatusManager.reportAuthFailure` explains.
+        for worktreeID in discovery.bindingsOnlyIDs where report.freshness[worktreeID] == true {
+            await prManager.recordBindingRefresh(
+                worktreeID: worktreeID, status: report.worstStatus[worktreeID],
+                outcome: .observed, at: refreshStartedAt)
+        }
+        await clearUndetermined(on: report.unboundBindingsOnly, among: worktrees,
+                                mirrorWasRead: discovery.mirrorWasRead)
         await pruneAfterPass(infos: discovery.infos,
                              activeIDs: Set(discovery.infos.map(\.id)).union(discovery.bindingsOnlyIDs))
     }
@@ -1318,7 +1331,8 @@ public final class RPCRouter: Sendable {
             let bindings = try await db.prBindings.listAll().filter { !$0.detached }
             let terminals = try await db.terminals.list()
             let repos = try await db.repos.list()
-            let mirrorMeta = Self.mirrorMetaByOrigin((try? await db.remoteSessions.list()) ?? [])
+            let mirrorRows = try? await db.remoteSessions.list()
+            let mirrorMeta = Self.mirrorMetaByOrigin(mirrorRows ?? [])
             let repoPathByID = Dictionary(uniqueKeysWithValues: repos.map { ($0.id, $0.path) })
             let defaultBranchByRepo = Dictionary(uniqueKeysWithValues: repos.map { ($0.id, $0.defaultBranch) })
             let bindingsByWorktree = Dictionary(grouping: bindings, by: \.worktreeID)
@@ -1327,24 +1341,42 @@ public final class RPCRouter: Sendable {
                                         worktreeIDs: Set(worktrees.map(\.id)))
             let stamps = await activityLedger.snapshot()
             let current = now()
-            return worktrees.map { wt in
+            let facts: [PRPollWorktreeFacts] = worktrees.map { wt in
                 let active = WorktreeActivity.isActive(
                     sessions: WorktreeActivity.facts(from: terminalsByWorktree[wt.id] ?? []),
                     lastHookAt: stamps.hooks, lastSelectedAt: stamps.selections[wt.id], now: current)
                 let discoverable = Self.hasPollableBranch(
                     wt, repoPathByID: repoPathByID, mirrorMeta: mirrorMeta,
                     defaultBranchByRepo: defaultBranchByRepo)
-                let facts = (bindingsByWorktree[wt.id] ?? []).map {
+                let bindingFacts = (bindingsByWorktree[wt.id] ?? []).map {
                     PRPollBindingFact(key: PRPollKey($0), state: $0.status?.state)
                 }
                 return PRPollWorktreeFacts(worktreeID: wt.id, active: active,
-                                           discoverable: discoverable, bindings: facts)
+                                           discoverable: discoverable, bindings: bindingFacts)
             }
+            // A row with no branch to match that the schedule does not cover is
+            // asked about by no pass, so nothing would replace an unresolved
+            // outcome left on it. Dropped on the wake, because a wake with
+            // nothing due runs no pass.
+            let unasked = Set(facts.filter { !$0.discoverable && !PRPollSchedule.covers($0) }
+                .map(\.worktreeID))
+            await clearUndetermined(on: unasked, among: worktrees, mirrorWasRead: mirrorRows != nil)
+            return facts
         } catch {
             // `.private`, as in `PRPoller.tick`: a GRDB error carries its SQL.
             routerLogger.warning("PR schedule facts unreadable, schedule kept as it was: \(error, privacy: .private)")
             return nil
         }
+    }
+
+    /// Drop the unresolved outcome of each row in `ids`, rows that no poll asks
+    /// about. A remote lane counts only when the mirror was read: a failed read
+    /// makes every lane look branchless, and the branch query still owns the
+    /// outcome of a lane that has a branch.
+    private func clearUndetermined(on ids: Set<UUID>, among worktrees: [Worktree],
+                                   mirrorWasRead: Bool) async {
+        let rows = worktrees.filter { ids.contains($0.id) && (mirrorWasRead || $0.isScratch) }
+        await prManager.clearUndetermined(for: Set(rows.map(\.id)))
     }
 
     /// One scheduled pass: discover the due branches, refresh the due PRs by
@@ -1387,7 +1419,9 @@ public final class RPCRouter: Sendable {
             // wake, a new pass window would let `evaluate` fan out again.
             track.formUnion(discovery.newlyBound)
             // A bindings-only row in discovery holds a closed PR and has no
-            // branch to query, so that PR is asked about by number.
+            // branch to query, so that PR is asked about by number. Only the
+            // closed ones: an open sibling is asked about when its own item is
+            // due.
             track.formUnion(await closedKeys(among: discovery.bindingsOnlyIDs))
             track.formUnion(await reopenedClosedKeys(among: Set(discovered.map(\.id)),
                                                      observedSince: passStartedAt))
@@ -1410,7 +1444,7 @@ public final class RPCRouter: Sendable {
             // stay as current as the bindings the pass just read. Stamped at
             // the start of this leg: a credential refusal `refreshBindings`
             // recorded during it is newer and stands.
-            for (worktreeID, fresh) in report.dueFreshness {
+            for (worktreeID, fresh) in report.freshness {
                 await prManager.recordBindingRefresh(
                     worktreeID: worktreeID,
                     status: fresh ? report.worstStatus[worktreeID] : nil,
@@ -1489,6 +1523,9 @@ public final class RPCRouter: Sendable {
         let infos: [PRStatusManager.PollWorktree]
         let bindingsOnlyIDs: Set<UUID>
         let bindingsOnlyDirectory: String?
+        /// False when the remote-session mirror could not be read, which makes
+        /// every remote row bindings-only for this pass.
+        let mirrorWasRead: Bool
         /// The keys of the bindings this leg created — branch matches and
         /// provenance seeds whose `bind` answered `.bound`. A key that was
         /// already bound is not here.
@@ -1509,7 +1546,8 @@ public final class RPCRouter: Sendable {
         // on the mirror's latest sighting), never on its stored branch. An
         // unreadable mirror is an empty map: every remote row is then
         // bindings-only for this pass, with no fallback to the stored branch.
-        let mirrorMeta = Self.mirrorMetaByOrigin((try? await db.remoteSessions.list()) ?? [])
+        let mirrorRows = try? await db.remoteSessions.list()
+        let mirrorMeta = Self.mirrorMetaByOrigin(mirrorRows ?? [])
         let plan = await pollEntries(worktrees, repos: try await db.repos.list(), mirrorMeta: mirrorMeta)
         let infos = plan.matched
         let bindingsOnlyIDs = Set(plan.bindingsOnly.map(\.id))
@@ -1546,6 +1584,7 @@ public final class RPCRouter: Sendable {
         newlyBound.formUnion(await seedProvenanceBindings(worktrees))
         return DiscoveryLegResult(infos: infos, bindingsOnlyIDs: bindingsOnlyIDs,
                                   bindingsOnlyDirectory: plan.bindingsOnlyDirectory,
+                                  mirrorWasRead: mirrorRows != nil,
                                   newlyBound: newlyBound)
     }
 
@@ -1633,14 +1672,15 @@ public final class RPCRouter: Sendable {
     /// part in the worst-status write and the merge rule, which need the whole
     /// worktree.
     ///
-    /// The returned report is what the scheduled pass records at worktree
-    /// level (`DueBindingRefreshReport`); a full pass ignores it.
+    /// The returned report is what a pass records at worktree level: the
+    /// scheduled pass for every row it asked about, a full pass for its
+    /// bindings-only rows.
     @discardableResult
     func refreshBindingStatuses(
         polled entries: [PRStatusManager.PollWorktree], bindingsOnly: Set<UUID>, repoPath: String?,
         onlyKeys: Set<PRPollKey>? = nil
-    ) async -> DueBindingRefreshReport {
-        var report = DueBindingRefreshReport()
+    ) async -> BindingRefreshReport {
+        var report = BindingRefreshReport()
         let polled = Set(entries.map(\.id)).union(bindingsOnly)
         guard let live = try? await db.prBindings.listAll() else { return report }
         let bindings = live.filter { polled.contains($0.worktreeID) }
@@ -1649,8 +1689,9 @@ public final class RPCRouter: Sendable {
         // HAVE live bindings, so a worktree whose last binding was detached
         // could never re-arm itself — and a subsequent `tbd pr attach` would be
         // judged against a fired-guard that still held it.
-        await mergeTrigger?.retainBound(
-            polled: polled, bound: Set(bindings.map(\.worktreeID)))
+        let bound = Set(bindings.map(\.worktreeID))
+        await mergeTrigger?.retainBound(polled: polled, bound: bound)
+        report.unboundBindingsOnly = bindingsOnly.subtracting(bound)
         guard !bindings.isEmpty else { return report }
 
         let observations: [UUID: PRStatusManager.PRBindingObservation]
@@ -1661,11 +1702,17 @@ public final class RPCRouter: Sendable {
             // came back fresh.
             for binding in bindings where onlyKeys.contains(PRPollKey(binding)) {
                 let fresh = due.freshKeys.contains(PRPollKey(binding))
-                report.dueFreshness[binding.worktreeID] =
-                    (report.dueFreshness[binding.worktreeID] ?? true) && fresh
+                report.freshness[binding.worktreeID] =
+                    (report.freshness[binding.worktreeID] ?? true) && fresh
             }
         } else {
             observations = await prManager.refreshBindings(bindings, repoPath: repoPath)
+            for binding in bindings {
+                let fresh = observations[binding.id]
+                    .map { Self.isFreshObservation($0, of: binding) } ?? false
+                report.freshness[binding.worktreeID] =
+                    (report.freshness[binding.worktreeID] ?? true) && fresh
+            }
         }
         var refreshed: [PRBinding] = []
         refreshed.reserveCapacity(bindings.count)
@@ -1732,15 +1779,19 @@ public final class RPCRouter: Sendable {
         return report
     }
 
-    /// What a narrowed binding refresh learned, per worktree, for the
-    /// scheduled pass to record at worktree level.
-    struct DueBindingRefreshReport {
-        /// Every worktree owning at least one due key, and whether every due
-        /// key it owns was freshly observed. Empty for an un-narrowed refresh.
-        var dueFreshness: [UUID: Bool] = [:]
+    /// What a binding refresh learned, per worktree, for the pass to record at
+    /// worktree level.
+    struct BindingRefreshReport {
+        /// Every worktree owning at least one binding this refresh asked about
+        /// (one with a due key, when narrowed), and whether every one of those
+        /// was freshly observed.
+        var freshness: [UUID: Bool] = [:]
         /// The worst-of status per worktree, as written to its `prStatus`
         /// column. Never `.merged` (`worktreePRStatusUpdates`).
         var worstStatus: [UUID: PRStatus] = [:]
+        /// The bindings-only rows with nothing bound, which nothing asks about.
+        /// Empty when the bindings could not be read.
+        var unboundBindingsOnly: Set<UUID> = []
     }
 
     /// The due half of a narrowed refresh: query one representative binding per
@@ -2051,13 +2102,17 @@ public final class RPCRouter: Sendable {
         var bindingsOnly: [(id: UUID, worktreePath: String)] = []
 
         /// A bindings-only row's directory to run `gh` in when no row was
-        /// matched by branch. The first one that exists on disk: a scratch
-        /// space's folder can be deleted under its row, and a launch in a
-        /// missing directory would fail the refresh of every other row's
+        /// matched by branch. The first one that is a directory on disk: a
+        /// scratch space's folder can be deleted under its row, and a launch in
+        /// a missing directory would fail the refresh of every other row's
         /// bindings too.
         var bindingsOnlyDirectory: String? {
-            (bindingsOnly.first { FileManager.default.fileExists(atPath: $0.worktreePath) }
-                ?? bindingsOnly.first)?.worktreePath
+            let present = bindingsOnly.first { row in
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: row.worktreePath, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            }
+            return (present ?? bindingsOnly.first)?.worktreePath
         }
     }
 

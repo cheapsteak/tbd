@@ -339,6 +339,23 @@ public actor PRStatusManager {
         observations = observations.filter { active.contains($0.key) }
     }
 
+    /// Forget, in memory and on disk, an `.undetermined` outcome on worktrees no
+    /// poll asks about: a row with no branch to match and no bound PR still
+    /// polled. Nothing would ever replace that outcome, so the row would read
+    /// "PR status unknown" for good.
+    ///
+    /// Only `.undetermined`, and never the cached status: a remote lane whose
+    /// live branch is missing for one pass is such a row too, and what the forge
+    /// last answered about it still stands. An entry that is already absent or
+    /// settled costs no write.
+    func clearUndetermined(for worktreeIDs: Set<UUID>) async {
+        for worktreeID in worktreeIDs {
+            guard case .undetermined = observations[worktreeID]?.outcome else { continue }
+            observations.removeValue(forKey: worktreeID)
+            await onObservationPersist?(worktreeID, nil)
+        }
+    }
+
     /// Register a callback fired when a worktree's cached PR state transitions
     /// from non-merged (or absent) into `.merged`. Passes `(worktreeID, prNumber)`.
     public func setOnMergedTransition(_ cb: @escaping @Sendable (UUID, Int) async -> Void) {
@@ -358,10 +375,11 @@ public actor PRStatusManager {
     /// the daemon can persist it to `worktree.prObservation`.
     ///
     /// A nil observation means the entry was dropped and the DB row must be
-    /// cleared too — exactly as `onStatusPersist`'s nil does. `invalidate` is
-    /// the one caller: without the nil case `hydrateObservations` would
-    /// resurrect an outcome describing a value that no longer exists, which is
-    /// the `.observed`-pointing-at-nothing that invalidation exists to prevent.
+    /// cleared too — exactly as `onStatusPersist`'s nil does. `invalidate` and
+    /// `clearUndetermined` are the callers: without the nil case
+    /// `hydrateObservations` would resurrect an outcome describing a value that
+    /// no longer exists, which is the `.observed`-pointing-at-nothing that
+    /// invalidation exists to prevent.
     /// "No attempt on record" is still expressed by never having fired.
     public func setOnObservationPersist(_ cb: @escaping @Sendable (UUID, PRObservation?) async -> Void) {
         self.onObservationPersist = cb
@@ -577,8 +595,10 @@ public actor PRStatusManager {
         }
     }
 
-    /// The worktree-level record of a scheduled pass that refreshed this
-    /// worktree through its bindings alone (`RPCRouter.runScheduledPassLegs`).
+    /// The worktree-level record of a pass that refreshed this worktree through
+    /// its bindings alone: any tracked row under the scheduled pass
+    /// (`RPCRouter.runScheduledPassLegs`), a bindings-only row under the fixed
+    /// one (`RPCRouter.runPollPass`).
     ///
     /// With `pr_poll_schedule_enabled` set, a tracked worktree never goes
     /// through `fetchAll`, so without this its `PRObservation` and its cached

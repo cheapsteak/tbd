@@ -72,8 +72,7 @@ public struct PRPollSchedule: Sendable {
         // Track items, keyed by PR so owners from several worktrees merge.
         for wt in facts {
             for binding in wt.bindings {
-                guard let slot = PRPollTiers.slot(for: .pr(binding.state), active: wt.active),
-                      slot.tier != .closedDiscovery else { continue }
+                guard let slot = Self.trackSlot(binding, active: wt.active) else { continue }
                 trackedWorktrees.insert(wt.worktreeID)
                 let id = PRPollItemID.track(binding.key)
                 if var entry = next[id] {
@@ -102,8 +101,9 @@ public struct PRPollSchedule: Sendable {
             }
         }
 
-        // Discovery items, one per untracked worktree.
-        for wt in facts where !trackedWorktrees.contains(wt.worktreeID) {
+        // Discovery items: one per untracked worktree, and one per worktree
+        // with no branch to match that has a closed PR, tracked or not.
+        for wt in facts where !trackedWorktrees.contains(wt.worktreeID) || !wt.discoverable {
             guard let subject = Self.discoverySubject(wt),
                   let slot = PRPollTiers.slot(for: subject, active: wt.active) else { continue }
             let id = PRPollItemID.discover(wt.worktreeID)
@@ -134,12 +134,33 @@ public struct PRPollSchedule: Sendable {
         assignFastSlots()
     }
 
-    /// What an untracked worktree is discovered as, or `nil` for no item.
+    /// Whether the schedule asks about this worktree, now or once it is active:
+    /// a closed PR has an item only while its worktree is active, and still
+    /// counts here while the worktree is idle.
+    static func covers(_ wt: PRPollWorktreeFacts) -> Bool {
+        wt.bindings.contains { trackSlot($0, active: wt.active) != nil } || discoverySubject(wt) != nil
+    }
+
+    /// The slot a binding is tracked on, or `nil` when it is not tracked: a
+    /// merged PR is done, and a closed one is left to discovery.
+    private static func trackSlot(_ binding: PRPollBindingFact, active: Bool) -> PRPollSlot? {
+        guard let slot = PRPollTiers.slot(for: .pr(binding.state), active: active),
+              slot.tier != .closedDiscovery else { return nil }
+        return slot
+    }
+
+    /// What a worktree is discovered as, or `nil` for no item. Asked of every
+    /// untracked worktree, and of every one with no branch to match.
+    ///
+    /// Without a branch, discovery asks about each closed PR by its number
+    /// (`RPCRouter.runScheduledPassLegs`), so an open or merged sibling answers
+    /// nothing about it and does not end the asking.
     private static func discoverySubject(_ wt: PRPollWorktreeFacts) -> PRPollSubject? {
         let states = wt.bindings.map(\.state)
+        if !wt.discoverable { return states.contains(.closed) ? .pr(.closed) : nil }
         if states.contains(.merged) { return nil }
         if states.contains(.closed) { return .pr(.closed) }
-        if wt.bindings.isEmpty && wt.discoverable { return .noPR }
+        if wt.bindings.isEmpty { return .noPR }
         return nil
     }
 
