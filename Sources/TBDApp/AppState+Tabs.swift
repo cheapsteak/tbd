@@ -133,6 +133,14 @@ extension AppState {
               tabStateFetchTasks[worktreeID] == nil,
               tabStateFetchAttempts[worktreeID, default: 0] < Self.maxTabStateHydrationAttempts
         else { return }
+        // A click can run after we queue the fetch but before its Task starts.
+        // Its persistence is asynchronous too, so even a retry can read the old
+        // tab. All attempts belong to the same initial restore.
+        let selectionAtStart = tabSelectionAtHydrationStart[worktreeID]
+            ?? userTabSelectionCount(worktreeID: worktreeID)
+        // Only scheduling can create this snapshot. If archive clears it
+        // while a fetch is suspended, a late reply cannot put it back.
+        tabSelectionAtHydrationStart[worktreeID] = selectionAtStart
         tabStateFetchAttempts[worktreeID, default: 0] += 1
         // The handle is stored, not discarded: it IS the in-flight marker, and
         // it lets a caller (today, only tests) await this scheduled work
@@ -141,7 +149,10 @@ extension AppState {
         // and it clears its own entry as its last act — once `value` resumes,
         // the worktree is eligible to schedule again.
         tabStateFetchTasks[worktreeID] = Task {
-            await self.loadTabStates(worktreeID: worktreeID)
+            await self.loadTabStates(worktreeID: worktreeID, selectionAtStart: selectionAtStart)
+            if self.tabStateFetchAttempts[worktreeID, default: 0] >= Self.maxTabStateHydrationAttempts {
+                self.tabSelectionAtHydrationStart.removeValue(forKey: worktreeID)
+            }
             self.tabStateFetchTasks.removeValue(forKey: worktreeID)
         }
     }
@@ -153,6 +164,10 @@ extension AppState {
     /// retry path, and an unconditional write to a tracked property notifies
     /// every reader of it for a response that changed nothing.
     func loadTabStates(worktreeID: UUID) async {
+        await loadTabStates(worktreeID: worktreeID, selectionAtStart: userTabSelectionCount(worktreeID: worktreeID))
+    }
+
+    private func loadTabStates(worktreeID: UUID, selectionAtStart: Int) async {
         do {
             let response = try await tabStatesFetcher(worktreeID)
             if worktreeTabOrders[worktreeID] != response.order {
@@ -166,6 +181,7 @@ extension AppState {
             // has (see `tabStateHydratedWorktreeIDs`).
             if !response.order.isEmpty || response.activeTabID != nil {
                 tabStateHydratedWorktreeIDs.insert(worktreeID)
+                tabSelectionAtHydrationStart.removeValue(forKey: worktreeID)
             }
             // Apply stored labels to any in-memory tabs that already exist.
             if var arr = tabs[worktreeID] {
@@ -186,7 +202,8 @@ extension AppState {
             // ID no longer exists (tab was deleted), gracefully fall through and
             // leave activeTabIndices unchanged (the view layer then shows the
             // first tab via `resolvedActiveTabIndex`).
-            if let activeID = response.activeTabID,
+            if userTabSelectionCount(worktreeID: worktreeID) == selectionAtStart,
+               let activeID = response.activeTabID,
                let arr = tabs[worktreeID],
                let idx = arr.firstIndex(where: { $0.id == activeID }),
                activeTabIndices[worktreeID] != idx {
@@ -219,12 +236,29 @@ extension AppState {
 
     // MARK: - Active tab persistence
 
+    /// How many times the user has explicitly selected a tab in this worktree.
+    /// `loadTabStates` restores the saved selection only if this count has
+    /// stayed the same throughout hydration.
+    func userTabSelectionCount(worktreeID: UUID) -> Int {
+        tabSelectionCounts[worktreeID] ?? 0
+    }
+
+    /// Record that the user deliberately selected a tab in this worktree, so a
+    /// `loadTabStates` fetch already in flight does not revert it. Call this
+    /// from every path that writes `activeTabIndices` on the user's behalf and
+    /// does not go through `setActiveTab`; never from programmatic follows
+    /// (primary-terminal hand-off, `repointActiveTab`, hydration itself).
+    func recordExplicitTabSelection(worktreeID: UUID) {
+        tabSelectionCounts[worktreeID, default: 0] += 1
+    }
+
     /// Update the in-memory active tab index for a worktree AND persist the
     /// underlying tab.id to the daemon. Use this anywhere the UI changes the
     /// active selection so the choice survives a restart. Also auto-wakes parked
     /// resumable terminals in the newly-activated tab, so the user sees them
     /// unfrozen when they click over.
     func setActiveTab(worktreeID: UUID, tabIndex: Int) {
+        recordExplicitTabSelection(worktreeID: worktreeID)
         activeTabIndices[worktreeID] = tabIndex
         guard let arr = tabs[worktreeID], arr.indices.contains(tabIndex) else { return }
         // Activating a tab clears its unread-completion bold.
@@ -782,6 +816,7 @@ extension AppState {
             NSWorkspace.shared.open(url)
             return
         }
+        recordExplicitTabSelection(worktreeID: worktreeID)
         if let existingIndex = Self.webviewTabIndex(in: tabs[worktreeID] ?? [], showing: url) {
             activeTabIndices[worktreeID] = existingIndex
         } else {

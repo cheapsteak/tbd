@@ -1139,6 +1139,10 @@ final class AppState {
     /// still mid-create — treating that as loaded stranded the worktree without
     /// its persisted "active = agent" selection for the rest of the session.
     @ObservationIgnored var tabStateHydratedWorktreeIDs: Set<UUID> = []
+    /// Per-worktree count of explicit user tab selections (`setActiveTab`).
+    @ObservationIgnored var tabSelectionCounts: [UUID: Int] = [:]
+    /// The selection count when hydration was first scheduled, retained across retries.
+    @ObservationIgnored var tabSelectionAtHydrationStart: [UUID: Int] = [:]
     /// `listTabs` fetches already spent trying to hydrate a worktree, capped at
     /// `maxTabStateHydrationAttempts`. Without a cap, a worktree whose tab state
     /// is legitimately and permanently empty re-fires the RPC on every
@@ -4743,7 +4747,13 @@ final class AppState {
                     let previous = (worktrees[repoID] ?? []).map(\.id)
                     worktrees[repoID] = merged
                     listsChanged = true
-                    forgetDevServerState(droppedFrom: previous, keeping: Set(merged.map(\.id)))
+                    let kept = Set(merged.map(\.id))
+                    forgetDevServerState(droppedFrom: previous, keeping: kept)
+                    // A row that moved to scratch or another repo still owns its restore.
+                    for id in previous
+                    where !kept.contains(id) && tabSelectionAtHydrationStart[id] != nil && findWorktree(id: id) == nil {
+                        tabSelectionAtHydrationStart.removeValue(forKey: id)
+                    }
                 }
             } else if !listsAreFenced {
                 var grouped: [UUID: [Worktree]] = [:]
@@ -4779,9 +4789,13 @@ final class AppState {
                     scratchWorktrees = sortedScratch
                     listsChanged = true
                 }
-                forgetDevServerState(
-                    droppedFrom: previousIDs,
-                    keeping: Set(grouped.values.joined().map(\.id) + sortedScratch.map(\.id)))
+                let kept = Set(grouped.values.joined().map(\.id) + sortedScratch.map(\.id))
+                forgetDevServerState(droppedFrom: previousIDs, keeping: kept)
+                if listsChanged {
+                    for id in tabSelectionAtHydrationStart.keys where !kept.contains(id) {
+                        tabSelectionAtHydrationStart.removeValue(forKey: id)
+                    }
+                }
             }
             // Restored history is computed against these lists; recompute the
             // arrows now that they have loaded (no save — nothing changed).
