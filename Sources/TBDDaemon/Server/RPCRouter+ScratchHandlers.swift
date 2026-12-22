@@ -572,22 +572,30 @@ extension RPCRouter {
                     return RPCResponse(error: "Migrating the scratch space's sessions failed: \(error.localizedDescription).\(repoNote) The folder could NOT be moved back to \(wt.path) (\(moveBackError.localizedDescription)) — it currently still lives at \(dest); the scratch row was not marked promoted.")
                 }
             }
-            // File copies stay OUTSIDE the transaction: idempotent
-            // copy-if-newer snapshots, safe to redo and useless to roll back.
-            await migrateClaudeProjectDirs(
-                oldPath: wt.path, newPath: repo.path, terminals: migratedTerminals)
-
             // .repoAdded was already broadcast by addRepo. Announce the moved
             // terminals and panel surfaces under their new worktree, then the
-            // scratch row's exit from the active section — same delta
-            // scratch.archive/delete use.
+            // scratch row's exit from the active section — the delta
+            // scratch.archive/delete use, but naming the main worktree as the
+            // row's successor, so clients move the live sessions' tabs to it
+            // rather than treat the sessions as ended.
+            //
+            // Ahead of the file copies, which can take a while: a client whose
+            // poll sees the scratch row gone before the delta says where it
+            // went drops it from the selection.
+            let successor = await promotedMainRow(mainWorktree, tmuxServer: wt.tmuxServer)
             for terminal in migratedTerminals {
                 subscriptions.broadcast(delta: .terminalCreated(TerminalDelta(
                     terminalID: terminal.id, worktreeID: mainWorktree.id, label: terminal.label)))
             }
             subscriptions.broadcastPanelSurfacesChanged(
                 worktreeID: mainWorktree.id, surfaces: movedPanelSurfaces)
-            subscriptions.broadcast(delta: .worktreeArchived(WorktreeIDDelta(worktreeID: wt.id)))
+            subscriptions.broadcast(delta: .worktreeArchived(WorktreeIDDelta(
+                worktreeID: wt.id, successor: successor)))
+
+            // File copies stay OUTSIDE the transaction: idempotent
+            // copy-if-newer snapshots, safe to redo and useless to roll back.
+            await migrateClaudeProjectDirs(
+                oldPath: wt.path, newPath: repo.path, terminals: migratedTerminals)
         } else {
             // Set the promotion pointer even though nothing migrated: the
             // folder DID move and the repo IS registered, so the row must not
@@ -600,6 +608,23 @@ extension RPCRouter {
         scratchLogger.info("scratch.promote: \(wt.id, privacy: .public) -> repo \(repo.id, privacy: .public) at \(dest, privacy: .public)")
         return try RPCResponse(result: ScratchPromoteResult(
             worktreeID: wt.id, repoID: repo.id, repoPath: repo.path, repoDisplayName: repo.displayName))
+    }
+
+    /// The promoted repo's main worktree as the row migration left it, for the
+    /// archive delta's `successor`. The migration has committed by now, so a
+    /// failed read must not fail the promote or drop the successor from the
+    /// delta: the row read before the migration stands in, with the one field
+    /// of it the migration changed.
+    private func promotedMainRow(_ main: LocalWorktree, tmuxServer: String) async -> Worktree {
+        do {
+            if let stored = try await db.worktrees.get(id: main.id) { return stored }
+            scratchLogger.error("scratch.promote: main worktree \(main.id, privacy: .public) not found after migration")
+        } catch {
+            scratchLogger.error("scratch.promote: could not re-read main worktree \(main.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+        var row = main.worktree
+        row.tmuxServer = tmuxServer
+        return row
     }
 
     /// Snapshot the promoted scratch space's Claude project directories into

@@ -196,6 +196,51 @@ struct ScratchPromoteMigrationTests {
                 "nothing was deleted, so no removal is broadcast for the scratch worktree")
     }
 
+    /// The scratch row's archive delta names the main worktree, as the
+    /// migration left it, so clients move the live sessions there instead of
+    /// treating them as ended.
+    @Test func promoteArchiveDeltaNamesTheMainWorktreeAsSuccessor() async throws {
+        let (home, cleanup) = isolate(); defer { cleanup() }
+        let db = try TBDDatabase(inMemory: true)
+        let deltas = PromoteBroadcastDeltas()
+        let subscriptions = StateSubscriptionManager()
+        subscriptions.addSubscriber { data in
+            if let delta = try? JSONDecoder().decode(StateDelta.self, from: data) {
+                deltas.append(delta)
+            }
+            return true
+        }
+        let router = makeRouter(db, home: home, subscriptions: subscriptions)
+
+        let created = await router.handle(try RPCRequest(
+            method: RPCMethod.scratchCreate, params: ScratchCreateParams(name: nil)))
+        let wt = try created.decodeResult(Worktree.self)
+        try await gitInitCommit(at: wt.localPath)
+
+        let dest = home.appendingPathComponent("projects/promoted-successor").path
+        let resp = await router.handle(try RPCRequest(
+            method: RPCMethod.scratchPromote,
+            params: ScratchPromoteParams(worktreeID: wt.id, destPath: dest, displayName: nil)))
+        #expect(resp.success)
+        let result = try resp.decodeResult(ScratchPromoteResult.self)
+        let mainWt = try #require(
+            try await db.worktrees.list(repoID: result.repoID, status: .main).first)
+
+        let archives = deltas.snapshot().compactMap { delta -> WorktreeIDDelta? in
+            if case .worktreeArchived(let archive) = delta { return archive }
+            return nil
+        }
+        let archive = try Self.single(archives)
+        #expect(archive.worktreeID == wt.id)
+        let successor = try #require(archive.successor)
+        #expect(successor.id == mainWt.id)
+        #expect(successor.repoID == result.repoID)
+        #expect(successor.status == .main)
+        #expect(successor.localPath == mainWt.localPath)
+        #expect(successor.tmuxServer == wt.tmuxServer,
+                "the row is read after the migration gave it the scratch space's server")
+    }
+
     private static func single<Element>(
         _ elements: [Element], sourceLocation: SourceLocation = #_sourceLocation
     ) throws -> Element {

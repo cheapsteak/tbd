@@ -1195,9 +1195,10 @@ final class AppState {
     @ObservationIgnored var worktreeMoveTasks: [UUID: Task<Void, Never>] = [:]
     /// The number the next `refreshWorktrees` fetch gets when it is sent.
     @ObservationIgnored var nextWorktreeFetchNumber: UInt64 = 0
-    /// A fetch numbered below this was sent before a move's RPC succeeded, so
-    /// it may have read the daemon before that commit; `refreshWorktrees`
-    /// discards its result.
+    /// A fetch numbered below this was sent before a move's RPC succeeded, or
+    /// before a promoted scratch space's archive delta landed, so it may have
+    /// read the daemon before that commit; `refreshWorktrees` discards its
+    /// result.
     @ObservationIgnored var worktreeFetchFence: UInt64 = 0
     /// Weak terminal views keyed by terminal UUID, used to restore AppKit first
     /// responder after worktree navigation.
@@ -1986,6 +1987,19 @@ final class AppState {
             if protected.contains(entry) { return false }
             nonProtectedKept += 1
             return nonProtectedKept > keepAliveLimit
+        }
+    }
+
+    /// Puts `successorID` in `id`'s place in both recency logs, when a
+    /// worktree's sessions carry on under another one. The pager then unmounts
+    /// the archived row's view, whose terminal views would otherwise stay
+    /// attached to sessions the successor's views need to attach to.
+    func replaceInRecencyLogs(_ id: UUID, with successorID: UUID) {
+        if recentlyVisitedWorktreeIDs.contains(id) {
+            recentlyVisitedWorktreeIDs = Self.replacing(id, with: successorID, in: recentlyVisitedWorktreeIDs)
+        }
+        if recentWorktreeIDs.contains(id) {
+            recentWorktreeIDs = Self.replacing(id, with: successorID, in: recentWorktreeIDs)
         }
     }
 
@@ -3685,14 +3699,21 @@ final class AppState {
             worktree, delta: delta,
             composer: composerTargetsByWorktreeID.removeValue(forKey: delta.worktreeID))
 
-        removeArchivedWorktreeFromState(id: delta.worktreeID)
+        removeArchivedWorktreeFromState(id: delta.worktreeID, successor: delta.successor)
+
+        // A promote's successor belongs to a repo the app may not have listed
+        // yet. Its detail pane shows without it, but its sidebar row does not.
+        if let repoID = delta.successor?.repoID, !repos.contains(where: { $0.id == repoID }) {
+            Task { [weak self] in await self?.refreshRepos() }
+        }
 
         // The mirror of the `.worktreeRevived` case: an archive that originated
         // elsewhere (the CLI, a hook, a script) must ADD the row to the Scratch
         // section's Archived tab, or an archived scratch space looks deleted:
         // gone from the sidebar and absent from the only view that lists it.
-        // Cheap because the listing is small and unpaginated.
-        if worktree?.isScratch == true {
+        // Cheap because the listing is small and unpaginated. Only a scratch
+        // space has a successor, and a poll may have dropped its row already.
+        if worktree?.isScratch == true || delta.successor != nil {
             Task { [weak self] in await self?.refreshArchivedScratch() }
         }
 
@@ -4775,8 +4796,21 @@ final class AppState {
             let terminalSnapshotGeneration = terminalReplacementObservationGeneration
             let allTerminals = try await terminalsListFetcher()
             let terminalsByWorktree = Dictionary(grouping: allTerminals, by: { $0.worktreeID })
-            let visibleWorktreeIDs = Set(fetched.map(\.id))
+            // Less any row archived while the terminals were fetched: a list
+            // read before a promote would put the scratch space's terminals
+            // back under it, beside the ones its successor took over.
+            let visibleWorktreeIDs = Set(fetched.map(\.id)).subtracting(recentlyArchivedWorktreeIDs.keys)
+            let listedTerminalIDs = Set(allTerminals.map(\.id))
             for wtID in visibleWorktreeIDs {
+                // A promote that commits between the two fetches leaves its
+                // scratch space in the first and its terminals, under their
+                // new worktree, in the second. Adopting that as "no terminals"
+                // would delete the split layouts and tabs the archive delta is
+                // about to move (`moveWorkspace(of:to:)`).
+                if terminalsByWorktree[wtID] == nil,
+                   terminals[wtID]?.contains(where: { listedTerminalIDs.contains($0.id) }) == true {
+                    continue
+                }
                 adoptTerminalSnapshot(
                     terminalsByWorktree[wtID] ?? [],
                     worktreeID: wtID,
