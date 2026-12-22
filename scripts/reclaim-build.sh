@@ -28,15 +28,18 @@
 #
 # The rails that ask git, ps or the file system fail closed: "could not find
 # out" does not count as "no".
-#   - A rail that cannot read its answer (git, ps or a path lookup failed, or the
-#     shell is out of open files) holds that worktree back and logs one WARNING
-#     saying what could not be read. The worktree gets that rail's usual SKIP
-#     label. When git cannot answer for a folder with no .git of its own, the git
-#     rails let it pass without a warning.
+#   - A rail that cannot read its answer (git, ps, grep or a path lookup failed,
+#     or the shell is out of open files) holds that worktree back and logs one
+#     WARNING saying what could not be read. The worktree gets that rail's usual
+#     SKIP label. When git fails, a folder passes the git rails without a warning
+#     only if neither it nor any folder above it has a .git.
 #   - When lsof cannot be resolved, or reports no cwd at all, every worktree
 #     counts as live and the run reclaims nothing. Every live process has a cwd,
 #     so an empty answer means a broken probe, never an idle machine.
-#   - Installs whose idle time cannot be read are neither planned nor reaped.
+#   - An age that find or stat could not read in full holds the worktree back:
+#     it is not planned, and a planned build or install is not reaped.
+#   - With RECLAIM_EXCLUDE_PATH set, a worktree whose real path cannot be read
+#     is held back (SKIP excluded), since it may be the excluded one.
 #
 # Test seams (env):
 #   RECLAIM_WT_JSON     file with `tbd worktree list --json` output (default: run the CLI)
@@ -51,9 +54,10 @@
 #   RECLAIM_REPO_ROOTS  newline-separated repo roots to scan for .claude/worktrees/*
 #                       (default: derived from the TBD worktree list's git-common-dir)
 #   RECLAIM_EXCLUDE_PATH  single worktree path to skip unconditionally (all tiers,
-#                       both enumeration sources). Paths are canonicalized before
-#                       comparing, so symlinked/trailing-slash/relative variants of
-#                       the same dir still match. Empty/unset = no exclusion.
+#                       both enumeration sources). Paths are compared as given and
+#                       canonicalized, so symlinked/trailing-slash/relative variants
+#                       of the same dir still match, and so does the path as given
+#                       when its real path cannot be read. Empty/unset = no exclusion.
 #                       restart.sh passes its own worktree here so the background
 #                       reclaim it fires can never race the swift build it overlaps.
 #   RECLAIM_OPTOUT_FILE marker file for per-worktree/repo opt-out (default .tbd-reclaim-optout)
@@ -141,11 +145,24 @@ canon_path() {
   (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"
 }
 
-# newest_mtime DIR -> epoch of newest regular file under DIR (empty if none)
+# newest_mtime DIR -> epoch of newest regular file under DIR (empty if none, or
+# if DIR is missing). Exit 1 when find or stat failed anywhere under DIR: find
+# skips a folder it cannot open and prints the rest, so the newest file may be
+# the one it missed. Read it through read_clock.
 newest_mtime() {
   local dir="$1"
   [[ -d "$dir" ]] || return 0
-  { find "$dir" -type f -print0 2>/dev/null | xargs -0 stat -f '%m' 2>/dev/null | sort -rn | head -1; } || true
+  find "$dir" -type f -exec stat -f '%m' {} + 2>/dev/null | sort -rn | head -1
+  [[ "${PIPESTATUS[0]}" == 0 ]]
+}
+
+# read_clock VAR CLOCK DIR -> sets VAR to what `CLOCK DIR` prints: an epoch, or
+# empty when no file was found. Exit 1, with VAR empty, when the clock could not
+# be read. Uses probe, so a `$(...)` that never ran does not pass for "no file".
+read_clock() {
+  local answer; answer="$(probe "$2" "$3")" || true
+  if [[ "$answer" != *"$PROBE_END" ]]; then printf -v "$1" '%s' ""; return 1; fi
+  printf -v "$1" '%s' "${answer%%$'\n'*}"
 }
 
 # dir_mtime DIR -> mtime of DIR itself (empty if missing). Cheap single stat —
@@ -192,21 +209,27 @@ eligible_install_dirs() {
 # EXCLUDING heavy regenerable / VCS dirs (node_modules/.venv/.terraform/.build/
 # .git). Tracks real USE (source edits, test output, logs) instead of the install
 # dir's own mtime, which only moves on install and reads an actively developed
-# worktree as idle. Empty if no non-pruned file exists.
+# worktree as idle. Empty if no non-pruned file exists. Exit 1 when find or stat
+# failed on any part it searched, as newest_mtime does.
 worktree_newest_mtime() {
   local wt="$1"
   [[ -d "$wt" ]] || return 0
-  { find "$wt" \( -name node_modules -o -name .venv -o -name .terraform -o -name .build -o -name .git \) -prune -o -type f -print0 2>/dev/null \
-      | xargs -0 stat -f '%m' 2>/dev/null | sort -rn | head -1; } || true
+  find "$wt" \( -name node_modules -o -name .venv -o -name .terraform -o -name .build -o -name .git \) -prune \
+      -o -type f -exec stat -f '%m' {} + 2>/dev/null | sort -rn | head -1
+  [[ "${PIPESTATUS[0]}" == 0 ]]
 }
 
 # has_active_build WORKTREE_PATH -> exit 0 if a swift build process references it
 # (or a dsymutil step). The matcher lives in dsym-prune-lib.sh, which also uses
-# it to hold the dSYM prune off a link in progress.
+# it to hold the dSYM prune off a link in progress. Only its exit 1 means "no
+# build": anything higher is grep failing, or failing to start.
 has_active_build() {
-  local lines; lines="$(probe _ps_lines)" || true
+  local lines rc=0
+  lines="$(probe _ps_lines)" || true
   [[ "$lines" == *"$PROBE_END" ]] || { hold_back "$1" "the process list"; return 0; }
-  printf '%s\n' "$lines" | build_procs_name "$1"
+  printf '%s\n' "$lines" | build_procs_name "$1" || rc="${PIPESTATUS[1]}"
+  (( rc <= 1 )) && return "$rc"
+  hold_back "$1" "the process list (grep exit $rc)"
 }
 
 # live_cwds -> newline-separated, deduped absolute cwds of every live process,
@@ -278,16 +301,35 @@ has_live_binary() {
   hold_back "$1" "the process list"
 }
 
+# in_a_repo PATH -> exit 0 if PATH or a folder above it has a .git, so git would
+# answer for PATH from that repo. Used when git fails: git also says "not a git
+# repository" when it cannot read the repo's .git, so its own answer cannot
+# clear a folder. Checks the path as given and its real path, which is the one
+# git walks up. Exit 0 when the real path is unknown.
+in_a_repo() {
+  local p real
+  real="$(canon_path "${1%/}")"
+  [[ -n "$real" ]] || return 0
+  for p in "${1%/}" "$real"; do
+    while [[ -n "$p" ]]; do
+      [[ -e "$p/.git" ]] && return 0
+      [[ "$p" == */* ]] || break
+      p="${p%/*}"
+    done
+  done
+  [[ -e /.git ]]
+}
+
 # is_dirty WORKTREE -> exit 0 if the worktree has uncommitted changes, or if git
-# could not read all of it. When git cannot answer for a path with no .git of
-# its own, the path counts as clean.
+# could not read all of it. When git cannot answer for a path that is in no
+# repo, the path counts as clean.
 is_dirty() {
   local wt="$1" out
   out="$(probe _git_status_lines "$wt")" || true
   [[ "$out" == $'\n'"$PROBE_END" ]] && return 1
   # "XY path" is a change. Anything else is git saying what went wrong.
   [[ "$out" == ??" "* ]] && return 0
-  [[ -e "$wt/.git" ]] || return 1
+  in_a_repo "$wt" || return 1
   hold_back "$wt" "git status${out:+ (${out%%$'\n'*})}"
 }
 
@@ -295,7 +337,7 @@ is_dirty() {
 # Parses --porcelain output: each block starts with "worktree <path>", and a locked
 # worktree's block contains a line that is exactly "locked" or starts with "locked ".
 # Paths are canonicalized before comparing. When git cannot answer for a path
-# with no .git of its own, the path counts as not locked.
+# that is in no repo, the path counts as not locked.
 #
 # The list is read into a variable, never from `< <(...)`: bash 3.2 closes the
 # descriptor behind a process substitution only when control is back outside
@@ -316,7 +358,7 @@ is_worktree_locked() {
         [[ "$cur" == "$target" ]] && return 0 ;;
     esac
   done <<< "$lines"
-  [[ -e "$1/.git" ]] || return 1
+  in_a_repo "$1" || return 1
   hold_back "$1" "its git worktree lock"
 }
 
@@ -333,14 +375,14 @@ has_reclaimable() {
 # reclaim_opted_out WORKTREE -> exit 0 if opted out via marker file.
 # Per-worktree or per-repo opt-out marker makes the reaper skip it on EVERY
 # invocation path (launchd, restart.sh, manual), unlike TBD_SKIP_RECLAIM which
-# only gates restart.sh's background launch. A path that is not in a git repo has
-# no repo marker to look for.
+# only gates restart.sh's background launch. A path that is in no repo has no
+# repo marker to look for.
 reclaim_opted_out() {
   local wt="$1" root
   [[ -e "$wt/$RECLAIM_OPTOUT_FILE" ]] && return 0
   root="$(probe repo_root_for_worktree "$wt")" || true
   if [[ "$root" != *"$PROBE_END" ]]; then
-    [[ -e "$wt/.git" ]] || return 1
+    in_a_repo "$wt" || return 1
     hold_back "$wt" "its repo root"
     return 0
   fi
@@ -434,12 +476,13 @@ plan_worktree() {
     # debug build, which Tier 1 never touches, so the clock is independent.
     # Derive the build-triple dir by glob so this fires on Intel
     # (x86_64-apple-macosx) as well as Apple Silicon (arm64-apple-macosx).
+    # A clock that cannot be read holds back the whole worktree, installs too.
     dbg_dir="$(find "$build" -maxdepth 1 -type d -name '*-apple-macosx' 2>/dev/null | head -1)"
-    dbg_m="$(newest_mtime "$dbg_dir")"
+    read_clock dbg_m newest_mtime "$dbg_dir" || { hold_back "$wt" "the age of its build"; return 0; }
     if [[ -n "$dbg_m" ]] && (( now - dbg_m >= t2 )) && (( sessions == 0 )); then
       echo "PLAN tier2 $wt"; emitted=true
     else
-      idx_m="$(newest_mtime "$build/index-build")"
+      read_clock idx_m newest_mtime "$build/index-build" || { hold_back "$wt" "the age of its index"; return 0; }
       if [[ -n "$idx_m" ]] && (( now - idx_m >= t1 )); then
         echo "PLAN tier1 $wt"; emitted=true
       fi
@@ -463,8 +506,8 @@ plan_worktree() {
   if [[ "$source" == "agent" ]] && (( sessions == 0 )) && [[ -n "$(eligible_install_dirs "$wt")" ]]; then
     # An eligible install has a manifest beside it, which is a file this clock
     # counts, so an empty answer means the files could not be read.
-    local act; act="$(worktree_newest_mtime "$wt")"
-    if [[ -z "$act" ]]; then
+    local act
+    if ! read_clock act worktree_newest_mtime "$wt" || [[ -z "$act" ]]; then
       hold_back "$wt" "when it was last used"
     elif (( now - act >= t2 )); then
       echo "PLAN installs $wt"; emitted=true
@@ -501,18 +544,30 @@ main() {
   # canonicalized in the loop so symlink/trailing-slash/relative variants of
   # the same dir can't defeat the match (restart.sh derives its REPO_ROOT
   # from dirname "$0", which need not be textually identical to what the
-  # TBD list or the .claude/worktrees glob reports).
-  local exclude_canon=""
-  if [[ -n "${RECLAIM_EXCLUDE_PATH:-}" ]]; then
-    exclude_canon="$(canon_path "$RECLAIM_EXCLUDE_PATH")"
+  # TBD list or the .claude/worktrees glob reports). The paths are compared as
+  # given too, which still works when a real path cannot be read. A worktree
+  # whose own real path cannot be read may be the excluded one, so it is held
+  # back.
+  local exclude="${RECLAIM_EXCLUDE_PATH:-}" exclude_canon="" wt_canon
+  if [[ -n "$exclude" ]]; then
+    exclude="${exclude%/}"
+    exclude_canon="$(canon_path "$exclude")"
   fi
 
   local wt sessions source
   while IFS=$'\t' read -r wt sessions source; do
     [[ -n "$wt" ]] || continue
-    if [[ -n "$exclude_canon" && "$(canon_path "$wt")" == "$exclude_canon" ]]; then
-      echo "SKIP excluded $wt"
-      continue
+    if [[ -n "$exclude" ]]; then
+      if [[ "${wt%/}" == "$exclude" ]]; then
+        echo "SKIP excluded $wt"; continue
+      fi
+      wt_canon="$(canon_path "${wt%/}")"
+      if [[ -z "$wt_canon" ]]; then
+        hold_back "$wt" "its real path"; echo "SKIP excluded $wt"; continue
+      fi
+      if [[ "$wt_canon" == "$exclude" || "$wt_canon" == "$exclude_canon" ]]; then
+        echo "SKIP excluded $wt"; continue
+      fi
     fi
     if reclaim_opted_out "$wt"; then echo "SKIP opted-out $wt"; continue; fi
     if is_worktree_locked "$wt"; then echo "SKIP locked $wt"; continue; fi
@@ -538,7 +593,11 @@ main() {
           # fetch phase (top-level swift-build carries no worktree path; its git
           # children do the writing). A live fetch/build/index touches .build
           # continuously, so skip if anything under .build was written very recently.
-          local newest; newest="$(newest_mtime "$path/.build")"
+          # The plan saw files here, so a .build that shows none was not read.
+          local newest
+          if ! read_clock newest newest_mtime "$path/.build" || [[ -z "$newest" && -d "$path/.build" ]]; then
+            hold_back "$path" "the age of its build"; continue
+          fi
           if [[ -n "$newest" ]] && (( $(_now) - newest < RECLAIM_ACTIVE_GRACE )); then
             log "skip (recently active): $path"; continue
           fi
