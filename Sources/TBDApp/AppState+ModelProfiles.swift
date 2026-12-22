@@ -408,6 +408,21 @@ extension AppState {
         }
     }
 
+    /// Persist whether a Claude session resumed under another account continues
+    /// without Claude Code's account dialog, then re-fetch capabilities so the
+    /// Settings toggle reflects the daemon's persisted state. Applies to each
+    /// Claude session's next start or resume.
+    func setClaudeCrossAccountResumeEnabled(_ enabled: Bool) async {
+        do {
+            try await claudeCrossAccountResumeSetter(enabled)
+            await refreshDaemonCapabilities()
+        } catch {
+            logger.error("Failed to set Claude account switching: \(error, privacy: .public)")
+            showAlert(
+                "Failed to set Claude account switching: \(error.localizedDescription)", isError: true)
+        }
+    }
+
     /// Set or clear a per-repo model profile override.
     func setRepoProfileOverride(repoID: UUID, profileID: UUID?) async {
         do {

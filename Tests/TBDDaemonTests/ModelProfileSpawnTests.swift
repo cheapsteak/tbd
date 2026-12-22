@@ -43,28 +43,36 @@ private extension FakeHolderLaunch {
             .joined(separator: "\n")
     }
 
-    /// The command lines of the launches from position `start` on that start
-    /// Claude, in order.
-    func claudeCommands(from start: Int = 0) -> [String] {
+    /// The launches from position `start` on that start Claude, in order.
+    func claudeLaunches(from start: Int = 0) -> [Launch] {
         launches.dropFirst(start)
-            .compactMap(\.commandLine)
-            .filter { $0.contains("claude --") }
+            .filter { $0.commandLine?.contains("claude --") ?? false }
+    }
+
+    /// The command lines of `claudeLaunches(from:)`.
+    func claudeCommands(from start: Int = 0) -> [String] {
+        claudeLaunches(from: start).compactMap(\.commandLine)
     }
 }
 
-/// One of the two operator settings every Claude spawn path reads from config
-/// when it builds the command, and the flag it decides. The spawn-path tests
-/// run each path with each setting untouched (the shipped default), chosen on
-/// and chosen off.
+/// One of the operator settings every Claude spawn path reads from config at
+/// launch, and the flag or environment variable it decides. The spawn-path
+/// tests run each path with each setting untouched (the shipped default),
+/// chosen on and chosen off.
 enum ClaudeLaunchSetting: String, CaseIterable, Sendable {
     case skipPermissions
     case chrome
+    case crossAccountResume
 
-    /// The flag both Claude branches carry while the setting is on.
-    var flag: String {
+    /// Whether `launch` carries what the setting adds while it is on: its flag
+    /// in the command line, or its variable in the process environment.
+    func isCarried(by launch: FakeHolderLaunch.Launch) -> Bool {
+        let words = (launch.commandLine ?? "").split(separator: " ").map(String.init)
         switch self {
-        case .skipPermissions: return ClaudeSpawnCommandBuilder.skipPermissionsFlag
-        case .chrome: return ClaudeSpawnCommandBuilder.chromeFlag
+        case .skipPermissions: return words.contains(ClaudeSpawnCommandBuilder.skipPermissionsFlag)
+        case .chrome: return words.contains(ClaudeSpawnCommandBuilder.chromeFlag)
+        case .crossAccountResume:
+            return launch.request.environment[ClaudeLaunchSettings.accountDialogVariable] != nil
         }
     }
 
@@ -73,6 +81,7 @@ enum ClaudeLaunchSetting: String, CaseIterable, Sendable {
         switch self {
         case .skipPermissions: return Config.claudeSkipPermissionsEnabledDefault
         case .chrome: return Config.claudeChromeEnabledDefault
+        case .crossAccountResume: return Config.claudeCrossAccountResumeEnabledDefault
         }
     }
 
@@ -83,6 +92,7 @@ enum ClaudeLaunchSetting: String, CaseIterable, Sendable {
         switch self {
         case .skipPermissions: try await db.config.setClaudeSkipPermissionsEnabled(choice)
         case .chrome: try await db.config.setClaudeChromeEnabled(choice)
+        case .crossAccountResume: try await db.config.setClaudeCrossAccountResumeEnabled(choice)
         }
     }
 }
@@ -189,26 +199,26 @@ struct ModelProfileSpawnTests {
 
     // MARK: - Spawn paths: the launch settings
     //
-    // Every path that starts a Claude session reads the skip-permissions and
-    // Chrome settings from config when it builds the command. The builder's
-    // unit tests pass both values themselves, so only a real spawn path shows
+    // Every path that starts a Claude session reads the launch settings from
+    // config when it builds the command and its environment. The unit tests
+    // pass the values themselves, so only a real spawn path shows
     // that its call site passes the settings it read. Each test below runs one
     // path with each setting untouched (NULL, the shipped default), chosen on
     // and chosen off.
 
-    /// Every command in `commands` carries `setting`'s flag exactly when the
+    /// Every launch in `launches` carries what `setting` adds exactly when the
     /// setting resolves on — `choice`, or the shipped default when untouched —
     /// and none carries `--no-chrome`, which TBD never passes.
     private func expectLaunchSetting(
-        _ setting: ClaudeLaunchSetting, _ choice: Bool?, in commands: [String],
+        _ setting: ClaudeLaunchSetting, _ choice: Bool?, in launches: [FakeHolderLaunch.Launch],
         sourceLocation: SourceLocation = #_sourceLocation
     ) {
         let expected = choice ?? setting.shippedDefault
-        #expect(!commands.isEmpty, "no Claude command was launched", sourceLocation: sourceLocation)
-        for command in commands {
-            let words = command.split(separator: " ").map(String.init)
-            let carried = words.contains(setting.flag)
-            #expect(carried == expected, "\(command)", sourceLocation: sourceLocation)
+        #expect(!launches.isEmpty, "no Claude command was launched", sourceLocation: sourceLocation)
+        for launch in launches {
+            let command = launch.commandLine ?? ""
+            let carried = setting.isCarried(by: launch)
+            #expect(carried == expected, "\(setting): \(command)", sourceLocation: sourceLocation)
             #expect(!command.contains("--no-chrome"), "\(command)", sourceLocation: sourceLocation)
         }
     }
@@ -232,7 +242,7 @@ struct ModelProfileSpawnTests {
         let commands = holder.claudeCommands()
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --session-id") }, "\(commands)")
-        expectLaunchSetting(setting, choice, in: commands)
+        expectLaunchSetting(setting, choice, in: holder.claudeLaunches())
     }
 
     /// Reopening a closed Claude tab from Closed Terminals resumes its session
@@ -261,9 +271,10 @@ struct ModelProfileSpawnTests {
             params: TerminalHistoryReviveParams(worktreeID: wt.id, id: closing.id)))
         #expect(resp.success, "\(resp.error ?? "")")
         let reopened = try resp.decodeResult(Terminal.self)
-        let command = try #require(holder.launch(for: reopened.id)?.commandLine)
+        let launch = try #require(holder.launch(for: reopened.id))
+        let command = try #require(launch.commandLine)
         #expect(command.contains("claude --resume \(sessionID)"), "\(command)")
-        expectLaunchSetting(setting, choice, in: [command])
+        expectLaunchSetting(setting, choice, in: [launch])
     }
 
     /// The swap's resume arm: a fork of a session with a conversation resumes
@@ -299,7 +310,7 @@ struct ModelProfileSpawnTests {
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --resume \(sessionID) --fork-session") },
                 "\(commands)")
-        expectLaunchSetting(setting, choice, in: commands)
+        expectLaunchSetting(setting, choice, in: holder.claudeLaunches(from: beforeSwap))
     }
 
     /// The swap's fresh arm: a fork of a blank session starts a new session
@@ -339,7 +350,7 @@ struct ModelProfileSpawnTests {
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --session-id \(forkSessionID)") },
                 "\(commands)")
-        expectLaunchSetting(setting, choice, in: commands)
+        expectLaunchSetting(setting, choice, in: holder.claudeLaunches(from: beforeSwap))
     }
 
     /// A wake from hibernation resumes the parked session.
@@ -368,7 +379,7 @@ struct ModelProfileSpawnTests {
         let commands = holder.claudeCommands()
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --resume \(sessionID)") }, "\(commands)")
-        expectLaunchSetting(setting, choice, in: commands)
+        expectLaunchSetting(setting, choice, in: holder.claudeLaunches())
     }
 
     /// A new worktree's Claude primary, through the lifecycle's spawn of the
@@ -392,7 +403,7 @@ struct ModelProfileSpawnTests {
         let commands = holder.claudeCommands()
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --session-id") }, "\(commands)")
-        expectLaunchSetting(setting, choice, in: commands)
+        expectLaunchSetting(setting, choice, in: holder.claudeLaunches())
     }
 
     /// A worktree brought back with two archived Claude sessions: the first
@@ -420,38 +431,37 @@ struct ModelProfileSpawnTests {
         #expect(commands.count == 2)
         #expect(commands.contains { $0.contains("claude --resume ARCHIVED-1") }, "\(commands)")
         #expect(commands.contains { $0.contains("claude --resume ARCHIVED-2") }, "\(commands)")
-        expectLaunchSetting(setting, choice, in: commands)
+        expectLaunchSetting(setting, choice, in: holder.claudeLaunches())
     }
 
     // MARK: - Spawn paths: a config read that fails
 
-    /// Each command in `commands` carries neither launch flag: no
-    /// `--dangerously-skip-permissions` and no `--chrome`, as a spawn path
-    /// passes when it cannot read config. Both settings are on before the read
-    /// starts to fail, and both shipped defaults are on, so a path that fell
-    /// back to either would carry the flags.
-    private func expectNeitherLaunchFlag(
-        in commands: [String], sourceLocation: SourceLocation = #_sourceLocation
+    /// Each launch in `launches` carries nothing a launch setting adds: no
+    /// `--dangerously-skip-permissions`, no `--chrome` and no account-dialog
+    /// variable, as when a spawn path cannot read config. Every setting is on
+    /// before the read starts to fail, and every shipped default is on, so a
+    /// path that fell back to either would carry them.
+    private func expectNoLaunchSetting(
+        in launches: [FakeHolderLaunch.Launch], sourceLocation: SourceLocation = #_sourceLocation
     ) {
         for setting in ClaudeLaunchSetting.allCases {
-            expectLaunchSetting(setting, false, in: commands, sourceLocation: sourceLocation)
+            expectLaunchSetting(setting, false, in: launches, sourceLocation: sourceLocation)
         }
     }
 
-    /// Both settings chosen on, then the config made unreadable.
-    private func chooseBothOnThenFailTheConfigRead(_ db: TBDDatabase) async throws {
-        try await db.config.setClaudeSkipPermissionsEnabled(true)
-        try await db.config.setClaudeChromeEnabled(true)
+    /// Every launch setting chosen on, then the config made unreadable.
+    private func chooseAllOnThenFailTheConfigRead(_ db: TBDDatabase) async throws {
+        for setting in ClaudeLaunchSetting.allCases { try await setting.choose(true, in: db) }
         try await db.makeConfigUnreadable()
     }
 
-    @Test("terminal.create: a failed config read starts Claude with neither launch flag")
+    @Test("terminal.create: a failed config read starts Claude with no launch setting")
     func terminalCreateFailsSafeOnAFailedConfigRead() async throws {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
         let (_, wt) = try await seedRepoAndWorktree(db)
         defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
-        try await chooseBothOnThenFailTheConfigRead(db)
+        try await chooseAllOnThenFailTheConfigRead(db)
 
         let resp = await router.handle(try RPCRequest(
             method: RPCMethod.terminalCreate,
@@ -461,10 +471,10 @@ struct ModelProfileSpawnTests {
         let commands = holder.claudeCommands()
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --session-id") }, "\(commands)")
-        expectNeitherLaunchFlag(in: commands)
+        expectNoLaunchSetting(in: holder.claudeLaunches())
     }
 
-    @Test("revive: a failed config read reopens Claude with neither launch flag")
+    @Test("revive: a failed config read reopens Claude with no launch setting")
     func reviveFailsSafeOnAFailedConfigRead() async throws {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
@@ -476,19 +486,20 @@ struct ModelProfileSpawnTests {
             label: TerminalLabel.claudeCode, claudeSessionID: sessionID, kind: .claude)
         await db.terminalHistory.recordOnClose(terminal: closing, capture: nil)
         try await db.terminals.delete(id: closing.id)
-        try await chooseBothOnThenFailTheConfigRead(db)
+        try await chooseAllOnThenFailTheConfigRead(db)
 
         let resp = await router.handle(try RPCRequest(
             method: RPCMethod.terminalHistoryRevive,
             params: TerminalHistoryReviveParams(worktreeID: wt.id, id: closing.id)))
         #expect(resp.success, "\(resp.error ?? "")")
         let reopened = try resp.decodeResult(Terminal.self)
-        let command = try #require(holder.launch(for: reopened.id)?.commandLine)
+        let launch = try #require(holder.launch(for: reopened.id))
+        let command = try #require(launch.commandLine)
         #expect(command.contains("claude --resume \(sessionID)"), "\(command)")
-        expectNeitherLaunchFlag(in: [command])
+        expectNoLaunchSetting(in: [launch])
     }
 
-    @Test("swap resume: a failed config read forks Claude with neither launch flag")
+    @Test("swap resume: a failed config read forks Claude with no launch setting")
     func swapResumeFailsSafeOnAFailedConfigRead() async throws {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
@@ -504,7 +515,7 @@ struct ModelProfileSpawnTests {
                 at: URL(fileURLWithPath: transcriptPath).deletingLastPathComponent())
         }
         let sessionID = try #require(source.claudeSessionID)
-        try await chooseBothOnThenFailTheConfigRead(db)
+        try await chooseAllOnThenFailTheConfigRead(db)
         let beforeSwap = holder.launches.count
 
         let swapResp = await router.handle(try RPCRequest(
@@ -516,16 +527,16 @@ struct ModelProfileSpawnTests {
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --resume \(sessionID) --fork-session") },
                 "\(commands)")
-        expectNeitherLaunchFlag(in: commands)
+        expectNoLaunchSetting(in: holder.claudeLaunches(from: beforeSwap))
     }
 
     // The swap's in-place holder arm parks the session before it launches, and
     // a park needs a reader over a real pty, which the holder double never
     // publishes. That arm's failed-read test is in the live suite:
-    // `HolderProfileSwapLiveTests.inPlaceSwapWhoseConfigReadFailsResumesWithNeitherLaunchFlag`.
+    // `HolderProfileSwapLiveTests.inPlaceSwapWhoseConfigReadFailsResumesWithNoLaunchSetting`.
 
     /// The swap's fresh arm: a fork of a blank session starts a new session.
-    @Test("swap fresh: a failed config read starts the new Claude with neither launch flag")
+    @Test("swap fresh: a failed config read starts the new Claude with no launch setting")
     func swapFreshFailsSafeOnAFailedConfigRead() async throws {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
@@ -542,7 +553,7 @@ struct ModelProfileSpawnTests {
         let source = try createResp.decodeResult(Terminal.self)
         let blankDir = try await seedBlankTranscript(db, source)
         defer { try? FileManager.default.removeItem(at: blankDir) }
-        try await chooseBothOnThenFailTheConfigRead(db)
+        try await chooseAllOnThenFailTheConfigRead(db)
         let beforeSwap = holder.launches.count
 
         let swapResp = await router.handle(try RPCRequest(
@@ -557,10 +568,10 @@ struct ModelProfileSpawnTests {
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --session-id \(forkSessionID)") },
                 "\(commands)")
-        expectNeitherLaunchFlag(in: commands)
+        expectNoLaunchSetting(in: holder.claudeLaunches(from: beforeSwap))
     }
 
-    @Test("wake: a failed config read resumes Claude with neither launch flag")
+    @Test("wake: a failed config read resumes Claude with no launch setting")
     func wakeFailsSafeOnAFailedConfigRead() async throws {
         let (router, db, holder) = makeFixture()
         defer { Task { await cleanup(db) } }
@@ -573,14 +584,107 @@ struct ModelProfileSpawnTests {
             transport: .holder)
         try await db.terminals.setHibernated(id: parked.id, sessionID: sessionID)
         await router.hibernationCoordinator.setHolderRegistry(router.holderRegistry)
-        try await chooseBothOnThenFailTheConfigRead(db)
+        try await chooseAllOnThenFailTheConfigRead(db)
 
         let result = await router.hibernationCoordinator.wake(terminalID: parked.id)
         #expect(result.isOk, "\(result)")
         let commands = holder.claudeCommands()
         #expect(commands.count == 1)
         #expect(commands.allSatisfy { $0.contains("claude --resume \(sessionID)") }, "\(commands)")
-        expectNeitherLaunchFlag(in: commands)
+        expectNoLaunchSetting(in: holder.claudeLaunches())
+    }
+
+    // MARK: - Spawn paths: the account-dialog setting
+
+    /// A parked holder row, written straight to the database, whose profile is
+    /// then switched to `profile` by the real cold swap. It names no process,
+    /// so the wake that follows starts a new one under `profile`.
+    private func seedParkedTabSwitched(
+        to profile: ModelProfile, _ router: RPCRouter, _ db: TBDDatabase,
+        worktreeID: UUID, sessionID: String
+    ) async throws -> UUID {
+        let parked = try await db.terminals.create(
+            worktreeID: worktreeID, tmuxWindowID: "", tmuxPaneID: "",
+            label: TerminalLabel.claudeCode, claudeSessionID: sessionID, kind: .claude,
+            transport: .holder)
+        try await db.terminals.setHibernated(id: parked.id, sessionID: sessionID)
+        await router.hibernationCoordinator.setHolderRegistry(router.holderRegistry)
+        let swap = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalSwapProfile,
+            params: TerminalSwapProfileParams(terminalID: parked.id, newProfileID: profile.id)))
+        #expect(swap.success, "\(swap.error ?? "")")
+        #expect(try await db.terminals.get(id: parked.id)?.profileID == profile.id)
+        return parked.id
+    }
+
+    /// The case the setting exists for: a parked tab moves to another account
+    /// and wakes there. On, the resumed session is told not to ask, by the
+    /// exact value Claude Code documents; off, TBD adds nothing.
+    @Test("cold swap then wake: the resumed session is told not to ask about the account only while the setting is on",
+          arguments: [true, false])
+    func wakeOnAnotherAccountFollowsTheAccountDialogSetting(_ enabled: Bool) async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        let destination = try await seedOAuthProfile(db, name: "B")
+        try await db.config.setClaudeCrossAccountResumeEnabled(enabled)
+        let sessionID = UUID().uuidString
+        let terminalID = try await seedParkedTabSwitched(
+            to: destination, router, db, worktreeID: wt.id, sessionID: sessionID)
+
+        let result = await router.hibernationCoordinator.wake(terminalID: terminalID)
+        #expect(result.isOk, "\(result)")
+
+        let launch = try #require(holder.launch(for: terminalID))
+        let command = try #require(launch.commandLine)
+        #expect(command.contains("claude --resume \(sessionID)"), "\(command)")
+        let configDir = try #require(launch.request.environment["CLAUDE_CONFIG_DIR"])
+        #expect(configDir.lowercased().contains(destination.id.uuidString.lowercased()))
+        let expected: String? = enabled ? "1" : nil
+        #expect(launch.request.environment["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] == expected)
+    }
+
+    /// The user's own override of the variable reaches the session unchanged
+    /// while the setting is on, here from the destination profile's overrides.
+    @Test("wake: a user's override of the account-dialog variable wins over the setting")
+    func anOverrideOfTheAccountDialogVariableWins() async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        let destination = try await seedOAuthProfile(db, name: "B")
+        try await db.modelProfiles.setEnvOverrides(
+            id: destination.id, overrides: ["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "0"])
+        try await db.config.setClaudeCrossAccountResumeEnabled(true)
+        let terminalID = try await seedParkedTabSwitched(
+            to: destination, router, db, worktreeID: wt.id, sessionID: UUID().uuidString)
+
+        let result = await router.hibernationCoordinator.wake(terminalID: terminalID)
+        #expect(result.isOk, "\(result)")
+
+        let launch = try #require(holder.launch(for: terminalID))
+        #expect(launch.request.environment["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] == "0")
+    }
+
+    @Test("terminal.create: a shell or Codex tab never gets the account-dialog variable",
+          arguments: [TerminalCreateType.shell, .codex])
+    func otherTerminalsNeverGetTheAccountDialogVariable(_ type: TerminalCreateType) async throws {
+        let (router, db, holder) = makeFixture()
+        defer { Task { await cleanup(db) } }
+        let (_, wt) = try await seedRepoAndWorktree(db)
+        defer { try? FileManager.default.removeItem(atPath: wt.localPath) }
+        try await db.config.setClaudeCrossAccountResumeEnabled(true)
+
+        let resp = await router.handle(try RPCRequest(
+            method: RPCMethod.terminalCreate,
+            params: TerminalCreateParams(worktreeID: wt.id, type: type)))
+        #expect(resp.success, "\(resp.error ?? "")")
+
+        #expect(holder.launches.count == 1)
+        for launch in holder.launches {
+            #expect(launch.request.environment["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] == nil)
+        }
     }
 
     // MARK: - Spawn: global default

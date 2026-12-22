@@ -1851,6 +1851,7 @@ extension WorktreeLifecycle {
                 worktreeID: worktreeID, displayName: worktree.displayName,
                 terminalID: plannedTerminalID1)
             primarySpawnTitle = spawnTitle
+            let launch = ClaudeLaunchSettings(config: config)
             let spawn = ClaudeSpawnCommandBuilder.build(
                 resumeID: isResume ? sessionUUID : nil,
                 forkSession: carryover != nil,
@@ -1880,8 +1881,8 @@ extension WorktreeLifecycle {
                 extraPluginDirs: primarySpawnExtras?.pluginDirs ?? [],
                 envSettingOverrides: claudeEnvOverrides,
                 sessionName: spawnTitle.name,
-                skipPermissions: config.claudeSkipPermissionsEnabled,
-                chrome: config.claudeChromeEnabled,
+                skipPermissions: launch.skipPermissions,
+                chrome: launch.chrome,
                 sessionModEnvironment: sessionMod?.environment ?? [:]
             )
             primaryCommand = spawn.command
@@ -1892,7 +1893,8 @@ extension WorktreeLifecycle {
             // Layer the builder's auth/routing env ON TOP of free-form
             // overrides so auth/routing stays final and free-form vars can't
             // clobber it.
-            primarySensitiveEnv = mergedEnvOverrides.merging(spawn.sensitiveEnv) { _, builder in builder }
+            primarySensitiveEnv = launch.processEnvironment(
+                overrides: mergedEnvOverrides, builder: spawn.sensitiveEnv)
             primaryProfileID = resolvedProfile?.profileID
             primaryLabel = primaryArchivedTab?.label ?? TerminalLabel.claudeCode
         }
@@ -2092,6 +2094,7 @@ extension WorktreeLifecycle {
                 let restoreSessionMod = SessionModSpawn.prepare(
                     config: config, claudeSessionID: sessionID,
                     incarnationID: nil, sessionsDir: sessionsDir, now: now())
+                let launch = ClaudeLaunchSettings(config: config)
                 let spawn = ClaudeSpawnCommandBuilder.build(
                     resumeID: sessionID,
                     freshSessionID: nil,
@@ -2120,8 +2123,8 @@ extension WorktreeLifecycle {
                     extraPluginDirs: restoreSpawnExtras?.pluginDirs ?? [],
                     envSettingOverrides: claudeEnvOverrides,
                     sessionName: restoreSpawnTitle.name,
-                    skipPermissions: config.claudeSkipPermissionsEnabled,
-                    chrome: config.claudeChromeEnabled,
+                    skipPermissions: launch.skipPermissions,
+                    chrome: launch.chrome,
                     sessionModEnvironment: restoreSessionMod?.environment ?? [:]
                 )
                 let perTermEnv: [String: String] = [
@@ -2138,7 +2141,8 @@ extension WorktreeLifecycle {
                         command: spawn.command,
                         env: perTermEnv,
                         // Same free-form-under-auth layering as the primary terminal.
-                        sensitiveEnv: mergedEnvOverrides.merging(spawn.sensitiveEnv) { _, builder in builder },
+                        sensitiveEnv: launch.processEnvironment(
+                            overrides: mergedEnvOverrides, builder: spawn.sensitiveEnv),
                         cols: resolvedCols,
                         rows: resolvedRows,
                         label: tab.label ?? TerminalLabel.claudeCode,

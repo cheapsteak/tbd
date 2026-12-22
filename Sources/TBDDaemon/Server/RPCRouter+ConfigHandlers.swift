@@ -227,6 +227,19 @@ extension RPCRouter {
         return .ok()
     }
 
+    /// Persist whether TBD turns off Claude Code's account dialog on the
+    /// sessions it starts (default ON, design 2026-12-22). Every Claude spawn
+    /// path reads it when it builds the session's environment, so this applies
+    /// to each session's next start or resume.
+    func handleConfigSetClaudeCrossAccountResumeEnabled(_ paramsData: Data) async throws -> RPCResponse {
+        let params = try decoder.decode(
+            ConfigSetClaudeCrossAccountResumeParams.self, from: paramsData)
+        try await db.config.setClaudeCrossAccountResumeEnabled(params.enabled)
+        // Broadcast so the app reloads daemon capabilities.
+        subscriptions.broadcast(delta: .modelProfilesChanged)
+        return .ok()
+    }
+
     /// Persist the orphan-GC master switch. Turning it off does not cancel or
     /// undo any in-progress sweep — `OrphanGC.sweep` re-reads the flag itself
     /// on its next pass — this just flips the persisted gate.

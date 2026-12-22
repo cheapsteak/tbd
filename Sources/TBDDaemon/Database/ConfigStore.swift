@@ -201,6 +201,12 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     /// no SQL default, so `nil` means "never chose". Resolve it through
     /// `Config.claudeSkipPermissionsEnabledDefault`, never through `?? true`.
     var claude_skip_permissions_enabled: Bool?
+    /// Whether TBD turns off Claude Code's account dialog on the sessions it
+    /// starts. **Genuinely tri-state**: the
+    /// `20261222170000_config_claude_cross_account_resume_enabled` migration
+    /// carries no SQL default, so `nil` means "never chose". Resolve it through
+    /// `Config.claudeCrossAccountResumeEnabledDefault`, never through `?? true`.
+    var claude_cross_account_resume_enabled: Bool?
     /// The TBD Server helper-app daemon launch gate. **Genuinely tri-state**:
     /// the `config_daemon_launch_helper` migration carries no SQL default, so
     /// `nil` means "never chose". Resolve it through
@@ -297,6 +303,9 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
     /// - Parameter claudeSkipPermissionsDefault: same shape again, for
     ///   `claude_skip_permissions_enabled` — whether Claude spawns carry
     ///   `--dangerously-skip-permissions`.
+    /// - Parameter claudeCrossAccountResumeDefault: same shape again, for
+    ///   `claude_cross_account_resume_enabled` — whether Claude spawns turn
+    ///   off Claude Code's account dialog.
     /// - Parameter daemonLaunchHelperDefault: same shape again, for
     ///   `daemon_launch_helper_enabled` — the helper-app daemon launch gate.
     /// - Parameter worktreeParksOnMerge: whether a worktree that is not
@@ -329,6 +338,7 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         phoneControlDefault: Bool = Config.phoneControlEnabledDefault,
         claudeChromeDefault: Bool = Config.claudeChromeEnabledDefault,
         claudeSkipPermissionsDefault: Bool = Config.claudeSkipPermissionsEnabledDefault,
+        claudeCrossAccountResumeDefault: Bool = Config.claudeCrossAccountResumeEnabledDefault,
         daemonLaunchHelperDefault: Bool = Config.daemonLaunchHelperDefault,
         worktreeParksOnMerge: Bool = false
     ) -> Config {
@@ -457,6 +467,10 @@ struct ConfigRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
         // shipped default.
         config.claudeSkipPermissionsEnabled =
             claude_skip_permissions_enabled ?? claudeSkipPermissionsDefault
+        // Claude account-dialog setting — NOT `?? true`: NULL follows the
+        // shipped default.
+        config.claudeCrossAccountResumeEnabled =
+            claude_cross_account_resume_enabled ?? claudeCrossAccountResumeDefault
         // The helper-app daemon launch gate — NOT `?? false`.
         config.daemonLaunchHelperEnabled =
             daemon_launch_helper_enabled ?? daemonLaunchHelperDefault
@@ -835,6 +849,21 @@ public struct ConfigStore: Sendable {
         try await writer.write { db in
             try db.execute(
                 sql: "UPDATE config SET claude_skip_permissions_enabled = ? WHERE id = ?",
+                arguments: [enabled, Self.singletonID]
+            )
+        }
+    }
+
+    /// Persist whether TBD turns off Claude Code's account dialog on the
+    /// sessions it starts (default ON). Every Claude spawn path reads it when
+    /// it builds the session's environment, so the next start or resume picks
+    /// it up with no daemon restart. Writing either value is an explicit
+    /// gesture that leaves the column non-NULL, so it survives a later change
+    /// to the shipped default.
+    public func setClaudeCrossAccountResumeEnabled(_ enabled: Bool) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE config SET claude_cross_account_resume_enabled = ? WHERE id = ?",
                 arguments: [enabled, Self.singletonID]
             )
         }

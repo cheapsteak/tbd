@@ -40,10 +40,11 @@ import TBDShared
 /// such probe. Removing the markers at the source leaves a holder job with no
 /// marker at all, which is what the tmux probe was there to simulate.
 ///
-/// **What belongs in the set.** One criterion across all four groups: the
+/// **What belongs in the set.** One criterion across the first four groups: the
 /// identity of the process that launched the daemon — its session, its
-/// terminal, its pane, its trace. Never machine, user, or installation
-/// configuration. The set is the whole list, not half of one:
+/// terminal, its pane, its trace. The fifth (`claudeLaunchSettingExports`) is
+/// what TBD's own settings added to that process. Never machine, user, or
+/// installation configuration. The set is the whole list, not half of one:
 /// `Daemon.scrubInheritedTBDEnv` applies it to the daemon's own environment at
 /// startup, so every child the daemon spawns through plain inheritance loses
 /// the same names these two spawn seams strip explicitly. Claude Code
@@ -162,12 +163,28 @@ enum SpawnBaseEnvironment {
         "TMUX_PANE",
     ]
 
+    /// The variables an operator setting adds to every Claude session TBD
+    /// starts (`ClaudeLaunchSettings.processEnvironment`). A daemon restarted
+    /// from such a session inherits them. Passed on, they would reach shell and
+    /// Codex jobs, and would keep the setting in force after the operator turns
+    /// it off.
+    ///
+    /// The inherited value cannot be told from one the user set, so a value set
+    /// for the whole login session (`launchctl setenv`) is dropped too. One
+    /// exported by a shell startup file is not lost, because each job's login
+    /// shell reads that file again, and TBD's env overrides are merged on top
+    /// of this base.
+    static let claudeLaunchSettingExports: Set<String> = [
+        ClaudeLaunchSettings.accountDialogVariable,
+    ]
+
     /// The names that describe whatever launched the daemon rather than the
     /// machine the daemon runs on.
     static let enclosingSessionMarkers: Set<String> = claudeCodeSessionMarkers
         .union(tbdProcessMarkers)
         .union(codexSessionMarkers)
         .union(tmuxPaneMarkers)
+        .union(claudeLaunchSettingExports)
 
     /// The terminal type every holder job gets: the one the emulators that
     /// draw a holder session implement (see the type's documentation).

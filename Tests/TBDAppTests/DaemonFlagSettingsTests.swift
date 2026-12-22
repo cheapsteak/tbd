@@ -182,6 +182,26 @@ struct DaemonFlagSettingsTests {
         #expect(Config.claudeSkipPermissionsEnabledDefault == true, "every install has launched with the flag")
     }
 
+    @Test("a daemon that does not report the account-dialog setting reads it as the shipped default, on")
+    func unreportedClaudeCrossAccountResumeReadsTheDefault() throws {
+        let decoded = try JSONDecoder().decode(
+            DaemonCapabilitiesResult.self, from: Data(#"{"controlModeEnabled":false}"#.utf8))
+        #expect(decoded.claudeCrossAccountResumeEnabled == Config.claudeCrossAccountResumeEnabledDefault)
+        #expect(Config.claudeCrossAccountResumeEnabledDefault == true, "the preference ships on")
+    }
+
+    /// The help is where the user learns what the missing prompt means: the
+    /// other account gets the conversation and the files Claude read.
+    @Test("the account-dialog help says what is shared, what off does and when a change applies")
+    func claudeCrossAccountResumeHelpStatesWhatIsShared() {
+        let help = GeneralSettingsTab.claudeCrossAccountResumeHelp
+        #expect(help.contains(
+            "conversation, including files Claude read, is shared with the new account without a prompt"))
+        #expect(help.contains("Off: TBD adds nothing, and Claude asks"))
+        #expect(help.contains("applies from the next start"))
+        #expect(help.contains("On by default."))
+    }
+
     @Test("a daemon that does not report remote transcript live sync reads it as off")
     func unreportedRemoteTranscriptLiveSyncReadsOff() throws {
         let decoded = try JSONDecoder().decode(
@@ -203,6 +223,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
     case sessionRestore
     case claudeChrome
     case claudeSkipPermissions
+    case claudeCrossAccountResume
 
     var testDescription: String { rawValue }
 
@@ -218,6 +239,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .sessionRestore: state.sessionRestoreFlagSetter = setter
         case .claudeChrome: state.claudeChromeFlagSetter = setter
         case .claudeSkipPermissions: state.claudeSkipPermissionsSetter = setter
+        case .claudeCrossAccountResume: state.claudeCrossAccountResumeSetter = setter
         }
     }
 
@@ -233,6 +255,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .sessionRestore: await state.setSessionRestoreEnabled(enabled)
         case .claudeChrome: await state.setClaudeChromeEnabled(enabled)
         case .claudeSkipPermissions: await state.setClaudeSkipPermissionsEnabled(enabled)
+        case .claudeCrossAccountResume: await state.setClaudeCrossAccountResumeEnabled(enabled)
         }
     }
 
@@ -248,6 +271,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .sessionRestore: result.sessionRestoreEnabled = enabled
         case .claudeChrome: result.claudeChromeEnabled = enabled
         case .claudeSkipPermissions: result.claudeSkipPermissionsEnabled = enabled
+        case .claudeCrossAccountResume: result.claudeCrossAccountResumeEnabled = enabled
         }
         return result
     }
@@ -264,6 +288,7 @@ enum DaemonFlagToggle: String, CaseIterable, Sendable, CustomTestStringConvertib
         case .sessionRestore: return capabilities.sessionRestoreEnabled
         case .claudeChrome: return capabilities.claudeChromeEnabled
         case .claudeSkipPermissions: return capabilities.claudeSkipPermissionsEnabled
+        case .claudeCrossAccountResume: return capabilities.claudeCrossAccountResumeEnabled
         }
     }
 }

@@ -162,12 +162,25 @@ struct SpawnBaseEnvironmentTests {
             == Self.kept.merging(Self.pinned) { _, pin in pin })
     }
 
+    /// A daemon restarted from a Claude session TBD started inherits the
+    /// account-dialog variable. Passed on, it would reach shell and Codex jobs
+    /// and outlive the setting being turned off. A value the spawn itself
+    /// decided still reaches the job.
+    @Test func theAccountDialogVariableIsNotInherited() {
+        let name = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
+        let launcher = Self.kept.merging([name: "1"]) { _, launcher in launcher }
+
+        #expect(SpawnBaseEnvironment.inheriting(launcher)[name] == nil)
+        let request = Self.launch(sensitiveEnv: [name: "0"], environment: launcher)
+        #expect(request.environment[name] == "0")
+    }
+
     @Test func anUnmarkedEnvironmentPassesThroughUnchanged() {
         let base = Self.kept.merging(Self.pinned) { _, pin in pin }
         #expect(SpawnBaseEnvironment.inheriting(base) == base)
     }
 
-    /// The union of the four groups, pinned by name so adding or removing one
+    /// The union of the five groups, pinned by name so adding or removing one
     /// is a visible, reviewed change rather than a quiet widening of what a job
     /// loses. `theGroupsPartitionTheSet` below ties the groups back to it, so a
     /// name cannot move between them and go unnoticed here.
@@ -207,10 +220,11 @@ struct SpawnBaseEnvironmentTests {
             "CODEX_THREAD_ID",
             "TMUX",
             "TMUX_PANE",
+            "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
         ])
     }
 
-    /// The union is what every existing caller applies, so the four groups have
+    /// The union is what every existing caller applies, so the five groups have
     /// to account for it exactly: a name that fell out of a group while the
     /// pinned list above stayed green would be a name nothing scrubs.
     @Test func theGroupsPartitionTheSet() {
@@ -219,6 +233,7 @@ struct SpawnBaseEnvironmentTests {
             SpawnBaseEnvironment.tbdProcessMarkers,
             SpawnBaseEnvironment.codexSessionMarkers,
             SpawnBaseEnvironment.tmuxPaneMarkers,
+            SpawnBaseEnvironment.claudeLaunchSettingExports,
         ]
 
         for (index, group) in groups.enumerated() {

@@ -633,8 +633,8 @@ extension RPCRouter {
                 config: createConfig, claudeSessionID: claudeSessionID,
                 incarnationID: nil, sessionsDir: sessionsDir, now: now())
             : nil
-        // A shell's command carries neither launch flag whatever is passed,
-        // so only a Claude spawn reads them, and only it logs a failed read.
+        // A shell takes none of the Claude launch settings, so only a Claude
+        // spawn reads them, and only it logs a failed read.
         let launch: ClaudeLaunchSettings = isClaudeType
             ? .forSpawn(createConfigRead, context: "terminal.create: terminal \(plannedTerminalID.uuidString)")
             : .failSafe
@@ -666,8 +666,9 @@ extension RPCRouter {
 
         // For Claude terminals, layer the builder's auth/routing env ON TOP of
         // the merged free-form overrides, so auth wins. A shell's overrides are
-        // empty, so it gets the builder's env alone, as it always has.
-        let primarySensitiveEnv = mergedEnvOverrides.merging(spawn.sensitiveEnv) { _, builder in builder }
+        // empty and its settings are `failSafe`, so it gets the builder's env alone.
+        let primarySensitiveEnv = launch.processEnvironment(
+            overrides: mergedEnvOverrides, builder: spawn.sensitiveEnv)
         let terminalKind: TerminalKind? = isClaudeType ? .claude : .shell
         let spawnEnv = env
         let spawnProfileID = resolvedProfile?.profileID
@@ -1316,7 +1317,8 @@ extension RPCRouter {
                         plannedTerminalID: plannedTerminalID,
                         spawnCommand: spawn.command,
                         env: env,
-                        sensitiveEnv: mergedEnvOverrides.merging(spawn.sensitiveEnv) { _, builder in builder },
+                        sensitiveEnv: launch.processEnvironment(
+                            overrides: mergedEnvOverrides, builder: spawn.sensitiveEnv),
                         label: TerminalLabel.claudeCode,
                         kind: .claude,
                         claudeSessionID: sessionID,
@@ -2535,7 +2537,8 @@ extension RPCRouter {
             sessionModEnvironment: forkSessionMod?.environment ?? [:])
         // The builder's auth and routing env layered ON TOP of the merged
         // free-form overrides, so auth wins.
-        let sensitiveEnv = mergedEnvOverrides.merging(spawn.sensitiveEnv) { _, builder in builder }
+        let sensitiveEnv = launch.processEnvironment(
+            overrides: mergedEnvOverrides, builder: spawn.sensitiveEnv)
 
         // Resolve initial size: caller-supplied → `TerminalSpawnSize` defaults,
         // wider than 80x24 so an agent does not render into un-reflowable
