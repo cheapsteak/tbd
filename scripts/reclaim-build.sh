@@ -26,7 +26,8 @@
 #   - never reap a target touched within RECLAIM_ACTIVE_GRACE (recency guard)
 #   - never reap a worktree with a running swift-* build process
 #
-# Every rail fails closed: "could not find out" does not count as "no".
+# The rails that ask git, ps or the file system fail closed: "could not find
+# out" does not count as "no".
 #   - A rail that cannot read its answer (git, ps, grep or a path lookup failed,
 #     or the shell is out of open files) holds that worktree back and logs one
 #     WARNING saying what could not be read. The worktree gets that rail's usual
