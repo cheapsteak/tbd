@@ -403,7 +403,7 @@ public struct WorktreeDelta: Codable, Sendable {
     }
 }
 
-/// Delta payload for worktree archive (just the ID).
+/// Delta payload for worktree archive.
 public struct WorktreeIDDelta: Codable, Sendable {
     public let worktreeID: UUID
     /// True only when the daemon archived this row because its *creation*
@@ -434,24 +434,34 @@ public struct WorktreeIDDelta: Codable, Sendable {
     /// recovery of a row a restart stranded). Optional so payloads from a
     /// daemon that predates it still decode; absent reads as nil.
     public let failureReason: String?
+    /// The worktree that took over this row's terminals and tabs, as it stands
+    /// after the takeover. Set only by `scratch.promote`, whose main worktree
+    /// inherits the scratch space's live sessions: the sessions did not end,
+    /// so clients move them to this row instead of dropping them. Nil on every
+    /// other archive, and in payloads from a daemon that predates it.
+    ///
+    /// The whole row rather than its ID, so a client can list and select it at
+    /// once, without waiting for its next `worktree.list`.
+    public let successor: Worktree?
 
     public init(
         worktreeID: UUID, creationFailed: Bool = false,
         unsentPromptPath: String? = nil, unsentPromptLost: Bool = false,
-        failureReason: String? = nil
+        failureReason: String? = nil, successor: Worktree? = nil
     ) {
         self.worktreeID = worktreeID
         self.creationFailed = creationFailed
         self.unsentPromptPath = unsentPromptPath
         self.unsentPromptLost = unsentPromptLost
         self.failureReason = failureReason
+        self.successor = successor
     }
 
     // Explicit decoding: a synthesized `init(from:)` ignores property defaults
     // and would throw `keyNotFound` against an older daemon that never sends
     // this key. Absent means "not a creation failure".
     private enum CodingKeys: String, CodingKey {
-        case worktreeID, creationFailed, unsentPromptPath, unsentPromptLost, failureReason
+        case worktreeID, creationFailed, unsentPromptPath, unsentPromptLost, failureReason, successor
     }
 
     public init(from decoder: any Decoder) throws {
@@ -461,6 +471,7 @@ public struct WorktreeIDDelta: Codable, Sendable {
         self.unsentPromptPath = try c.decodeIfPresent(String.self, forKey: .unsentPromptPath)
         self.unsentPromptLost = try c.decodeIfPresent(Bool.self, forKey: .unsentPromptLost) ?? false
         self.failureReason = try c.decodeIfPresent(String.self, forKey: .failureReason)
+        self.successor = try c.decodeIfPresent(Worktree.self, forKey: .successor)
     }
 }
 

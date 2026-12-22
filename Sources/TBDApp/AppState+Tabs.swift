@@ -389,7 +389,9 @@ extension AppState {
     /// What a tab close holds for one of its terminals until the terminal is
     /// settled (`closingTerminals`).
     struct ClosingTerminal: Sendable {
-        let worktreeID: UUID
+        /// The worktree the terminal is in, which changes when that worktree's
+        /// sessions move to a successor during the close (`moveTerminals`).
+        var worktreeID: UUID
         /// The closed tab, which `panel.syncTabs` keeps listing while any of
         /// its terminals is held (`closedTabsAwaitingDeletes`).
         let tabID: UUID
@@ -552,6 +554,7 @@ extension AppState {
         outcome: TerminalDeleteOutcome, refusals: TabCloseRefusals
     ) {
         if case .deleted = outcome { return }
+        let worktreeID = currentWorktreeID(ofClosing: terminalID, closedIn: worktreeID)
         guard let worktreeTerminals = terminals[worktreeID],
               worktreeTerminals.contains(where: { $0.id == terminalID }) else {
             if terminals[worktreeID] != nil, closingTerminals[terminalID] != nil {
@@ -657,6 +660,12 @@ extension AppState {
         closedTabsAwaitingDeletes[closing.worktreeID] = closedTabs.isEmpty ? nil : closedTabs
         notePanelHeldTabsChanged(worktreeID: closing.worktreeID)
         prunePaneHistories()
+    }
+
+    /// The worktree a terminal being closed is in now. The close's hold follows
+    /// it to a successor (`moveTerminals`) while its delete is in flight.
+    func currentWorktreeID(ofClosing terminalID: UUID, closedIn worktreeID: UUID) -> UUID {
+        closingTerminals[terminalID]?.worktreeID ?? worktreeID
     }
 
     /// Shows a refusal in its close's one alert. A refusal that lands while

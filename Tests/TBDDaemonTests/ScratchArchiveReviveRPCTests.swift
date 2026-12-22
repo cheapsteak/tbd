@@ -60,6 +60,12 @@ struct ScratchArchiveReviveRPCTests {
             return false
         }
         #expect(archived.count == 1)
+        // The sessions ended with the row, so nothing takes them over.
+        let namesASuccessor = archived.contains {
+            if case .worktreeArchived(let d) = $0 { return d.successor != nil }
+            return false
+        }
+        #expect(!namesASuccessor)
     }
 
     @Test func archiveClosesTerminalsAndTabs() async throws {

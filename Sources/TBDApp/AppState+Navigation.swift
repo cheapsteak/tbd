@@ -288,6 +288,52 @@ extension AppState {
         return true
     }
 
+    /// Put `successorID` in `id`'s place in the history and in the selection,
+    /// when a worktree's sessions carry on under another one
+    /// (`WorktreeIDDelta.successor`). No entry then names the archived row, so
+    /// Back from the successor goes where Back from that row went. The
+    /// selection keeps its order, and one without `id` is left alone.
+    ///
+    /// Like any selection the app changes on its own, the change drops a held
+    /// banner click and supersedes no archived lookup (`recordNavigation`).
+    func replaceInNavigation(_ id: UUID, with successorID: UUID) {
+        var entries: [NavigationEntry] = []
+        var index = navigationIndex
+        for (offset, original) in navigationEntries.enumerated() {
+            var entry = original
+            if case .worktrees(let ids) = original {
+                entry = .worktrees(Self.replacing(id, with: successorID, in: ids))
+            }
+            // Two neighbours the replacement made equal are one stop.
+            if entry == entries.last {
+                if offset <= navigationIndex { index -= 1 }
+                continue
+            }
+            entries.append(entry)
+        }
+        if entries != navigationEntries {
+            navigationEntries = entries
+            navigationIndex = index
+            navigationHistoryDidChange()
+        }
+
+        guard selectedWorktreeIDs.contains(id) else { return }
+        let order = Self.replacing(id, with: successorID, in: selectionOrder)
+        withNavigating {
+            selectedWorktreeIDs = Set(order)
+            selectionOrder = order // must come after; didSet above rebuilds from unordered Set
+        }
+        recordNavigation(.worktrees(order))
+    }
+
+    /// `ids` with `successorID` in `id`'s place, kept once where that makes it
+    /// a repeat.
+    nonisolated static func replacing(_ id: UUID, with successorID: UUID, in ids: [UUID]) -> [UUID] {
+        guard ids.contains(id) else { return ids }
+        var seen = Set<UUID>()
+        return ids.map { $0 == id ? successorID : $0 }.filter { seen.insert($0).inserted }
+    }
+
     /// Walk `navigationEntries` from `start` in `step` direction (+1/-1) and
     /// return the index of the first usable entry, or nil if none.
     /// Internal (not private) because `updateNavigationFlags()` lives in

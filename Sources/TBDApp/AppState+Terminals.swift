@@ -577,12 +577,14 @@ extension AppState {
     func deleteTerminal(terminalID: UUID, worktreeID: UUID) async -> TerminalDeleteOutcome {
         do {
             try await terminalDeleter(terminalID)
+            let worktreeID = currentWorktreeID(ofClosing: terminalID, closedIn: worktreeID)
             removeDeletedTerminalFromState(terminalID: terminalID, worktreeID: worktreeID)
             return .deleted
         } catch {
             logger.error("Failed to delete terminal: \(error)")
             handleConnectionError(error)
             guard case .rpcError(let message, _)? = error as? DaemonClientError else { return .failed }
+            let worktreeID = currentWorktreeID(ofClosing: terminalID, closedIn: worktreeID)
             if let listed = await daemonTerminalList(afterFailedDeleteOf: terminalID, worktreeID: worktreeID) {
                 guard let kept = listed.first(where: { $0.id == terminalID }) else {
                     removeDeletedTerminalFromState(terminalID: terminalID, worktreeID: worktreeID)

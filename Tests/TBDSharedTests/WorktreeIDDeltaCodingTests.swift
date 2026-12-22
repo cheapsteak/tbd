@@ -16,6 +16,18 @@ struct WorktreeIDDeltaCodingTests {
         #expect(delta.unsentPromptPath == nil)
         #expect(delta.unsentPromptLost == false)
         #expect(delta.failureReason == nil)
+        #expect(delta.successor == nil)
+    }
+
+    @Test func theSuccessorRoundTrips() throws {
+        let successor = Worktree(
+            repoID: UUID(), name: "main", displayName: "main", branch: "main", path: "/acme/app",
+            status: .main, createdAt: Date(timeIntervalSince1970: 1_800_000_000), tmuxServer: "tbd-acme")
+        let original = WorktreeIDDelta(worktreeID: id, successor: successor)
+        let decoded = try JSONDecoder().decode(
+            WorktreeIDDelta.self, from: try JSONEncoder().encode(original))
+        #expect(decoded.worktreeID == id)
+        #expect(decoded.successor == successor)
     }
 
     @Test func unsentPromptLostRoundTrips() throws {
@@ -70,5 +82,6 @@ struct WorktreeIDDeltaCodingTests {
         let data = try JSONEncoder().encode(WorktreeIDDelta(worktreeID: id, creationFailed: true))
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(!object.keys.contains("failureReason"))
+        #expect(!object.keys.contains("successor"))
     }
 }
