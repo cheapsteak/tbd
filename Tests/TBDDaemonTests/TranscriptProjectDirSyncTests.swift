@@ -174,7 +174,9 @@ struct TranscriptProjectDirSyncTests {
             #"{"type":"attachment","uuid":"h1","attachment":{"type":"hook_success","hookName":"SessionStart:resume","hookEvent":"SessionStart"}}"#,
             #"{"type":"attachment","uuid":"h2","attachment":{"type":"hook_additional_context","hookName":"SessionStart"}}"#,
             #"{"type":"system","subtype":"stop_hook_summary","uuid":"s1"}"#,
-            #"{"type":"system","subtype":"turn_duration","uuid":"s2"}"#
+            #"{"type":"system","subtype":"turn_duration","uuid":"s2"}"#,
+            #"{"type":"attachment","uuid":"h3","attachment":{"type":"async_hook_response","hookEvent":"SessionStart"}}"#,
+            #"{"type":"system","subtype":"informational","uuid":"s3","content":"notice"}"#
         ]
         for record in bookkeeping {
             #expect(try destinationAfterCopy(
@@ -185,7 +187,8 @@ struct TranscriptProjectDirSyncTests {
     @Test func otherAttachmentAndSystemRecordsCountAsConversation() throws {
         let records = [
             #"{"type":"attachment","uuid":"q1","attachment":{"type":"queued_command","prompt":"typed"}}"#,
-            #"{"type":"system","subtype":"not_yet_known","uuid":"s1"}"#
+            #"{"type":"system","subtype":"compact_boundary","uuid":"s1"}"#,
+            #"{"type":"system","subtype":"not_yet_known","uuid":"s2"}"#
         ]
         for record in records {
             let destination = message("u1") + record + "\n"
@@ -323,24 +326,33 @@ struct TranscriptProjectDirSyncTests {
     }
 
     /// A daemon killed between the copy and the rename leaves its temporary
-    /// file; the next copy into the directory removes it. One whose process
-    /// still runs belongs to a sync in progress.
-    @Test func aCopyRemovesTemporariesOfDeadProcessesOnly() throws {
+    /// file; the next sync into the directory removes it, even one that copies
+    /// nothing. One whose process still runs belongs to a sync in progress.
+    @Test func aSyncRemovesTemporariesOfDeadProcessesOnly() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let source = dir.appendingPathComponent("src/a.md")
+        let jsonl = dir.appendingPathComponent("src/sess-1.jsonl")
+        let subagents = "sess-1/subagents"
         let destDir = dir.appendingPathComponent("dst", isDirectory: true)
+        let destSubagents = destDir.appendingPathComponent(subagents, isDirectory: true)
         let prefix = TranscriptProjectDirSync.temporaryPrefix
         // Above any pid the kernel hands out.
         let dead = "\(prefix)\(Int32.max)-x"
         let live = "\(prefix)\(getpid())-x"
-        try write("content", to: source)
-        try write("stranded", to: destDir.appendingPathComponent(dead))
-        try write("in progress", to: destDir.appendingPathComponent(live))
+        try write(message("u1"), to: jsonl)
+        try write(message("a1"), to: jsonl.deletingLastPathComponent()
+            .appendingPathComponent("\(subagents)/agent-x.jsonl"))
+        TranscriptProjectDirSync.syncSession(jsonl: jsonl, intoProjectDir: destDir)
+        for directory in [destDir, destSubagents] {
+            try write("stranded", to: directory.appendingPathComponent(dead))
+            try write("in progress", to: directory.appendingPathComponent(live))
+        }
 
-        TranscriptProjectDirSync.copyIfNewer(from: source, to: destDir.appendingPathComponent("a.md"))
+        let verdict = TranscriptProjectDirSync.syncSession(jsonl: jsonl, intoProjectDir: destDir)
 
-        #expect(entries(of: destDir) == [live, "a.md"])
+        #expect(verdict == .fresh)
+        #expect(entries(of: destDir) == [live, "sess-1", "sess-1.jsonl"])
+        #expect(entries(of: destSubagents) == [live, "agent-x.jsonl"])
     }
 
     @Test func aDirectorySyncSkipsTemporaries() throws {
@@ -395,11 +407,12 @@ struct TranscriptProjectDirSyncTests {
         for _ in 2..<TranscriptProjectDirSync.catchUpAttempts {
             try await clock.requireAdvanceWhenArmed(by: interval)
         }
-        await catchUp.value
+        #expect(await catchUp.value == TranscriptProjectDirSync.catchUpAttempts)
         #expect(!clock.hasSleeper)
     }
 
-    /// The task ends after one look, with no further sleep to advance.
+    /// Time is stepped until the catch-up ends, so one that failed to stop
+    /// reports its extra looks here rather than hanging.
     @Test func catchUpStopsOnADivergedMirror() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -410,14 +423,19 @@ struct TranscriptProjectDirSyncTests {
         try write(message("u1") + message("old-path"), to: source, mtime: Date())
         try write(diverged, to: mirror, mtime: stale)
         let clock = EventDrivenTestClock()
+        let looks = FireRecorder<Int>()
 
         let catchUp = Task {
-            await TranscriptProjectDirSync.catchUpSession(
-                jsonl: source, intoProjectDir: destDir, copiedSize: nil, clock: clock)
+            looks.record(await TranscriptProjectDirSync.catchUpSession(
+                jsonl: source, intoProjectDir: destDir, copiedSize: nil, clock: clock))
         }
-        try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
-        await catchUp.value
+        defer { catchUp.cancel() }
+        try await clock.advanceUntil(
+            "the catch-up ends", by: TranscriptProjectDirSync.catchUpInterval,
+            maxSteps: TranscriptProjectDirSync.catchUpAttempts
+        ) { !looks.values.isEmpty }
 
+        #expect(looks.values == [1])
         #expect(contents(mirror) == diverged)
     }
 

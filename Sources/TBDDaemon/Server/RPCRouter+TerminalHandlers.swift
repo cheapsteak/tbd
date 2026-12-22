@@ -5283,7 +5283,7 @@ extension RPCRouter {
             jsonl: source, intoProjectDir: derivedDir)
         guard verdict != .diverged else { return nil }
         return Task.detached { [clock] in
-            await TranscriptProjectDirSync.catchUpSession(
+            _ = await TranscriptProjectDirSync.catchUpSession(
                 jsonl: source, intoProjectDir: derivedDir,
                 copiedSize: verdict == .failed ? nil : copiedSize, clock: clock)
         }

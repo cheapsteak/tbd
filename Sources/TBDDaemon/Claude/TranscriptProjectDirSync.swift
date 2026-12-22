@@ -93,7 +93,8 @@ enum TranscriptProjectDirSync {
     static let temporaryPrefix = ".tbd-sync-"
 
     /// Remove the copies a daemon was killed in the middle of. The pid decides:
-    /// a copy carries its source's mtime, so its age says nothing.
+    /// a copy carries its source's mtime, so its age says nothing. Run once per
+    /// destination directory of a sync, not per file.
     private static func removeStrandedTemporaries(in directory: URL) {
         let signaller = ProductionProcessSignaller()
         for entry in SymlinkedDirectoryListing.entries(of: directory) ?? [] {
@@ -151,9 +152,7 @@ enum TranscriptProjectDirSync {
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
 
-        let directory = destination.deletingLastPathComponent()
-        removeStrandedTemporaries(in: directory)
-        let temporary = directory.appendingPathComponent(
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent(
             "\(temporaryPrefix)\(getpid())-\(UUID().uuidString)")
         // A no-op after the rename, which leaves nothing under this name.
         defer { try? fm.removeItem(at: temporary) }
@@ -202,18 +201,19 @@ enum TranscriptProjectDirSync {
             self = .conversation(uuid)
         }
 
-        /// Records Claude Code writes about its own hooks and turns. Resuming a
-        /// session appends SessionStart hook rows even when nobody types, and
+        /// Records Claude Code writes about its own hooks and turns, and its own
+        /// notices. Resuming a session appends some even when nobody types, and
         /// those must not count as a conversation of its own. Any type not
         /// named here counts as conversation.
         private static func isBookkeeping(_ record: [String: Any]) -> Bool {
             switch record["type"] as? String {
             case "attachment":
                 let attachment = record["attachment"] as? [String: Any]
-                return (attachment?["type"] as? String)?.hasPrefix("hook_") == true
+                guard let kind = attachment?["type"] as? String else { return false }
+                return kind.hasPrefix("hook_") || kind == "async_hook_response"
             case "system":
-                let subtype = record["subtype"] as? String
-                return subtype == "stop_hook_summary" || subtype == "turn_duration"
+                guard let subtype = record["subtype"] as? String else { return false }
+                return ["stop_hook_summary", "turn_duration", "informational"].contains(subtype)
             default:
                 return false
             }
@@ -306,6 +306,7 @@ enum TranscriptProjectDirSync {
         guard sourceDir.resolvingSymlinksInPath().standardizedFileURL.path
                 != destDir.resolvingSymlinksInPath().standardizedFileURL.path else { return }
 
+        removeStrandedTemporaries(in: destDir)
         // Symlink-following listing: a `sourceDir` that IS a symlink lists as
         // empty through `contentsOfDirectory`. See SymlinkedDirectoryListing.
         let entries = SymlinkedDirectoryListing.entries(
@@ -328,6 +329,8 @@ enum TranscriptProjectDirSync {
     static func syncSession(jsonl source: URL, intoProjectDir destProjectDir: URL) -> CopyVerdict {
         let fileName = source.lastPathComponent                                 // <id>.jsonl
         let sessionDirName = source.deletingPathExtension().lastPathComponent   // <id>
+        // Before the copy decides, so a mirror already fresh is swept too.
+        removeStrandedTemporaries(in: destProjectDir)
         let verdict = copyIfNewer(
             from: source, to: destProjectDir.appendingPathComponent(fileName))
         let sourceSubagents = source.deletingLastPathComponent()
@@ -481,23 +484,26 @@ enum TranscriptProjectDirSync {
     /// again at the next look; a diverged one ends the catch-up, since more
     /// growth in the source cannot undo it. Overlapping catch-ups, and
     /// one that runs on into a resume, are safe through `copyIfNewer`'s checks.
+    /// Returns how many looks it took.
+    @discardableResult
     static func catchUpSession(
         jsonl source: URL,
         intoProjectDir destProjectDir: URL,
         copiedSize: Int64?,
         clock: any Clock<Duration> = ContinuousClock()
-    ) async {
+    ) async -> Int {
         var syncedSize = copiedSize
-        for _ in 0..<catchUpAttempts {
-            do { try await clock.sleep(for: catchUpInterval) } catch { return }
+        for look in 1...catchUpAttempts {
+            do { try await clock.sleep(for: catchUpInterval) } catch { return look - 1 }
             // Read before the sync, so growth during it is seen next time.
             let size = transcriptSize(source)
             guard size != syncedSize else { continue }
             switch syncSession(jsonl: source, intoProjectDir: destProjectDir) {
             case .copied, .fresh: syncedSize = size
             case .failed: continue
-            case .diverged: return
+            case .diverged: return look
             }
         }
+        return catchUpAttempts
     }
 }
