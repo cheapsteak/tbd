@@ -188,6 +188,44 @@ struct StopHookTranscriptSyncTests {
         #expect(outsideCatchUp != nil)
     }
 
+    @Test func aDivergedMirrorGetsNoCatchUp() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let fx = try await makeFixture(outsideDerivedDir: true)
+        let diverged = #"{"type":"user","uuid":"new-path"}"# + "\n"
+        try writeFile(diverged, to: fx.derivedTranscript)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -600)],
+            ofItemAtPath: fx.derivedTranscript.path)
+        let row = try #require(try await db.terminals.get(id: fx.terminal.id))
+
+        let catchUp = await router.syncTranscriptIntoCurrentProjectDir(row)
+        catchUp?.cancel()
+
+        #expect(catchUp == nil)
+        #expect(try String(contentsOf: fx.derivedTranscript, encoding: .utf8) == diverged)
+    }
+
+    /// The transcript does not grow after the failed copy.
+    @Test func aFailedTurnEndCopyIsRetriedByTheCatchUp() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let clock = EventDrivenTestClock()
+        let router = Self.makeRouter(db: db, home: home, clock: clock)
+        let fx = try await makeFixture(outsideDerivedDir: true)
+        let row = try #require(try await db.terminals.get(id: fx.terminal.id))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000], ofItemAtPath: fx.transcript.path)
+
+        let catchUp = await router.syncTranscriptIntoCurrentProjectDir(row)
+        defer { catchUp?.cancel() }
+        #expect(!isSynced(fx))
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: fx.transcript.path)
+        try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
+        try await clock.requireSleeperArmed()
+        #expect(isSynced(fx))
+    }
+
     @Test func onlyTheTurnEndTypesSync() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         let fx = try await makeFixture(outsideDerivedDir: true)

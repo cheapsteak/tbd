@@ -63,9 +63,9 @@ struct TranscriptProjectDirSyncTests {
         let dest = dir.appendingPathComponent("dst/a.jsonl")
         try write("hello", to: source)
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(copied)
+        #expect(verdict == .copied)
         #expect(contents(dest) == "hello")
     }
 
@@ -78,9 +78,9 @@ struct TranscriptProjectDirSyncTests {
         try write("new content", to: source, mtime: Date())
         try write("old content", to: dest, mtime: Date(timeIntervalSinceNow: -600))
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(copied)
+        #expect(verdict == .copied)
         #expect(contents(dest) == "new content")
         #expect(entries(of: dest.deletingLastPathComponent()) == ["a.md"])
     }
@@ -93,9 +93,9 @@ struct TranscriptProjectDirSyncTests {
         try write("stale snapshot", to: source, mtime: Date(timeIntervalSinceNow: -600))
         try write("fresher work", to: dest, mtime: Date())
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(!copied)
+        #expect(verdict == .fresh)
         #expect(contents(dest) == "fresher work")
     }
 
@@ -108,9 +108,9 @@ struct TranscriptProjectDirSyncTests {
         try write("source", to: source, mtime: stamp)
         try write("destination", to: dest, mtime: stamp)
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(!copied)
+        #expect(verdict == .fresh)
         #expect(contents(dest) == "destination")
     }
 
@@ -120,9 +120,9 @@ struct TranscriptProjectDirSyncTests {
         let source = dir.appendingPathComponent("src/missing.jsonl")
         let dest = dir.appendingPathComponent("dst/missing.jsonl")
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(!copied)
+        #expect(verdict == .failed)
         #expect(!FileManager.default.fileExists(atPath: dest.path))
     }
 
@@ -166,6 +166,34 @@ struct TranscriptProjectDirSyncTests {
             destination: message("u1") + metadata("resumed") + message("u2")) == source)
     }
 
+    /// Resuming in the new path and leaving without a prompt writes rows that
+    /// carry a `uuid` and hold no conversation.
+    @Test func bookkeepingRecordsWithAUUIDDoNotCountAsDivergence() throws {
+        let source = message("u1") + message("u2")
+        let bookkeeping = [
+            #"{"type":"attachment","uuid":"h1","attachment":{"type":"hook_success","hookName":"SessionStart:resume","hookEvent":"SessionStart"}}"#,
+            #"{"type":"attachment","uuid":"h2","attachment":{"type":"hook_additional_context","hookName":"SessionStart"}}"#,
+            #"{"type":"system","subtype":"stop_hook_summary","uuid":"s1"}"#,
+            #"{"type":"system","subtype":"turn_duration","uuid":"s2"}"#
+        ]
+        for record in bookkeeping {
+            #expect(try destinationAfterCopy(
+                source: source, destination: message("u1") + record + "\n") == source)
+        }
+    }
+
+    @Test func otherAttachmentAndSystemRecordsCountAsConversation() throws {
+        let records = [
+            #"{"type":"attachment","uuid":"q1","attachment":{"type":"queued_command","prompt":"typed"}}"#,
+            #"{"type":"system","subtype":"not_yet_known","uuid":"s1"}"#
+        ]
+        for record in records {
+            let destination = message("u1") + record + "\n"
+            #expect(try destinationAfterCopy(
+                source: message("u1") + message("u2"), destination: destination) == destination)
+        }
+    }
+
     /// A line longer than the read chunk is still one record.
     @Test func aRecordSpanningReadChunksIsCompared() throws {
         let padding = String(repeating: "x", count: 3 << 20)
@@ -195,9 +223,9 @@ struct TranscriptProjectDirSyncTests {
         try write(message("u1"), to: dest, mtime: stale)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dest.path)
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(!copied)
+        #expect(verdict == .failed)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
         #expect(contents(dest) == message("u1"))
     }
@@ -232,9 +260,9 @@ struct TranscriptProjectDirSyncTests {
         try write("old content", to: dest, mtime: stale)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: source.path)
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(!copied)
+        #expect(verdict == .failed)
         #expect(contents(dest) == "old content")
         #expect(entries(of: dest.deletingLastPathComponent()) == ["a.md"])
     }
@@ -250,11 +278,83 @@ struct TranscriptProjectDirSyncTests {
         try write("inside", to: dest.appendingPathComponent("inner.txt"))
         try FileManager.default.setAttributes([.modificationDate: stale], ofItemAtPath: dest.path)
 
-        let copied = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest)
 
-        #expect(!copied)
+        #expect(verdict == .failed)
         #expect(contents(dest.appendingPathComponent("inner.txt")) == "inside")
         #expect(entries(of: dest.deletingLastPathComponent()) == ["a.md"])
+    }
+
+    // MARK: - Replacement
+
+    @Test func aDestinationThatChangesDuringTheCopyIsKept() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("src/a.jsonl")
+        let dest = dir.appendingPathComponent("dst/a.jsonl")
+        try write(message("u1") + message("u2"), to: source, mtime: Date())
+        try write(message("u1"), to: dest, mtime: stale)
+        let grown = message("u1") + message("live")
+
+        let verdict = TranscriptProjectDirSync.copyIfNewer(from: source, to: dest) {
+            try? grown.write(to: dest, atomically: false, encoding: .utf8)
+        }
+
+        #expect(verdict == .failed)
+        #expect(contents(dest) == grown)
+        #expect(entries(of: dest.deletingLastPathComponent()) == ["a.jsonl"])
+    }
+
+    @Test func aReplacedMirrorStaysPrivate() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("src/a.jsonl")
+        let dest = dir.appendingPathComponent("dst/a.jsonl")
+        try write(message("u1") + message("u2"), to: source, mtime: Date())
+        try write(message("u1"), to: dest, mtime: stale)
+        for url in [source, dest] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+
+        #expect(TranscriptProjectDirSync.copyIfNewer(from: source, to: dest) == .copied)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: dest.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    /// A daemon killed between the copy and the rename leaves its temporary
+    /// file; the next copy into the directory removes it. One whose process
+    /// still runs belongs to a sync in progress.
+    @Test func aCopyRemovesTemporariesOfDeadProcessesOnly() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("src/a.md")
+        let destDir = dir.appendingPathComponent("dst", isDirectory: true)
+        let prefix = TranscriptProjectDirSync.temporaryPrefix
+        // Above any pid the kernel hands out.
+        let dead = "\(prefix)\(Int32.max)-x"
+        let live = "\(prefix)\(getpid())-x"
+        try write("content", to: source)
+        try write("stranded", to: destDir.appendingPathComponent(dead))
+        try write("in progress", to: destDir.appendingPathComponent(live))
+
+        TranscriptProjectDirSync.copyIfNewer(from: source, to: destDir.appendingPathComponent("a.md"))
+
+        #expect(entries(of: destDir) == [live, "a.md"])
+    }
+
+    @Test func aDirectorySyncSkipsTemporaries() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sourceDir = dir.appendingPathComponent("src", isDirectory: true)
+        let destDir = dir.appendingPathComponent("dst", isDirectory: true)
+        try write("content", to: sourceDir.appendingPathComponent("a.md"))
+        try write("partial", to: sourceDir.appendingPathComponent(
+            "\(TranscriptProjectDirSync.temporaryPrefix)\(getpid())-x"))
+
+        TranscriptProjectDirSync.syncDirectoryContents(from: sourceDir, to: destDir)
+
+        #expect(entries(of: destDir) == ["a.md"])
     }
 
     // MARK: - Turn-end catch-up
@@ -297,6 +397,54 @@ struct TranscriptProjectDirSyncTests {
         }
         await catchUp.value
         #expect(!clock.hasSleeper)
+    }
+
+    /// The task ends after one look, with no further sleep to advance.
+    @Test func catchUpStopsOnADivergedMirror() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("old-slug/sess-1.jsonl")
+        let destDir = dir.appendingPathComponent("new-slug", isDirectory: true)
+        let mirror = destDir.appendingPathComponent("sess-1.jsonl")
+        let diverged = message("u1") + message("new-path")
+        try write(message("u1") + message("old-path"), to: source, mtime: Date())
+        try write(diverged, to: mirror, mtime: stale)
+        let clock = EventDrivenTestClock()
+
+        let catchUp = Task {
+            await TranscriptProjectDirSync.catchUpSession(
+                jsonl: source, intoProjectDir: destDir, copiedSize: nil, clock: clock)
+        }
+        try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
+        await catchUp.value
+
+        #expect(contents(mirror) == diverged)
+    }
+
+    /// The source does not grow between the failed look and the next.
+    @Test func catchUpRetriesAFailedCopy() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("old-slug/sess-1.jsonl")
+        let destDir = dir.appendingPathComponent("new-slug", isDirectory: true)
+        let mirror = destDir.appendingPathComponent("sess-1.jsonl")
+        try write(message("u1"), to: source)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: source.path)
+        let clock = EventDrivenTestClock()
+
+        let catchUp = Task {
+            await TranscriptProjectDirSync.catchUpSession(
+                jsonl: source, intoProjectDir: destDir, copiedSize: nil, clock: clock)
+        }
+        defer { catchUp.cancel() }
+        try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
+        try await clock.requireSleeperArmed()
+        #expect(contents(mirror) == nil)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.path)
+        try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
+        try await clock.requireSleeperArmed()
+        #expect(contents(mirror) == message("u1"))
     }
 
     // MARK: - syncDirectoryContents
@@ -393,6 +541,30 @@ struct TranscriptProjectDirSyncTests {
             projectsRoot: root, storedTranscriptPath: stored.path)
 
         #expect(contents(derived.appendingPathComponent("sess-1.jsonl")) == "newer derived")
+    }
+
+    /// The resume opens the diverged mirror without the stored file's own
+    /// turns, because another live session may be writing the mirror.
+    @Test func ensureSessionResumableKeepsADivergedMirror() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = dir.appendingPathComponent("projects", isDirectory: true)
+        let worktreePath = dir.appendingPathComponent("wt").path
+        let stored = dir.appendingPathComponent("elsewhere/sess-1.jsonl")
+        let storedText = message("u1") + message("old-path")
+        try write(storedText, to: stored, mtime: Date())
+        let derived = TranscriptProjectDirSync.derivedProjectDir(
+            worktreePath: worktreePath, projectsRoot: root)
+        let mirrorText = message("u1") + message("new-path")
+        try write(mirrorText, to: derived.appendingPathComponent("sess-1.jsonl"), mtime: stale)
+
+        TranscriptProjectDirSync.ensureSessionResumable(
+            sessionID: "sess-1", worktreePath: worktreePath,
+            projectsRoot: root, storedTranscriptPath: stored.path)
+
+        #expect(contents(derived.appendingPathComponent("sess-1.jsonl")) == mirrorText)
+        #expect(contents(stored) == storedText)
+        #expect(entries(of: derived) == ["sess-1.jsonl"])
     }
 
     // MARK: - locateSessionTranscript

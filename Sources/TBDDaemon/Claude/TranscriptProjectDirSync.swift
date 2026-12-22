@@ -74,11 +74,42 @@ enum TranscriptProjectDirSync {
         }
     }
 
+    /// What one `copyIfNewer` did.
+    enum CopyVerdict {
+        case copied
+        /// The destination is as fresh as the source, or is the same file.
+        case fresh
+        /// The destination holds conversation the source lacks, and was kept.
+        case diverged
+        /// Nothing was copied, but a later try may succeed: the source is
+        /// missing, a file could not be read or written, or the destination
+        /// changed during the copy.
+        case failed
+    }
+
+    /// A copy in progress is `<prefix><pid>-<uuid>`: not a `.jsonl`, so no
+    /// transcript scan takes it for a session, and unique, because syncs of one
+    /// file overlap.
+    static let temporaryPrefix = ".tbd-sync-"
+
+    /// Remove the copies a daemon was killed in the middle of. The pid decides:
+    /// a copy carries its source's mtime, so its age says nothing.
+    private static func removeStrandedTemporaries(in directory: URL) {
+        let signaller = ProductionProcessSignaller()
+        for entry in SymlinkedDirectoryListing.entries(of: directory) ?? [] {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(temporaryPrefix),
+                  let pid = name.dropFirst(temporaryPrefix.count)
+                    .split(separator: "-").first.flatMap({ Int32($0) }),
+                  !signaller.isAlive(pid) else { continue }
+            try? FileManager.default.removeItem(at: entry)
+        }
+    }
+
     /// Copy `source` to `destination` unless the destination is already at
     /// least as fresh (mtime >= source's), or is a `.jsonl` holding
     /// conversation the source lacks. No-ops when source and destination
     /// resolve to the same physical file (symlinked `projects/` roots).
-    /// Returns true when a copy actually happened.
     ///
     /// The copy lands under a temporary name and is renamed into place, so a
     /// reader sees the old file or the new one, and a failure leaves the old.
@@ -87,28 +118,32 @@ enum TranscriptProjectDirSync {
     /// since the checks abandons the copy. A writer that appends between that
     /// last look and the rename still loses the append: nothing locks a
     /// transcript, so the window is made small rather than closed.
+    ///
+    /// `beforeReplace` runs between the copy and that last look, for tests.
     @discardableResult
-    static func copyIfNewer(from source: URL, to destination: URL) -> Bool {
+    static func copyIfNewer(
+        from source: URL, to destination: URL, beforeReplace: () -> Void = {}
+    ) -> CopyVerdict {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: source.path) else { return false }
+        guard fm.fileExists(atPath: source.path) else { return .failed }
         let sourceReal = source.resolvingSymlinksInPath().standardizedFileURL.path
         let destinationReal = destination.resolvingSymlinksInPath().standardizedFileURL.path
-        guard sourceReal != destinationReal else { return false }
+        guard sourceReal != destinationReal else { return .fresh }
 
         let checked = FileFingerprint(path: destination.path)
         if checked != nil {
             let sourceDate = modificationDate(source.path) ?? .distantPast
             let destinationDate = modificationDate(destination.path) ?? .distantPast
-            guard destinationDate < sourceDate else { return false }  // destination fresh — leave intact
+            guard destinationDate < sourceDate else { return .fresh }
             if destination.pathExtension == "jsonl" {
                 do {
                     guard try conversation(of: destination, isContainedIn: source) else {
                         logger.warning("copyIfNewer: kept \(destination.path, privacy: .public): it holds conversation that \(source.path, privacy: .public) lacks")
-                        return false
+                        return .diverged
                     }
                 } catch {
                     logger.warning("copyIfNewer: kept \(destination.path, privacy: .public): could not compare it with \(source.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                    return false
+                    return .failed
                 }
             }
         } else {
@@ -116,28 +151,30 @@ enum TranscriptProjectDirSync {
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
 
-        // Not named `.jsonl`, so no transcript scan can take it for a session.
-        let temporary = destination.deletingLastPathComponent()
-            .appendingPathComponent(".tbd-sync-\(UUID().uuidString)")
+        let directory = destination.deletingLastPathComponent()
+        removeStrandedTemporaries(in: directory)
+        let temporary = directory.appendingPathComponent(
+            "\(temporaryPrefix)\(getpid())-\(UUID().uuidString)")
         // A no-op after the rename, which leaves nothing under this name.
         defer { try? fm.removeItem(at: temporary) }
         do {
             try fm.copyItem(at: source, to: temporary)
         } catch {
             logger.warning("copyIfNewer: copy failed \(source.path, privacy: .public) -> \(destination.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            return false
+            return .failed
         }
+        beforeReplace()
         guard FileFingerprint(path: destination.path) == checked else {
             logger.info("copyIfNewer: kept \(destination.path, privacy: .public): it changed during the copy")
-            return false
+            return .failed
         }
         guard rename(temporary.path, destination.path) == 0 else {
             let code = errno
             logger.warning("copyIfNewer: could not replace \(destination.path, privacy: .public): \(String(cString: strerror(code)), privacy: .public)")
-            return false
+            return .failed
         }
         logger.debug("copyIfNewer: \(source.path, privacy: .public) -> \(destination.path, privacy: .public)")
-        return true
+        return .copied
     }
 
     // MARK: - Divergence
@@ -152,15 +189,34 @@ enum TranscriptProjectDirSync {
         /// it counts as conversation and only the same bytes match it.
         case unparseable(Data)
 
-        /// Nil for a blank line and for a metadata record, which has no `uuid`.
+        /// Nil for a blank line, a record without a `uuid`, and a bookkeeping
+        /// record that has one.
         init?(line: Data) {
             guard !line.isEmpty else { return nil }
             guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
                 self = .unparseable(line)
                 return
             }
-            guard let uuid = record["uuid"] as? String else { return nil }
+            guard let uuid = record["uuid"] as? String,
+                  !Self.isBookkeeping(record) else { return nil }
             self = .conversation(uuid)
+        }
+
+        /// Records Claude Code writes about its own hooks and turns. Resuming a
+        /// session appends SessionStart hook rows even when nobody types, and
+        /// those must not count as a conversation of its own. Any type not
+        /// named here counts as conversation.
+        private static func isBookkeeping(_ record: [String: Any]) -> Bool {
+            switch record["type"] as? String {
+            case "attachment":
+                let attachment = record["attachment"] as? [String: Any]
+                return (attachment?["type"] as? String)?.hasPrefix("hook_") == true
+            case "system":
+                let subtype = record["subtype"] as? String
+                return subtype == "stop_hook_summary" || subtype == "turn_duration"
+            default:
+                return false
+            }
         }
     }
 
@@ -254,7 +310,7 @@ enum TranscriptProjectDirSync {
         // empty through `contentsOfDirectory`. See SymlinkedDirectoryListing.
         let entries = SymlinkedDirectoryListing.entries(
             of: sourceDir, includingPropertiesForKeys: [.isDirectoryKey]) ?? []
-        for entry in entries {
+        for entry in entries where !entry.lastPathComponent.hasPrefix(temporaryPrefix) {
             let destination = destDir.appendingPathComponent(entry.lastPathComponent)
             let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
             if values?.isDirectory == true {
@@ -267,11 +323,13 @@ enum TranscriptProjectDirSync {
 
     /// Sync one session's artifacts — the `<id>.jsonl` transcript plus its
     /// sibling `<id>/subagents/` directory — into `destProjectDir`, each with
-    /// copy-if-newer semantics.
-    static func syncSession(jsonl source: URL, intoProjectDir destProjectDir: URL) {
+    /// copy-if-newer semantics. Returns what became of the transcript.
+    @discardableResult
+    static func syncSession(jsonl source: URL, intoProjectDir destProjectDir: URL) -> CopyVerdict {
         let fileName = source.lastPathComponent                                 // <id>.jsonl
         let sessionDirName = source.deletingPathExtension().lastPathComponent   // <id>
-        copyIfNewer(from: source, to: destProjectDir.appendingPathComponent(fileName))
+        let verdict = copyIfNewer(
+            from: source, to: destProjectDir.appendingPathComponent(fileName))
         let sourceSubagents = source.deletingLastPathComponent()
             .appendingPathComponent(sessionDirName, isDirectory: true)
             .appendingPathComponent("subagents", isDirectory: true)
@@ -279,6 +337,7 @@ enum TranscriptProjectDirSync {
             .appendingPathComponent(sessionDirName, isDirectory: true)
             .appendingPathComponent("subagents", isDirectory: true)
         syncDirectoryContents(from: sourceSubagents, to: destSubagents)
+        return verdict
     }
 
     /// Locate `<sessionID>.jsonl` anywhere under `projectsRoot` — one shallow
@@ -312,9 +371,15 @@ enum TranscriptProjectDirSync {
     }
 
     /// Before a daemon-driven `claude --resume <sessionID>` spawn with cwd
-    /// `worktreePath`: ensure `<derived-project-dir>/<sessionID>.jsonl` exists
-    /// and is at least as fresh as the best-known source transcript; sync
-    /// (copy-if-newer) when it's missing or stale.
+    /// `worktreePath`: bring `<derived-project-dir>/<sessionID>.jsonl` up to
+    /// date with the best-known source transcript, when it is missing or stale
+    /// and holds nothing the source lacks.
+    ///
+    /// When the two have diverged, the resume opens the derived file as it is,
+    /// without the turns only the source has. Another live session may be
+    /// appending to the derived file by path, so swapping the source in would
+    /// mix two conversations in one file. Both files stay on disk, and the
+    /// warning in the log names them.
     ///
     /// Source resolution, in order:
     /// 1. the stored `terminal.transcriptPath`, when it still exists on disk;
@@ -385,7 +450,9 @@ enum TranscriptProjectDirSync {
 
     /// Detached-task variant of `syncSession` — see
     /// `ensureSessionResumableDetached`.
-    static func syncSessionDetached(jsonl source: URL, intoProjectDir destProjectDir: URL) async {
+    static func syncSessionDetached(
+        jsonl source: URL, intoProjectDir destProjectDir: URL
+    ) async -> CopyVerdict {
         await Task.detached {
             syncSession(jsonl: source, intoProjectDir: destProjectDir)
         }.value
@@ -406,10 +473,13 @@ enum TranscriptProjectDirSync {
 
     /// Sync the session again each time its transcript has grown, for
     /// `catchUpAttempts` looks `catchUpInterval` apart. `copiedSize` is the
-    /// transcript's size from before the copy this follows.
+    /// transcript's size from before the copy this follows, or nil when that
+    /// copy failed, which makes the first look try again.
     ///
     /// It keeps looking after the first growth, because the first line to land
-    /// can be metadata with the reply still to come. Overlapping catch-ups, and
+    /// can be metadata with the reply still to come. A failed copy is tried
+    /// again at the next look; a diverged one ends the catch-up, since more
+    /// growth in the source cannot undo it. Overlapping catch-ups, and
     /// one that runs on into a resume, are safe through `copyIfNewer`'s checks.
     static func catchUpSession(
         jsonl source: URL,
@@ -423,8 +493,11 @@ enum TranscriptProjectDirSync {
             // Read before the sync, so growth during it is seen next time.
             let size = transcriptSize(source)
             guard size != syncedSize else { continue }
-            syncedSize = size
-            syncSession(jsonl: source, intoProjectDir: destProjectDir)
+            switch syncSession(jsonl: source, intoProjectDir: destProjectDir) {
+            case .copied, .fresh: syncedSize = size
+            case .failed: continue
+            case .diverged: return
+            }
         }
     }
 }

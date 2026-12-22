@@ -5257,7 +5257,8 @@ extension RPCRouter {
     /// The hook runs before Claude appends the turn's last reply, so a
     /// catch-up copies again as the transcript grows. It runs in its own task,
     /// which is returned rather than awaited: the hook waits on this call's
-    /// reply. Nil means there was nothing to mirror.
+    /// reply. Nil means there was nothing to mirror, or the mirror has diverged
+    /// and is kept.
     ///
     /// Claude only: a Codex row's transcript is its rollout, which no
     /// `claude --resume` reads.
@@ -5278,11 +5279,13 @@ extension RPCRouter {
         let derivedReal = derivedDir.resolvingSymlinksInPath().standardizedFileURL.path
         guard sourceDirReal != derivedReal else { return nil }
         let copiedSize = TranscriptProjectDirSync.transcriptSize(source)
-        await TranscriptProjectDirSync.syncSessionDetached(
+        let verdict = await TranscriptProjectDirSync.syncSessionDetached(
             jsonl: source, intoProjectDir: derivedDir)
+        guard verdict != .diverged else { return nil }
         return Task.detached { [clock] in
             await TranscriptProjectDirSync.catchUpSession(
-                jsonl: source, intoProjectDir: derivedDir, copiedSize: copiedSize, clock: clock)
+                jsonl: source, intoProjectDir: derivedDir,
+                copiedSize: verdict == .failed ? nil : copiedSize, clock: clock)
         }
     }
 
