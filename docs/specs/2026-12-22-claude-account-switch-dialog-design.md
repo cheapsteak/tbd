@@ -56,7 +56,7 @@ off brings the dialog back. A user whose accounts must not see each other's work
 - **Settings → General → Claude** has a checkbox, **"Continue sessions on another account without
   asking"**, under "Launch claude with --chrome". It is on by default.
 - **On:** TBD sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, Claude Code's documented switch for the
-  dialog, on every Claude process it starts.
+  dialog, on every Claude session it starts in a tab.
 - **Off:** TBD adds nothing, and Claude Code asks.
 - **It covers any account dialog Claude Code would show** for a session TBD starts, whatever caused
   it. Logging a profile in to a different account may also bring the dialog up at the session's next
