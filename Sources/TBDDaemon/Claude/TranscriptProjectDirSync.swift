@@ -18,8 +18,15 @@ private let logger = Logger(subsystem: "com.tbd.daemon", category: "transcript-s
 /// - COPY, never move: live sessions keep appending to the original file, and
 ///   `terminal.transcriptPath` for a live session is never rewritten.
 /// - Copy-if-newer: a destination file that is at least as fresh as the source
-///   is left intact, so a newer forked/rolled-over transcript at the
-///   destination is never clobbered by a stale snapshot.
+///   is left intact.
+/// - A `.jsonl` never replaces one that holds conversation it lacks, whatever
+///   the mtimes say. Once a session is resumed under the new path, the two
+///   files grow apart under one session ID, and a turn ending in the old
+///   session makes the old file the newer one. Then the destination stays as
+///   it is, and nothing merges the two. This covers session and subagent
+///   transcripts and the promote-time directory copy; every other file goes by
+///   mtime alone.
+/// - Replacement is atomic: a failed copy leaves the destination in place.
 /// - Best-effort: all failures are logged and swallowed; callers treat sync as
 ///   a freshness hint, not a precondition.
 enum TranscriptProjectDirSync {
@@ -49,11 +56,37 @@ enum TranscriptProjectDirSync {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
+    /// A file's identity and extent, to notice that it changed between two
+    /// looks. Nil when there is no file. Follows symlinks.
+    private struct FileFingerprint: Equatable {
+        let inode: UInt64
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+
+        init?(path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            inode = UInt64(info.st_ino)
+            size = Int64(info.st_size)
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
     /// Copy `source` to `destination` unless the destination is already at
-    /// least as fresh (mtime >= source's). Never overwrites a newer or
-    /// equally-fresh destination. No-ops when source and destination resolve to
-    /// the same physical file (symlinked `projects/` roots). Returns true when
-    /// a copy actually happened.
+    /// least as fresh (mtime >= source's), or is a `.jsonl` holding
+    /// conversation the source lacks. No-ops when source and destination
+    /// resolve to the same physical file (symlinked `projects/` roots).
+    /// Returns true when a copy actually happened.
+    ///
+    /// The copy lands under a temporary name and is renamed into place, so a
+    /// reader sees the old file or the new one, and a failure leaves the old.
+    ///
+    /// The destination is looked at again just before the rename, and a change
+    /// since the checks abandons the copy. A writer that appends between that
+    /// last look and the rename still loses the append: nothing locks a
+    /// transcript, so the window is made small rather than closed.
     @discardableResult
     static func copyIfNewer(from source: URL, to destination: URL) -> Bool {
         let fm = FileManager.default
@@ -62,27 +95,146 @@ enum TranscriptProjectDirSync {
         let destinationReal = destination.resolvingSymlinksInPath().standardizedFileURL.path
         guard sourceReal != destinationReal else { return false }
 
-        if fm.fileExists(atPath: destination.path) {
+        let checked = FileFingerprint(path: destination.path)
+        if checked != nil {
             let sourceDate = modificationDate(source.path) ?? .distantPast
             let destinationDate = modificationDate(destination.path) ?? .distantPast
             guard destinationDate < sourceDate else { return false }  // destination fresh — leave intact
-            do {
-                try fm.removeItem(at: destination)
-            } catch {
-                logger.warning("copyIfNewer: could not replace stale \(destination.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                return false
+            if destination.pathExtension == "jsonl" {
+                do {
+                    guard try conversation(of: destination, isContainedIn: source) else {
+                        logger.warning("copyIfNewer: kept \(destination.path, privacy: .public): it holds conversation that \(source.path, privacy: .public) lacks")
+                        return false
+                    }
+                } catch {
+                    logger.warning("copyIfNewer: kept \(destination.path, privacy: .public): could not compare it with \(source.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    return false
+                }
             }
         } else {
             try? fm.createDirectory(
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
+
+        // Not named `.jsonl`, so no transcript scan can take it for a session.
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent(".tbd-sync-\(UUID().uuidString)")
+        // A no-op after the rename, which leaves nothing under this name.
+        defer { try? fm.removeItem(at: temporary) }
         do {
-            try fm.copyItem(at: source, to: destination)
-            logger.debug("copyIfNewer: \(source.path, privacy: .public) -> \(destination.path, privacy: .public)")
-            return true
+            try fm.copyItem(at: source, to: temporary)
         } catch {
             logger.warning("copyIfNewer: copy failed \(source.path, privacy: .public) -> \(destination.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return false
+        }
+        guard FileFingerprint(path: destination.path) == checked else {
+            logger.info("copyIfNewer: kept \(destination.path, privacy: .public): it changed during the copy")
+            return false
+        }
+        guard rename(temporary.path, destination.path) == 0 else {
+            let code = errno
+            logger.warning("copyIfNewer: could not replace \(destination.path, privacy: .public): \(String(cString: strerror(code)), privacy: .public)")
+            return false
+        }
+        logger.debug("copyIfNewer: \(source.path, privacy: .public) -> \(destination.path, privacy: .public)")
+        return true
+    }
+
+    // MARK: - Divergence
+
+    private static let readChunkSize = 1 << 20
+
+    /// What a transcript line contributes to the divergence test.
+    private enum RecordKey: Hashable {
+        /// A conversation record, by its `uuid`.
+        case conversation(String)
+        /// A line that is not a JSON object. Nobody can say what it held, so
+        /// it counts as conversation and only the same bytes match it.
+        case unparseable(Data)
+
+        /// Nil for a blank line and for a metadata record, which has no `uuid`.
+        init?(line: Data) {
+            guard !line.isEmpty else { return nil }
+            guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
+                self = .unparseable(line)
+                return
+            }
+            guard let uuid = record["uuid"] as? String else { return nil }
+            self = .conversation(uuid)
+        }
+    }
+
+    /// Whether `source` holds every conversation record `destination` does, so
+    /// that replacing the destination loses no message. The usual destination
+    /// is an earlier copy, a byte prefix of the append-only source; only one
+    /// that is not costs a parse of both files.
+    private static func conversation(of destination: URL, isContainedIn source: URL) throws -> Bool {
+        if try isPrefix(destination, of: source) { return true }
+        var missing = Set<RecordKey>()
+        try forEachLine(in: destination) { line in
+            if let key = RecordKey(line: line) { missing.insert(key) }
+            return true
+        }
+        guard !missing.isEmpty else { return true }
+        try forEachLine(in: source) { line in
+            if let key = RecordKey(line: line) { missing.remove(key) }
+            return !missing.isEmpty
+        }
+        return missing.isEmpty
+    }
+
+    private static func isPrefix(_ candidate: URL, of whole: URL) throws -> Bool {
+        let candidateHandle = try FileHandle(forReadingFrom: candidate)
+        defer { try? candidateHandle.close() }
+        let wholeHandle = try FileHandle(forReadingFrom: whole)
+        defer { try? wholeHandle.close() }
+        var verdict: Bool?
+        while verdict == nil {
+            try autoreleasepool {
+                let expected = try candidateHandle.read(upToCount: readChunkSize) ?? Data()
+                if expected.isEmpty {
+                    verdict = true
+                } else if try wholeHandle.read(upToCount: expected.count) != expected {
+                    verdict = false
+                }
+            }
+        }
+        return verdict == true
+    }
+
+    /// Hand `body` each line of `url` without its newline, a final
+    /// unterminated one included, until it returns false.
+    private static func forEachLine(in url: URL, _ body: (Data) -> Bool) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var line = Data()
+        var reading = true
+        while reading {
+            try autoreleasepool {
+                let chunk = try handle.read(upToCount: readChunkSize) ?? Data()
+                if chunk.isEmpty {
+                    _ = body(line)
+                    reading = false
+                    return
+                }
+                // `memchr`, because a byte-wise search of a `Data` is slow in
+                // a debug build, and transcripts reach tens of MB.
+                chunk.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    guard var start = bytes.baseAddress else { return }
+                    let end = start + bytes.count
+                    while let newline = memchr(start, 0x0A, end - start) {
+                        let length = UnsafeRawPointer(newline) - start
+                        line.append(start.assumingMemoryBound(to: UInt8.self), count: length)
+                        guard body(line) else {
+                            reading = false
+                            return
+                        }
+                        line = Data()
+                        start += length + 1
+                    }
+                    line.append(start.assumingMemoryBound(to: UInt8.self), count: end - start)
+                }
+            }
         }
     }
 
@@ -237,5 +389,42 @@ enum TranscriptProjectDirSync {
         await Task.detached {
             syncSession(jsonl: source, intoProjectDir: destProjectDir)
         }.value
+    }
+
+    // MARK: - Turn-end catch-up
+
+    /// Claude Code runs its Stop hook 0.3-0.5 s before it appends the turn's
+    /// last reply, so a copy made at the hook misses it. Same bound as
+    /// `tbd hooks stop-failure`'s transcript re-read, for the same race.
+    static let catchUpAttempts = 6
+    static let catchUpInterval: Duration = .milliseconds(250)
+
+    /// A transcript's size, or nil when there is none.
+    static func transcriptSize(_ transcript: URL) -> Int64? {
+        FileFingerprint(path: transcript.path)?.size
+    }
+
+    /// Sync the session again each time its transcript has grown, for
+    /// `catchUpAttempts` looks `catchUpInterval` apart. `copiedSize` is the
+    /// transcript's size from before the copy this follows.
+    ///
+    /// It keeps looking after the first growth, because the first line to land
+    /// can be metadata with the reply still to come. Overlapping catch-ups, and
+    /// one that runs on into a resume, are safe through `copyIfNewer`'s checks.
+    static func catchUpSession(
+        jsonl source: URL,
+        intoProjectDir destProjectDir: URL,
+        copiedSize: Int64?,
+        clock: any Clock<Duration> = ContinuousClock()
+    ) async {
+        var syncedSize = copiedSize
+        for _ in 0..<catchUpAttempts {
+            do { try await clock.sleep(for: catchUpInterval) } catch { return }
+            // Read before the sync, so growth during it is seen next time.
+            let size = transcriptSize(source)
+            guard size != syncedSize else { continue }
+            syncedSize = size
+            syncSession(jsonl: source, intoProjectDir: destProjectDir)
+        }
     }
 }

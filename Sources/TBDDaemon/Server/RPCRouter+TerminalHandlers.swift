@@ -5254,14 +5254,20 @@ extension RPCRouter {
     /// Never rewrites `terminal.transcriptPath`: the live session keeps
     /// appending to the original file; this only copies.
     ///
+    /// The hook runs before Claude appends the turn's last reply, so a
+    /// catch-up copies again as the transcript grows. It runs in its own task,
+    /// which is returned rather than awaited: the hook waits on this call's
+    /// reply. Nil means there was nothing to mirror.
+    ///
     /// Claude only: a Codex row's transcript is its rollout, which no
     /// `claude --resume` reads.
-    func syncTranscriptIntoCurrentProjectDir(_ terminal: Terminal) async {
+    @discardableResult
+    func syncTranscriptIntoCurrentProjectDir(_ terminal: Terminal) async -> Task<Void, Never>? {
         guard terminal.isClaudeTab,
               let storedPath = terminal.transcriptPath, !storedPath.isEmpty,
               FileManager.default.fileExists(atPath: storedPath),
               let worktree = try? await db.worktrees.getLocal(id: terminal.worktreeID)
-        else { return }
+        else { return nil }
         let derivedDir = TranscriptProjectDirSync.derivedProjectDir(
             worktreePath: worktree.path,
             projectsRoot: claudeProjectsRoot(forProfileID: terminal.profileID)
@@ -5270,9 +5276,14 @@ extension RPCRouter {
         let sourceDirReal = source.deletingLastPathComponent()
             .resolvingSymlinksInPath().standardizedFileURL.path
         let derivedReal = derivedDir.resolvingSymlinksInPath().standardizedFileURL.path
-        guard sourceDirReal != derivedReal else { return }
+        guard sourceDirReal != derivedReal else { return nil }
+        let copiedSize = TranscriptProjectDirSync.transcriptSize(source)
         await TranscriptProjectDirSync.syncSessionDetached(
             jsonl: source, intoProjectDir: derivedDir)
+        return Task.detached { [clock] in
+            await TranscriptProjectDirSync.catchUpSession(
+                jsonl: source, intoProjectDir: derivedDir, copiedSize: copiedSize, clock: clock)
+        }
     }
 
     /// `terminal.sessionTitle` — the title Claude's `UserPromptSubmit` hook

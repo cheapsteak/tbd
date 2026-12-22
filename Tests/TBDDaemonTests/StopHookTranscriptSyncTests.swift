@@ -15,7 +15,7 @@ import TestSupport
 /// ClaudeProfileConfigDirManager seam — no TBD_HOME, no ~/.claude. One test per
 /// branch of the sync conditional; a branch that syncs nothing is paired with
 /// one that does, so it cannot pass on a router that never syncs.
-@Suite("Stop-hook transcript sync")
+@Suite("Stop-hook transcript sync", .clockDriven)
 struct StopHookTranscriptSyncTests {
     let home: URL
     let db: TBDDatabase
@@ -28,7 +28,13 @@ struct StopHookTranscriptSyncTests {
         self.home = home
         let db = try TBDDatabase(inMemory: true)
         self.db = db
-        self.router = RPCRouter(
+        self.router = Self.makeRouter(db: db, home: home)
+    }
+
+    private static func makeRouter(
+        db: TBDDatabase, home: URL, clock: any Clock<Duration> = ContinuousClock()
+    ) -> RPCRouter {
+        RPCRouter(
             db: db,
             lifecycle: WorktreeLifecycle(
                 db: db, git: GitManager(), hooks: HookResolver(),
@@ -38,7 +44,8 @@ struct StopHookTranscriptSyncTests {
                 baseDirectory: home.appendingPathComponent("profiles", isDirectory: true),
                 hostBaseDirectory: home.appendingPathComponent("claude-host", isDirectory: true)
             ),
-            actuationLog: makeTestActuationLog()
+            actuationLog: makeTestActuationLog(),
+            clock: clock
         )
     }
 
@@ -89,9 +96,10 @@ struct StopHookTranscriptSyncTests {
     }
 
     private func notify(
-        _ type: NotificationType, worktreeID: UUID, terminalID: UUID?
+        _ type: NotificationType, worktreeID: UUID, terminalID: UUID?,
+        through other: RPCRouter? = nil
     ) async throws -> RPCResponse {
-        await router.handle(try RPCRequest(
+        await (other ?? router).handle(try RPCRequest(
             method: RPCMethod.notify,
             params: NotifyParams(
                 worktreeID: worktreeID, type: type, message: "done", terminalID: terminalID)))
@@ -135,6 +143,49 @@ struct StopHookTranscriptSyncTests {
             encoding: .utf8) == "sub")
         // The live session's stored pointer is never rewritten.
         #expect(try await db.terminals.get(id: fx.terminal.id)?.transcriptPath == fx.transcript.path)
+    }
+
+    /// Claude appends the turn's last reply after its Stop hook has run. The
+    /// first `notify` returns with the clock still, so its reply does not wait
+    /// for the catch-up.
+    @Test func aReplyAppendedAfterTheTurnEndReachesTheMirror() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let clock = EventDrivenTestClock()
+        let router = Self.makeRouter(db: db, home: home, clock: clock)
+        let fx = try await makeFixture(outsideDerivedDir: true)
+
+        let response = try await notify(
+            .responseComplete, worktreeID: fx.worktreeID, terminalID: fx.terminal.id,
+            through: router)
+        #expect(response.success)
+        #expect(try String(contentsOf: fx.derivedTranscript, encoding: .utf8) == "live transcript")
+
+        let withReply = "live transcript" + "\n" + #"{"type":"assistant","uuid":"reply"}"# + "\n"
+        try writeFile(withReply, to: fx.transcript)
+        try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
+        // The next sleep arms once this look, copy included, is done.
+        try await clock.requireSleeperArmed()
+        #expect(try String(contentsOf: fx.derivedTranscript, encoding: .utf8) == withReply)
+
+        for _ in 1..<TranscriptProjectDirSync.catchUpAttempts {
+            try await clock.requireAdvanceWhenArmed(by: TranscriptProjectDirSync.catchUpInterval)
+        }
+    }
+
+    @Test func onlyATranscriptOutsideTheDerivedDirGetsACatchUp() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let inside = try await makeFixture(outsideDerivedDir: false)
+        let outside = try await makeFixture(outsideDerivedDir: true)
+        // Read back: the fixture's row predates its transcript path.
+        let insideRow = try #require(try await db.terminals.get(id: inside.terminal.id))
+        let outsideRow = try #require(try await db.terminals.get(id: outside.terminal.id))
+
+        let insideCatchUp = await router.syncTranscriptIntoCurrentProjectDir(insideRow)
+        let outsideCatchUp = await router.syncTranscriptIntoCurrentProjectDir(outsideRow)
+        outsideCatchUp?.cancel()
+
+        #expect(insideCatchUp == nil)
+        #expect(outsideCatchUp != nil)
     }
 
     @Test func onlyTheTurnEndTypesSync() async throws {
