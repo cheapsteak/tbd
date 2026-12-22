@@ -56,11 +56,11 @@ Safety rails applied before anything is reaped:
 - Never reap a target touched within `RECLAIM_ACTIVE_GRACE` (10m default; defense-in-depth recency guard).
 - Never reap a worktree with a running `swift-*` build process.
 
-**Every rail fails closed.** A rail that cannot read its answer holds the worktree back. The worktree gets that rail's usual `SKIP` label, and the log carries one `WARNING: holding back <worktree>: could not read …` line saying what was missing. This covers a `git` or `ps` that fails, a path that cannot be resolved, a full disk, and a run that is out of open files.
+**The rails that ask git, `ps` or the file system fail closed.** A rail that cannot read its answer holds the worktree back. The worktree gets that rail's usual `SKIP` label, and the log carries one `WARNING: holding back <worktree>: could not read …` line saying what was missing. This covers a `git` or `ps` that fails, a path that cannot be resolved, a full disk, and a run that is out of open files.
 
 - **Why a failed read needs its own check** – macOS's `/bin/bash` is 3.2, and launchd runs the script with it. When that shell is out of open files, `$(cmd)` gives an empty string with exit status 0, which looks the same as "nothing found". So the text a rail reads ends in a marker line, and the rail answers "no" only when it has seen the marker.
 - **Partial answers from `git status`** – git exits 0 after `warning: could not open directory`, with that folder's files missing from its answer. Any message from git on a worktree with no listed changes therefore counts as an unreadable answer.
-- **Folders that are not git worktrees** – a folder with no `.git` has no lock, no uncommitted changes and no repo marker to read, so the git rails let it pass without a warning.
+- **Folders with no `.git` of their own** – git searches the parent folders, so a folder inside a repo, such as a leftover agent worktree, gets the answers of that repo. When git cannot answer for a folder with no `.git` of its own, the git rails let it pass without a warning.
 - **Worktrees whose repository is gone** – a `.git` file that points at a missing repository is unreadable, so the worktree is held back on every run until someone repairs or removes it.
 - **Install directories** – when the worktree's last use cannot be read, its installs are not planned. When the age of the install directory cannot be read just before deletion, the installs stay.
 

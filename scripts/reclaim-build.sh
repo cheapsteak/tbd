@@ -26,12 +26,13 @@
 #   - never reap a target touched within RECLAIM_ACTIVE_GRACE (recency guard)
 #   - never reap a worktree with a running swift-* build process
 #
-# The rails fail closed: "could not find out" never counts as "no".
+# The rails that ask git, ps or the file system fail closed: "could not find
+# out" does not count as "no".
 #   - A rail that cannot read its answer (git, ps or a path lookup failed, or the
 #     shell is out of open files) holds that worktree back and logs one WARNING
 #     saying what could not be read. The worktree gets that rail's usual SKIP
-#     label. A folder with no .git is not a git worktree, so the git rails have
-#     nothing to read there and let it pass without a warning.
+#     label. When git cannot answer for a folder with no .git of its own, the git
+#     rails let it pass without a warning.
 #   - When lsof cannot be resolved, or reports no cwd at all, every worktree
 #     counts as live and the run reclaims nothing. Every live process has a cwd,
 #     so an empty answer means a broken probe, never an idle machine.
@@ -278,7 +279,8 @@ has_live_binary() {
 }
 
 # is_dirty WORKTREE -> exit 0 if the worktree has uncommitted changes, or if git
-# could not read all of it. A path that is not a git worktree counts as clean.
+# could not read all of it. When git cannot answer for a path with no .git of
+# its own, the path counts as clean.
 is_dirty() {
   local wt="$1" out
   out="$(probe _git_status_lines "$wt")" || true
@@ -292,8 +294,8 @@ is_dirty() {
 # is_worktree_locked WORKTREE -> exit 0 if git reports this worktree as locked.
 # Parses --porcelain output: each block starts with "worktree <path>", and a locked
 # worktree's block contains a line that is exactly "locked" or starts with "locked ".
-# Paths are canonicalized before comparing. A path that is not a git worktree
-# counts as not locked.
+# Paths are canonicalized before comparing. When git cannot answer for a path
+# with no .git of its own, the path counts as not locked.
 #
 # The list is read into a variable, never from `< <(...)`: bash 3.2 closes the
 # descriptor behind a process substitution only when control is back outside
