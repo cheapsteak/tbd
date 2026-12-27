@@ -39,13 +39,15 @@ struct ScratchList: AsyncParsableCommand {
     @Flag(name: .long, help: "Output JSON")
     var json = false
 
+    /// Every scratch space, archived ones included. The client-side filter
+    /// stays for a daemon that ignores `scratchOnly`.
+    static func scratchSpaces(lookup: WorktreeLookup) throws -> [Worktree] {
+        try lookup.fetch(WorktreeListParams(scratchOnly: true)).filter { $0.isScratch }
+    }
+
     mutating func run() async throws {
         let client = SocketClient()
-        let all: [Worktree] = try client.call(
-            method: RPCMethod.worktreeList,
-            params: WorktreeListParams(),
-            resultType: [Worktree].self)
-        let scratch = all.filter { $0.isScratch }
+        let scratch = try Self.scratchSpaces(lookup: WorktreeLookup(client: client))
         if json { printJSON(scratch); return }
         if scratch.isEmpty { print("No scratch spaces. Use 'tbd scratch new' to create one."); return }
         for wt in scratch {

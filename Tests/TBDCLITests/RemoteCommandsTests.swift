@@ -226,7 +226,7 @@ struct RemoteCommandsTests {
                 config: RemoteProviderConfig(name: "agentbox", exec: "/bin/agentbox"),
                 describe: ProviderDescribe(name: "agentbox", capabilities: capabilities),
                 health: .ok, errorMessage: nil, remediationLabel: nil, remediationCommand: nil)],
-            sessions: [], worktrees: [])
+            sessions: [])
     }
 
     /// Each transcript command's own capability-refusal function — the exact

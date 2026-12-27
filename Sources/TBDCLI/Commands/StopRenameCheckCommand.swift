@@ -73,20 +73,8 @@ enum StopRenameCheckCore {
                         let resolver = PathResolver(client: client)
                         let resolved = try resolver.resolve(path: cwd)
                         guard let worktreeID = resolved.worktreeID else { return nil }
-                        let worktrees: [Worktree] = try client.call(
-                            method: RPCMethod.worktreeList,
-                            params: WorktreeListParams(),
-                            resultType: [Worktree].self
-                        )
-                        guard let wt = worktrees.first(where: { $0.id == worktreeID }) else {
-                            return nil
-                        }
-                        return WorktreeSummary(
-                            name: wt.name,
-                            displayName: wt.displayName,
-                            status: wt.status,
-                            hasDefaultDisplayName: wt.hasDefaultDisplayName
-                        )
+                        return try worktreeSummary(
+                            id: worktreeID, lookup: WorktreeLookup(client: client))
                     } catch {
                         return nil
                     }
@@ -108,6 +96,20 @@ enum StopRenameCheckCore {
                 }
             )
         }
+    }
+
+    /// The row the decision reads. This hook runs at the end of every agent
+    /// turn, so it must not read the archived rows to find a live one. An
+    /// archived row still counts, at the cost of a second, full list: a scratch
+    /// space's folder outlives its archive and a session can run in it.
+    static func worktreeSummary(id: UUID, lookup: WorktreeLookup) throws -> WorktreeSummary? {
+        guard let wt = try lookup.row(id: id) else { return nil }
+        return WorktreeSummary(
+            name: wt.name,
+            displayName: wt.displayName,
+            status: wt.status,
+            hasDefaultDisplayName: wt.hasDefaultDisplayName
+        )
     }
 
     /// Minimal subset of `Worktree` fields the decision logic needs.

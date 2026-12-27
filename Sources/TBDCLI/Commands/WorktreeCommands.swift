@@ -755,11 +755,10 @@ struct WorktreeReparent: AsyncParsableCommand {
             throw CLIError.invalidArgument("A worktree cannot be its own parent.")
         }
 
-        let allWorktrees: [Worktree] = try client.call(
-            method: RPCMethod.worktreeList,
-            params: WorktreeListParams(),
-            resultType: [Worktree].self
-        )
+        // Every live row, for the sibling count; archived rows only when one of
+        // the two named rows is archived.
+        let allWorktrees = try WorktreeLookup(client: client)
+            .rows(including: [worktreeID] + (newParentID.map { [$0] } ?? []))
         guard let moving = allWorktrees.first(where: { $0.id == worktreeID }) else {
             throw CLIError.invalidArgument("Worktree not found: \(nameOrID)")
         }
@@ -826,19 +825,18 @@ struct WorktreeReparent: AsyncParsableCommand {
 
 /// Try to parse as UUID first; if that fails, look up by name using worktree.list.
 func resolveWorktreeNameOrID(_ nameOrID: String, client: SocketClient) throws -> UUID {
+    try resolveWorktreeNameOrID(nameOrID, lookup: WorktreeLookup(client: client))
+}
+
+/// Archived rows match too: `revive` takes a name, and a name shared by a live
+/// and an archived row is ambiguous.
+func resolveWorktreeNameOrID(_ nameOrID: String, lookup: WorktreeLookup) throws -> UUID {
     // Try UUID first
     if let id = UUID(uuidString: nameOrID) {
         return id
     }
 
-    // Look up by name: list all worktrees and find by name
-    let worktrees: [Worktree] = try client.call(
-        method: RPCMethod.worktreeList,
-        params: WorktreeListParams(),
-        resultType: [Worktree].self
-    )
-
-    let matches = worktrees.filter { $0.name == nameOrID || $0.displayName == nameOrID }
+    let matches = try lookup.rows(named: nameOrID)
     guard let match = matches.first else {
         throw CLIError.invalidArgument("No worktree found with name or ID: \(nameOrID)")
     }

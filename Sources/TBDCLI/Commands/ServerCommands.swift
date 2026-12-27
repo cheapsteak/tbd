@@ -315,9 +315,7 @@ struct ServerReport: AsyncParsableCommand {
         if target.worktree == nil, let path = environment["TBD_WORKTREE_PATH"], !path.isEmpty { return path }
         let client = SocketClient()
         let id = try target.resolve(client: client, environment: environment)
-        let worktrees: [Worktree] = try client.call(
-            method: RPCMethod.worktreeList, params: WorktreeListParams(), resultType: [Worktree].self)
-        guard let worktree = worktrees.first(where: { $0.id == id }) else {
+        guard let worktree = try WorktreeLookup(client: client).row(id: id) else {
             throw CLIError.invalidArgument("Worktree \(id) is not known to TBD.")
         }
         return worktree.localPath
