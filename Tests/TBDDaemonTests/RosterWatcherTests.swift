@@ -1,7 +1,9 @@
 import Clocks
 import DaemonTestSupport
 import Foundation
+import GRDB
 import Testing
+import os
 
 import TestSupport
 
@@ -1373,6 +1375,42 @@ struct DatabaseLocalSessionDirectoryTests {
         let sessions = await directory(db).spawnedSessions()
 
         #expect(sessions.map(\.terminalID) == [active.terminal.id])
+    }
+
+    /// The status guard drops archived rows, and the read must leave them out
+    /// too: they are kept forever and this runs on every scan. The guard hides
+    /// the difference from the returned sessions, so this records the SQL the
+    /// listing sends for worktrees and runs it again to see which rows it reads.
+    @Test func theListingReadsNoArchivedWorktreeRows() async throws {
+        let db = try makeDB()
+        let repo = try await makeRepo(db)
+        let active = try await makeAdmissibleSession(
+            db, repoID: repo.id, name: "useful-swallow", pane: "%1")
+        let archived = try await makeAdmissibleSession(
+            db, repoID: repo.id, name: "cheerful-otter", pane: "%2")
+        try await db.worktrees.updateStatus(id: archived.worktree.id, status: .archived)
+        let queries = OSAllocatedUnfairLock(initialState: [String]())
+        try await db.writerForTests.write { database in
+            database.trace(options: .statement) { event in
+                guard case .statement(let statement) = event,
+                      statement.sql.hasPrefix("SELECT"), statement.sql.contains("FROM \"worktree\"")
+                else { return }
+                let sql = statement.expandedSQL
+                queries.withLock { $0.append(sql) }
+            }
+        }
+
+        let sessions = await directory(db).spawnedSessions()
+
+        try await db.writerForTests.write { $0.trace(options: []) }
+        #expect(sessions.map(\.terminalID) == [active.terminal.id])
+        let recorded = queries.withLock { $0 }
+        #expect(recorded.count == 1)
+        let query = try #require(recorded.first)
+        let read = try await db.writerForTests.read { database in
+            try Row.fetchAll(database, sql: query).map { $0["id"] as String }
+        }
+        #expect(read == [active.worktree.id.uuidString])
     }
 
     /// The other half of that guard: a repository's `main` worktree is not

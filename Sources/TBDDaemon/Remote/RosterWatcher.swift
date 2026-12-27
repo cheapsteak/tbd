@@ -97,10 +97,12 @@ public struct DatabaseLocalSessionDirectory: LocalSessionDirectory {
     public func spawnedSessions() async -> [TBDSpawnedSession] {
         let permissionClass = await currentPermissionClass()
         do {
-            let allWorktrees = try await worktrees.list()
+            // Archived rows are kept forever and none is admitted below, so this
+            // read, which runs on every scan, leaves them in the database.
+            let unarchivedWorktrees = try await worktrees.list(excludeArchived: true)
             let allTerminals = try await terminals.list()
             let byID = Dictionary(
-                allWorktrees.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                unarchivedWorktrees.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return allTerminals.compactMap { terminal -> TBDSpawnedSession? in
                 guard terminal.kind == .claude else { return nil }
                 guard let worktree = byID[terminal.worktreeID] else { return nil }
