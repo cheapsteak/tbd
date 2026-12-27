@@ -265,13 +265,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Lifetime heartbeat — surfaces silent disappearances of windows / dock tile.
+        // The policy is read off the main thread; see `LifetimeHeartbeat`.
+        let heartbeat = LifetimeHeartbeat()
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
             MainActor.assumeIsolated {
-                let policy = NSApp.activationPolicy().rawValue
-                let count = NSApp.windows.count
-                let active = NSApp.isActive
-                let hasKey = NSApp.keyWindow != nil
-                lifecycleLogger.info("heartbeat policy=\(policy, privacy: .public) windows=\(count, privacy: .public) active=\(active, privacy: .public) keyWindow=\(hasKey, privacy: .public)")
+                heartbeat.tick(LifetimeHeartbeat.WindowState(
+                    windows: NSApp.windows.count,
+                    active: NSApp.isActive,
+                    keyWindow: NSApp.keyWindow != nil
+                ))
                 Self.applyMainWindowChrome()
             }
         }
