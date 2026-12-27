@@ -28,6 +28,30 @@ private final class Recorder {
 
 private enum TestPinError: Error { case boom }
 
+/// Holds every call to an injected fetcher until the test releases it, so a
+/// test decides which of several overlapping calls is answered first. Calls
+/// are numbered from 0 in the order they arrive.
+@MainActor
+private final class FetchGate<Value: Sendable> {
+    private var calls: [CheckedContinuation<Value, any Error>] = []
+
+    func fetch() async throws -> Value {
+        try await withCheckedThrowingContinuation { calls.append($0) }
+    }
+
+    func waitForCalls(_ count: Int) async {
+        let outcome = await pollUntilTrue(timeout: TestDeadlines.saturatedPass) { @MainActor in
+            calls.count >= count
+        }
+        // Continuing would index a call that never arrived.
+        precondition(outcome == .satisfied, "only \(calls.count) of \(count) fetches started")
+    }
+
+    func release(_ index: Int, _ result: Result<Value, any Error>) {
+        calls[index].resume(with: result)
+    }
+}
+
 /// What a `deleteRemoteSession` run did, recorded through the injected seams.
 /// A reference type for the same reason `Recorder` is one: the seams are
 /// escaping closures, and a captured local `var` cannot be mutated from one.
@@ -70,6 +94,213 @@ struct RemoteAppStateTests {
             #expect(state.remoteProviders.count == 1)
             #expect(state.remoteSessions.count == 1)
         }
+    }
+
+    /// A skipped assignment leaves the array's storage where it was; an
+    /// assignment installs the incoming array's, which is allocated while the
+    /// old one is still alive and so cannot share its address.
+    @Test func refreshRemote_identicalMirrorIsNotAssigned_changedMirrorIs() async {
+        await withStateAsync { state in
+            func session(_ s: RemoteProcessState) -> RemoteSessionInfo {
+                RemoteSessionInfo(
+                    provider: "acme", payload: RemoteSessionPayload(id: "a", state: s),
+                    gone: false, dismissed: false, lastSeen: Date(timeIntervalSince1970: 1_000))
+            }
+            @MainActor func storage() -> UnsafeRawPointer? {
+                state.remoteSessions.withUnsafeBytes { $0.baseAddress }
+            }
+            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+            state.retainedTranscriptsFetcher = { [] }
+            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session(.running)]) }
+            await state.refreshRemote()
+            let first = storage()
+
+            await state.refreshRemote()
+            #expect(storage() == first)
+
+            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session(.exited)]) }
+            await state.refreshRemote()
+            #expect(storage() != first)
+            #expect(state.remoteSessions.first?.payload.state == .exited)
+        }
+    }
+
+    // MARK: - Overlapping refreshes
+
+    private static let backendsOff = DaemonClientError.rpcError(
+        AppState.remoteBackendsDisabledMessage, code: nil)
+
+    private func mirror(_ ids: String...) -> RemoteSessionsResult {
+        RemoteSessionsResult(sessions: ids.map {
+            RemoteSessionInfo(
+                provider: "acme", payload: RemoteSessionPayload(id: $0, state: .running),
+                gone: false, dismissed: false, lastSeen: Date(timeIntervalSince1970: 1_000))
+        })
+    }
+
+    /// Starts two refreshes whose session fetches both wait in the returned
+    /// gate: call 0 is the older refresh's, call 1 the newer one's.
+    private func startTwoRefreshes(
+        _ state: AppState
+    ) async -> (gate: FetchGate<RemoteSessionsResult>, older: Task<Void, Never>, newer: Task<Void, Never>) {
+        let gate = FetchGate<RemoteSessionsResult>()
+        state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+        state.retainedTranscriptsFetcher = { [] }
+        state.remoteSessionsFetcher = { try await gate.fetch() }
+        let older = Task { await state.refreshRemote() }
+        await gate.waitForCalls(1)
+        let newer = Task { await state.refreshRemote() }
+        await gate.waitForCalls(2)
+        return (gate, older, newer)
+    }
+
+    /// A banner click for `sessionID`, held because the mirror has not loaded.
+    private func holdClick(_ state: AppState, sessionID: String) {
+        state.reposLoaded = true
+        state.worktreesLoaded = true
+        state.isInitialStateLoaded = true
+        state.navigateToRemoteSession(provider: "acme", sessionID: sessionID)
+        #expect(state.pendingRemoteSessionLink != nil)
+    }
+
+    @Test func refreshRemote_olderAnswerAfterNewer_isDropped_andTheNewerAnswersAHeldClick() async {
+        await withStateAsync { state in
+            holdClick(state, sessionID: "new")
+            let (gate, older, newer) = await startTwoRefreshes(state)
+
+            gate.release(1, .success(mirror("new")))
+            await newer.value
+            let selected = RemoteSessionSelection(provider: "acme", sessionID: "new")
+            #expect(state.pendingRemoteSessionLink == nil)
+            #expect(state.selectedRemoteSession == selected)
+
+            gate.release(0, .success(mirror("old")))
+            await older.value
+            #expect(state.remoteSessions.map(\.payload.id) == ["new"])
+            // Publishing the older mirror would have pruned this selection.
+            #expect(state.selectedRemoteSession == selected)
+        }
+    }
+
+    /// Answers arriving in the order they were asked for both publish.
+    @Test func refreshRemote_olderAnswerBeforeNewer_bothPublish() async {
+        await withStateAsync { state in
+            let (gate, older, newer) = await startTwoRefreshes(state)
+
+            gate.release(0, .success(mirror("old")))
+            await older.value
+            #expect(state.remoteSessions.map(\.payload.id) == ["old"])
+
+            gate.release(1, .success(mirror("new")))
+            await newer.value
+            #expect(state.remoteSessions.map(\.payload.id) == ["new"])
+        }
+    }
+
+    /// A failed refresh answered nothing, so it must not discard the older
+    /// refresh's good answer: the mirror would stay unloaded and the click
+    /// held.
+    @Test func refreshRemote_olderAnswerAfterNewerFailure_publishesAndAnswersAHeldClick() async {
+        await withStateAsync { state in
+            holdClick(state, sessionID: "old")
+            let (gate, older, newer) = await startTwoRefreshes(state)
+
+            gate.release(1, .failure(DaemonClientError.connectionFailed("boom")))
+            await newer.value
+            #expect(!state.remoteMirrorLoaded)
+            #expect(state.pendingRemoteSessionLink != nil)
+
+            gate.release(0, .success(mirror("old")))
+            await older.value
+            #expect(state.remoteSessions.map(\.payload.id) == ["old"])
+            #expect(state.remoteMirrorLoaded)
+            #expect(state.remoteProvidersLoaded)
+            #expect(state.pendingRemoteSessionLink == nil)
+            #expect(state.selectedRemoteSession == RemoteSessionSelection(provider: "acme", sessionID: "old"))
+        }
+    }
+
+    @Test func refreshRemote_olderAnswerAfterUnavailable_doesNotResurrectTheMirror() async {
+        await withStateAsync { state in
+            let (gate, older, newer) = await startTwoRefreshes(state)
+
+            gate.release(1, .failure(Self.backendsOff))
+            await newer.value
+            #expect(state.remoteMirrorLoaded)
+
+            gate.release(0, .success(mirror("old")))
+            await older.value
+            #expect(state.remoteSessions.isEmpty)
+            #expect(!state.remoteProvidersLoaded)
+        }
+    }
+
+    @Test func refreshRemote_olderUnavailableAfterNewerAnswer_doesNotClearTheMirror() async {
+        await withStateAsync { state in
+            let (gate, older, newer) = await startTwoRefreshes(state)
+
+            gate.release(1, .success(mirror("new")))
+            await newer.value
+
+            gate.release(0, .failure(Self.backendsOff))
+            await older.value
+            #expect(state.remoteSessions.map(\.payload.id) == ["new"])
+            #expect(state.remoteProvidersLoaded)
+        }
+    }
+
+    /// The receipts are fetched after the mirror publishes, so a refusal can
+    /// clear them while that fetch is still out.
+    @Test func refreshRemote_receiptsArrivingAfterUnavailable_areDropped() async {
+        await withStateAsync { state in
+            let receipts = FetchGate<[RetainedTranscript]>()
+            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+            state.remoteSessionsFetcher = { mirror("a") }
+            state.retainedTranscriptsFetcher = { try await receipts.fetch() }
+            let older = Task { await state.refreshRemote() }
+            await receipts.waitForCalls(1)
+
+            state.remoteSessionsFetcher = { throw Self.backendsOff }
+            await state.refreshRemote()
+
+            receipts.release(0, .success([RetainedTranscript(provider: "acme", key: "k", bytes: 1)]))
+            await older.value
+            #expect(state.retainedTranscripts.isEmpty)
+        }
+    }
+
+    /// The daemon leaves an archived lane's ended session out of the app's
+    /// list, so a revived lane needs the list again. A local row has no
+    /// session to bring back.
+    @Test func refreshRemoteAfterRevive_reloadsForARemoteLaneOnly() async {
+        await withStateAsync { state in
+            let repoID = UUID()
+            let lane = Worktree(
+                repoID: repoID, name: "lane", displayName: "Lane", branch: "b",
+                path: "", tmuxServer: "", location: .remote(provider: "acme", sessionID: "s1"))
+            let local = Worktree(
+                repoID: repoID, name: "local", displayName: "Local", branch: "b", path: "/tmp/w", tmuxServer: "s")
+            state.worktrees = [repoID: [lane, local]]
+            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+            state.remoteSessionsFetcher = { mirror("s1") }
+            state.retainedTranscriptsFetcher = { [] }
+
+            await state.refreshRemoteAfterRevive(of: local.id)
+            #expect(state.remoteSessions.isEmpty)
+            await state.refreshRemoteAfterRevive(of: lane.id)
+            #expect(state.remoteSessions.map(\.payload.id) == ["s1"])
+        }
+    }
+
+    @Test func remoteSessionIdentitySets_coverEverySession() {
+        let sessions = ["a", "b"].map {
+            RemoteSessionInfo(
+                provider: "acme", payload: RemoteSessionPayload(id: $0, state: .running),
+                gone: false, dismissed: false, lastSeen: Date())
+        }
+        let identity = AppState.remoteSessionIdentitySets(sessions)
+        #expect(identity.selections.count == 2)
+        #expect(identity.keys == Set(["a", "b"].map { AppState.remoteSessionKey(provider: "acme", sessionID: $0) }))
     }
 
     @Test func refreshRemote_disabledRefusal_clearsArraysWithoutError() async {

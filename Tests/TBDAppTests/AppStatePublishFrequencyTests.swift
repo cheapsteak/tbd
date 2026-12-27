@@ -629,8 +629,9 @@ struct NotificationDeltaTests {
 
 // MARK: - Remote refresh
 
-/// `refreshRemote` (`AppState+Remote.swift:41`) is the one wholesale-replace
-/// refresher in the app with no equality guard at all — every sibling
+/// `refreshRemote` (`AppState+Remote.swift`) is the one wholesale-replace
+/// refresher in the app that guards only one of its writes, `remoteSessions`,
+/// with an equality check — every sibling
 /// (`refreshRepos`, `refreshWorktrees`, `refreshPRStatuses`, `loadModelProfiles`)
 /// compares before assigning. Its real-world cadence is low (a ~60 s daemon-side
 /// provider poll plus discrete session lifecycle events), so it is ranked below
@@ -659,18 +660,18 @@ struct RemoteRefreshTests {
             await state.refreshRemote()
         }
 
-        // KNOWN ISSUE — ideal 0, observed 1. Seven properties across three
+        // KNOWN ISSUE — ideal 0, observed 1. Six properties across three
         // functions are written unguarded by an idle refresh:
-        //   `remoteProviders`, `remoteSessions`     — AppState+Remote.swift
+        //   `remoteProviders`                       — AppState+Remote.swift
         //   `unreadByRemoteSession`,
         //   `remoteSessionDisplayNames`             — AppState+Remote.swift
         //   `explicitlyDetachedRemoteSessions`,
         //   `pendingReconnectRemoteSessions`,
         //   `recentlyAttachedRemoteSessions`        — AppState.swift
-        // All seven are `x = x.filter { … }` or a wholesale replace, which is
+        // All six are `x = x.filter { … }` or a wholesale replace, which is
         // unconditional by construction: `filter` always returns a fresh
         // collection, so the assignment is made even when nothing was dropped.
-        // Six of them are spared by the equal-value exemption. The seventh,
+        // Five of them are spared by the equal-value exemption. The sixth,
         // `remoteProviders`, is not: `RemoteProviderStatus` has no `Equatable`
         // conformance, so the macro cannot compare and always notifies.
         //

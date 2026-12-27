@@ -465,9 +465,10 @@ final class AppState {
     /// Lives in the same file as those properties so the `private(set)`
     /// setters are reachable.
     func updateNavigationFlags() {
-        let back = usableEntryIndex(from: navigationIndex - 1, step: -1) != nil
+        let targets = NavigationTargets(self)
+        let back = usableEntryIndex(from: navigationIndex - 1, step: -1, targets: targets) != nil
         let forward = navigationIndex >= 0
-            && usableEntryIndex(from: navigationIndex + 1, step: 1) != nil
+            && usableEntryIndex(from: navigationIndex + 1, step: 1, targets: targets) != nil
         if back != canGoBack { canGoBack = back }
         if forward != canGoForward { canGoForward = forward }
     }
@@ -537,6 +538,15 @@ final class AppState {
     /// feature being off counts. `navigateToRemoteSession` holds a banner
     /// click until it is set (`pendingRemoteSessionLink`).
     @ObservationIgnored var remoteMirrorLoaded = false
+    /// How many `refreshRemote()` calls have started. Each takes the next
+    /// number as its generation, so a higher one asked the daemon later.
+    @ObservationIgnored var remoteRefreshStartedGeneration: UInt64 = 0
+    /// The generation of the `refreshRemote()` whose answer the app holds: the
+    /// roster and mirror, or the refusal that cleared them. A refresh with a
+    /// lower generation publishes nothing. Compared against this rather than
+    /// the last one *started*, so a newer refresh that fails does not discard
+    /// the older one's good answer.
+    @ObservationIgnored var remoteRefreshPublishedGeneration: UInt64 = 0
     /// The daemon's remote-session mirror across all providers, fetched by
     /// `refreshRemote()`. See `AppState+Remote.swift`.
     var remoteSessions: [RemoteSessionInfo] = [] {
@@ -3641,7 +3651,10 @@ final class AppState {
             // that stale row's Delete button trashes the folder of a scratch
             // space that is now live.
             archivedScratchWorktrees.removeAll { $0.id == d.worktreeID }
-            Task { [weak self] in await self?.refreshWorktrees() }
+            Task { [weak self] in
+                await self?.refreshWorktrees()
+                await self?.refreshRemoteAfterRevive(of: d.worktreeID)
+            }
         case .reapRecordsChanged:
             if let repoID = selectedRepoID {
                 Task { [weak self] in await self?.refreshReapRecords(repoID: repoID) }
