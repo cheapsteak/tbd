@@ -2025,6 +2025,20 @@ public struct RemoteSessionInfo: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
+/// Params for `remote.sessions`. A caller that sends none gets every row.
+public struct RemoteSessionsParams: Codable, Sendable {
+    /// When true, the daemon leaves out sessions that have ended and that no
+    /// lane, pin or receipt still needs
+    /// (`RemoteSessionStore.list(exitedLastSeenBefore:)`). A session left out
+    /// is still mirrored: its absence does not mean the provider dropped it.
+    /// Optional (nil == false) for backward compatibility — old daemons
+    /// ignore the unknown key and return everything; old clients omit it.
+    public let excludeRetired: Bool?
+    public init(excludeRetired: Bool? = nil) {
+        self.excludeRetired = excludeRetired
+    }
+}
+
 public struct RemoteSessionsResult: Codable, Sendable {
     public let sessions: [RemoteSessionInfo]
     public init(sessions: [RemoteSessionInfo]) { self.sessions = sessions }

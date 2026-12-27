@@ -509,6 +509,57 @@ public struct RemoteSessionStore: Sendable {
         }
     }
 
+    /// `list()` minus the retired rows: sessions that have ended and that
+    /// nothing needs any more. Read-side only; no row is deleted.
+    ///
+    /// Only an `exited` row can be left out. Any other `state` (running,
+    /// starting, unknown, or a value this build has never seen) is always
+    /// returned, and so is an exited row that is pinned, bound to a lane that
+    /// is not archived, or named by a retained-transcript receipt. An exited
+    /// row with none of those is left out when either:
+    ///
+    ///  - **an archived lane binds it.** The lane is what the user filed away,
+    ///    so there is no waiting period, and the provider's own `archived`
+    ///    flag, which is usually set by that same gesture, does not keep it.
+    ///    Reviving the lane brings the row back.
+    ///  - **no lane binds it and the provider stopped reporting it**, with
+    ///    `lastSeen` strictly older than `exitedLastSeenBefore`, unless the
+    ///    provider flagged it `archived`: a declared archive horizon makes a
+    ///    provider stop listing sessions that still exist.
+    ///
+    /// The filter runs in SQL so the payload JSON of a row left out is never
+    /// decoded. `idx_worktree_provider_session` and
+    /// `idx_retained_transcript_provider_source_session` back the probes.
+    public func list(exitedLastSeenBefore cutoff: Date) async throws -> [RemoteSessionRow] {
+        try await writer.read { db in
+            try RemoteSessionRow.fetchAll(db, sql: """
+                SELECT r.* FROM remote_session r
+                WHERE NOT (
+                    r.state = 'exited'
+                    AND r.pinnedAt IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM worktree w
+                        WHERE w.providerName = r.provider AND w.providerSessionID = r.sessionID
+                          AND w.status != 'archived')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM retained_transcript t
+                        WHERE t.provider = r.provider AND t.source_session_id = r.sessionID)
+                    AND (
+                        EXISTS (
+                            SELECT 1 FROM worktree w
+                            WHERE w.providerName = r.provider AND w.providerSessionID = r.sessionID
+                              AND w.status = 'archived')
+                        OR (
+                            r.lastSeen < ?
+                            AND COALESCE(CASE WHEN json_valid(r.payload)
+                                              THEN json_extract(r.payload, '$.archived') END, 0) != 1)
+                    )
+                )
+                ORDER BY r.firstSeen DESC
+                """, arguments: [cutoff])
+        }
+    }
+
     /// Exact persisted time of the provider's last complete inventory. This
     /// is intentionally separate from row `lastSeen`, which can advance from
     /// the independent events stream.
