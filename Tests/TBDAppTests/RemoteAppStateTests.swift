@@ -28,6 +28,12 @@ private final class Recorder {
 
 private enum TestPinError: Error { case boom }
 
+private struct FetchGateTimeout: Error, CustomStringConvertible {
+    let started: Int
+    let expected: Int
+    var description: String { "only \(started) of \(expected) fetches started" }
+}
+
 /// Holds every call to an injected fetcher until the test releases it, so a
 /// test decides which of several overlapping calls is answered first. Calls
 /// are numbered from 0 in the order they arrive.
@@ -39,12 +45,17 @@ private final class FetchGate<Value: Sendable> {
         try await withCheckedThrowingContinuation { calls.append($0) }
     }
 
-    func waitForCalls(_ count: Int) async {
+    /// Throws rather than returning short, so no test goes on to release a
+    /// call that never arrived.
+    func waitForCalls(_ count: Int) async throws {
         let outcome = await pollUntilTrue(timeout: TestDeadlines.saturatedPass) { @MainActor in
             calls.count >= count
         }
-        // Continuing would index a call that never arrived.
-        precondition(outcome == .satisfied, "only \(calls.count) of \(count) fetches started")
+        switch outcome {
+        case .satisfied: return
+        case .cancelled: throw CancellationError()
+        case .timedOut: throw FetchGateTimeout(started: calls.count, expected: count)
+        }
     }
 
     func release(_ index: Int, _ result: Result<Value, any Error>) {
@@ -87,7 +98,7 @@ struct RemoteAppStateTests {
                 payload: RemoteSessionPayload(id: "s1", state: .running),
                 gone: false, dismissed: false, lastSeen: Date())
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: [provider]) }
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session]) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: [session]) }
 
             await state.refreshRemote()
 
@@ -111,14 +122,14 @@ struct RemoteAppStateTests {
             }
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
             state.retainedTranscriptsFetcher = { [] }
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session(.running)]) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: [session(.running)]) }
             await state.refreshRemote()
             let first = storage()
 
             await state.refreshRemote()
             #expect(storage() == first)
 
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [session(.exited)]) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: [session(.exited)]) }
             await state.refreshRemote()
             #expect(storage() != first)
             #expect(state.remoteSessions.first?.payload.state == .exited)
@@ -142,15 +153,15 @@ struct RemoteAppStateTests {
     /// gate: call 0 is the older refresh's, call 1 the newer one's.
     private func startTwoRefreshes(
         _ state: AppState
-    ) async -> (gate: FetchGate<RemoteSessionsResult>, older: Task<Void, Never>, newer: Task<Void, Never>) {
+    ) async throws -> (gate: FetchGate<RemoteSessionsResult>, older: Task<Void, Never>, newer: Task<Void, Never>) {
         let gate = FetchGate<RemoteSessionsResult>()
         state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
         state.retainedTranscriptsFetcher = { [] }
-        state.remoteSessionsFetcher = { try await gate.fetch() }
+        state.remoteSessionsFetcher = { _ in try await gate.fetch() }
         let older = Task { await state.refreshRemote() }
-        await gate.waitForCalls(1)
+        try await gate.waitForCalls(1)
         let newer = Task { await state.refreshRemote() }
-        await gate.waitForCalls(2)
+        try await gate.waitForCalls(2)
         return (gate, older, newer)
     }
 
@@ -163,10 +174,10 @@ struct RemoteAppStateTests {
         #expect(state.pendingRemoteSessionLink != nil)
     }
 
-    @Test func refreshRemote_olderAnswerAfterNewer_isDropped_andTheNewerAnswersAHeldClick() async {
-        await withStateAsync { state in
+    @Test func refreshRemote_olderAnswerAfterNewer_isDropped_andTheNewerAnswersAHeldClick() async throws {
+        try await withStateAsync { state in
             holdClick(state, sessionID: "new")
-            let (gate, older, newer) = await startTwoRefreshes(state)
+            let (gate, older, newer) = try await startTwoRefreshes(state)
 
             gate.release(1, .success(mirror("new")))
             await newer.value
@@ -183,9 +194,9 @@ struct RemoteAppStateTests {
     }
 
     /// Answers arriving in the order they were asked for both publish.
-    @Test func refreshRemote_olderAnswerBeforeNewer_bothPublish() async {
-        await withStateAsync { state in
-            let (gate, older, newer) = await startTwoRefreshes(state)
+    @Test func refreshRemote_olderAnswerBeforeNewer_bothPublish() async throws {
+        try await withStateAsync { state in
+            let (gate, older, newer) = try await startTwoRefreshes(state)
 
             gate.release(0, .success(mirror("old")))
             await older.value
@@ -200,10 +211,10 @@ struct RemoteAppStateTests {
     /// A failed refresh answered nothing, so it must not discard the older
     /// refresh's good answer: the mirror would stay unloaded and the click
     /// held.
-    @Test func refreshRemote_olderAnswerAfterNewerFailure_publishesAndAnswersAHeldClick() async {
-        await withStateAsync { state in
+    @Test func refreshRemote_olderAnswerAfterNewerFailure_publishesAndAnswersAHeldClick() async throws {
+        try await withStateAsync { state in
             holdClick(state, sessionID: "old")
-            let (gate, older, newer) = await startTwoRefreshes(state)
+            let (gate, older, newer) = try await startTwoRefreshes(state)
 
             gate.release(1, .failure(DaemonClientError.connectionFailed("boom")))
             await newer.value
@@ -220,9 +231,9 @@ struct RemoteAppStateTests {
         }
     }
 
-    @Test func refreshRemote_olderAnswerAfterUnavailable_doesNotResurrectTheMirror() async {
-        await withStateAsync { state in
-            let (gate, older, newer) = await startTwoRefreshes(state)
+    @Test func refreshRemote_olderAnswerAfterUnavailable_doesNotResurrectTheMirror() async throws {
+        try await withStateAsync { state in
+            let (gate, older, newer) = try await startTwoRefreshes(state)
 
             gate.release(1, .failure(Self.backendsOff))
             await newer.value
@@ -235,9 +246,9 @@ struct RemoteAppStateTests {
         }
     }
 
-    @Test func refreshRemote_olderUnavailableAfterNewerAnswer_doesNotClearTheMirror() async {
-        await withStateAsync { state in
-            let (gate, older, newer) = await startTwoRefreshes(state)
+    @Test func refreshRemote_olderUnavailableAfterNewerAnswer_doesNotClearTheMirror() async throws {
+        try await withStateAsync { state in
+            let (gate, older, newer) = try await startTwoRefreshes(state)
 
             gate.release(1, .success(mirror("new")))
             await newer.value
@@ -251,16 +262,16 @@ struct RemoteAppStateTests {
 
     /// The receipts are fetched after the mirror publishes, so a refusal can
     /// clear them while that fetch is still out.
-    @Test func refreshRemote_receiptsArrivingAfterUnavailable_areDropped() async {
-        await withStateAsync { state in
+    @Test func refreshRemote_receiptsArrivingAfterUnavailable_areDropped() async throws {
+        try await withStateAsync { state in
             let receipts = FetchGate<[RetainedTranscript]>()
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = { mirror("a") }
+            state.remoteSessionsFetcher = { _ in mirror("a") }
             state.retainedTranscriptsFetcher = { try await receipts.fetch() }
             let older = Task { await state.refreshRemote() }
-            await receipts.waitForCalls(1)
+            try await receipts.waitForCalls(1)
 
-            state.remoteSessionsFetcher = { throw Self.backendsOff }
+            state.remoteSessionsFetcher = { _ in throw Self.backendsOff }
             await state.refreshRemote()
 
             receipts.release(0, .success([RetainedTranscript(provider: "acme", key: "k", bytes: 1)]))
@@ -269,26 +280,190 @@ struct RemoteAppStateTests {
         }
     }
 
-    /// The daemon leaves an archived lane's ended session out of the app's
-    /// list, so a revived lane needs the list again. A local row has no
-    /// session to bring back.
-    @Test func refreshRemoteAfterRevive_reloadsForARemoteLaneOnly() async {
-        await withStateAsync { state in
-            let repoID = UUID()
-            let lane = Worktree(
-                repoID: repoID, name: "lane", displayName: "Lane", branch: "b",
-                path: "", tmuxServer: "", location: .remote(provider: "acme", sessionID: "s1"))
-            let local = Worktree(
-                repoID: repoID, name: "local", displayName: "Local", branch: "b", path: "/tmp/w", tmuxServer: "s")
-            state.worktrees = [repoID: [lane, local]]
-            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = { mirror("s1") }
-            state.retainedTranscriptsFetcher = { [] }
+    /// Two refreshes that both published and whose receipt fetches both wait:
+    /// call 0 is the older refresh's, call 1 the newer one's.
+    private func startTwoReceiptFetches(
+        _ state: AppState
+    ) async throws -> (gate: FetchGate<[RetainedTranscript]>, older: Task<Void, Never>, newer: Task<Void, Never>) {
+        let gate = FetchGate<[RetainedTranscript]>()
+        state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+        state.remoteSessionsFetcher = { _ in mirror("a") }
+        state.retainedTranscriptsFetcher = { try await gate.fetch() }
+        let older = Task { await state.refreshRemote() }
+        try await gate.waitForCalls(1)
+        let newer = Task { await state.refreshRemote() }
+        try await gate.waitForCalls(2)
+        return (gate, older, newer)
+    }
 
-            await state.refreshRemoteAfterRevive(of: local.id)
-            #expect(state.remoteSessions.isEmpty)
-            await state.refreshRemoteAfterRevive(of: lane.id)
-            #expect(state.remoteSessions.map(\.payload.id) == ["s1"])
+    private func receipt(_ key: String) -> [RetainedTranscript] {
+        [RetainedTranscript(provider: "acme", key: key, bytes: 1)]
+    }
+
+    /// The newer refresh published but its receipts failed, so the older
+    /// refresh's receipts are the best answer there is.
+    @Test func refreshRemote_olderReceiptsAfterNewerReceiptsFailed_areApplied() async throws {
+        try await withStateAsync { state in
+            let (gate, older, newer) = try await startTwoReceiptFetches(state)
+            gate.release(1, .failure(DaemonClientError.connectionFailed("boom")))
+            await newer.value
+            gate.release(0, .success(receipt("old")))
+            await older.value
+            #expect(state.retainedTranscripts.map(\.key) == ["old"])
+        }
+    }
+
+    @Test func refreshRemote_olderReceiptsAfterNewer_areDropped() async throws {
+        try await withStateAsync { state in
+            let (gate, older, newer) = try await startTwoReceiptFetches(state)
+            gate.release(1, .success(receipt("new")))
+            await newer.value
+            gate.release(0, .success(receipt("old")))
+            await older.value
+            #expect(state.retainedTranscripts.map(\.key) == ["new"])
+        }
+    }
+
+    // MARK: - hideRetiredRemoteSessions
+
+    @Test func hideRetiredFlag_unsetFollowsTheDefault_explicitChoiceWins() {
+        withState { state in
+            let defaults = state.userDefaults
+            let key = AppState.hideRetiredRemoteSessionsKey
+            #expect(!AppState.hideRetiredRemoteSessionsDefault)
+            #expect(defaults.object(forKey: key) == nil)
+            #expect(state.hideRetiredRemoteSessions == AppState.hideRetiredRemoteSessionsDefault)
+            defaults.set(false, forKey: key)
+            #expect(defaults.object(forKey: key) as? Bool == false)
+            #expect(!state.hideRetiredRemoteSessions)
+            defaults.set(true, forKey: key)
+            #expect(state.hideRetiredRemoteSessions)
+        }
+    }
+
+    /// Read at each refresh, so no relaunch is needed.
+    @Test func refreshRemote_asksForEveryRowUnlessTheFlagIsOn() async {
+        await withStateAsync { state in
+            let asked = Recorder()
+            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+            state.retainedTranscriptsFetcher = { [] }
+            state.remoteSessionsFetcher = { excludeRetired in
+                asked.record("\(excludeRetired)")
+                return mirror("a")
+            }
+            await state.refreshRemote()
+            state.userDefaults.set(false, forKey: AppState.hideRetiredRemoteSessionsKey)
+            await state.refreshRemote()
+            state.userDefaults.set(true, forKey: AppState.hideRetiredRemoteSessionsKey)
+            await state.refreshRemote()
+            #expect(asked.snapshot() == ["false", "false", "true"])
+        }
+    }
+
+    /// What decides is what the refresh asked for: here the flag is turned
+    /// off while the filtered answer is on its way.
+    @Test func refreshRemote_filteredAnswerKeepsRenames_unfilteredPrunesThem() async throws {
+        try await withStateAsync { state in
+            state.renameRemoteSession(provider: "acme", sessionID: "omitted", displayName: "mine")
+            let key = AppState.remoteSessionKey(provider: "acme", sessionID: "omitted")
+            state.userDefaults.set(true, forKey: AppState.hideRetiredRemoteSessionsKey)
+            let gate = FetchGate<RemoteSessionsResult>()
+            state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+            state.retainedTranscriptsFetcher = { [] }
+            state.remoteSessionsFetcher = { _ in try await gate.fetch() }
+
+            let filtered = Task { await state.refreshRemote() }
+            try await gate.waitForCalls(1)
+            state.userDefaults.set(false, forKey: AppState.hideRetiredRemoteSessionsKey)
+            gate.release(0, .success(mirror("a")))
+            await filtered.value
+            #expect(state.remoteSessionDisplayNames[key] == "mine")
+
+            let unfiltered = Task { await state.refreshRemote() }
+            try await gate.waitForCalls(2)
+            gate.release(1, .success(mirror("a")))
+            await unfiltered.value
+            #expect(state.remoteSessionDisplayNames[key] == nil)
+        }
+    }
+
+    // MARK: - Reviving a lane whose session was left out
+
+    /// A remote lane and a local worktree, both listed by every worktree
+    /// load. The terminal fetch after a load fails, which ends the load there
+    /// without a daemon.
+    private func reviveFixture(_ state: AppState, flagOn: Bool) -> (lane: Worktree, local: Worktree) {
+        let repoID = UUID()
+        let lane = Worktree(
+            repoID: repoID, name: "lane", displayName: "Lane", branch: "b",
+            path: "", tmuxServer: "", location: .remote(provider: "acme", sessionID: "s1"))
+        let local = Worktree(
+            repoID: repoID, name: "local", displayName: "Local", branch: "b", path: "/tmp/w", tmuxServer: "s")
+        if flagOn { state.userDefaults.set(true, forKey: AppState.hideRetiredRemoteSessionsKey) }
+        state.worktreesFetcher = { _ in [lane, local] }
+        state.terminalsListFetcher = { throw TestPinError.boom }
+        state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
+        state.retainedTranscriptsFetcher = { [] }
+        state.remoteSessionsFetcher = { _ in mirror("s1") }
+        return (lane, local)
+    }
+
+    private func revive(_ state: AppState, _ worktree: Worktree) {
+        state.handleDelta(.worktreeRevived(WorktreeDelta(
+            worktreeID: worktree.id, repoID: worktree.repoID, name: worktree.name, path: worktree.localPath)))
+    }
+
+    @Test func revivedRemoteLane_afterAFailedWorktreeLoad_reloadsTheMirrorOnceAtALaterLoad() async throws {
+        try await withStateAsync { state in
+            let (lane, local) = reviveFixture(state, flagOn: true)
+            let load = FetchGate<[Worktree]>()
+            let sessions = FetchGate<RemoteSessionsResult>()
+            state.worktreesFetcher = { _ in try await load.fetch() }
+            state.remoteSessionsFetcher = { _ in try await sessions.fetch() }
+            revive(state, lane)
+            try await load.waitForCalls(1)
+            load.release(0, .failure(TestPinError.boom))
+
+            // A load sent before the revive does not list the row yet.
+            state.worktreesFetcher = { _ in [local] }
+            await state.refreshWorktrees()
+            #expect(state.pendingRevivedWorktreeIDs == [lane.id])
+            #expect(state.remoteRefreshStartedGeneration == 0)
+
+            state.worktreesFetcher = { _ in [lane, local] }
+            await state.refreshWorktrees()
+            #expect(state.pendingRevivedWorktreeIDs.isEmpty)
+            try await sessions.waitForCalls(1)
+            sessions.release(0, .success(mirror("s1")))
+
+            await state.refreshWorktrees()
+            // A second reload would be a task queued before this one.
+            await Task { @MainActor in }.value
+            #expect(state.remoteRefreshStartedGeneration == 1)
+        }
+    }
+
+    @Test func revivedLocalWorktree_isDroppedWithoutReloadingTheMirror() async {
+        await withStateAsync { state in
+            let (_, local) = reviveFixture(state, flagOn: true)
+            revive(state, local)
+            #expect(state.pendingRevivedWorktreeIDs == [local.id])
+            await state.refreshWorktrees()
+            #expect(state.pendingRevivedWorktreeIDs.isEmpty)
+            await Task { @MainActor in }.value
+            #expect(state.remoteRefreshStartedGeneration == 0)
+        }
+    }
+
+    /// With every row in the mirror, a revived lane's session is already there.
+    @Test func revivedRemoteLane_withTheFlagOff_queuesNothing() async {
+        await withStateAsync { state in
+            let (lane, _) = reviveFixture(state, flagOn: false)
+            revive(state, lane)
+            #expect(state.pendingRevivedWorktreeIDs.isEmpty)
+            await state.refreshWorktrees()
+            await Task { @MainActor in }.value
+            #expect(state.remoteRefreshStartedGeneration == 0)
         }
     }
 
@@ -318,7 +493,7 @@ struct RemoteAppStateTests {
             state.remoteProvidersFetcher = {
                 throw DaemonClientError.rpcError(AppState.remoteBackendsDisabledMessage, code: nil)
             }
-            state.remoteSessionsFetcher = {
+            state.remoteSessionsFetcher = { _ in
                 throw DaemonClientError.rpcError(AppState.remoteBackendsDisabledMessage, code: nil)
             }
 
@@ -338,7 +513,7 @@ struct RemoteAppStateTests {
             state.remoteProvidersFetcher = {
                 throw DaemonClientError.connectionFailed("boom")
             }
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: []) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: []) }
 
             await state.refreshRemote()
 
@@ -366,7 +541,7 @@ struct RemoteAppStateTests {
             state.renameRemoteSession(provider: "acme", sessionID: "s2", displayName: "dead override")
 
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = {
+            state.remoteSessionsFetcher = { _ in
                 RemoteSessionsResult(sessions: [
                     RemoteSessionInfo(provider: "acme", payload: RemoteSessionPayload(id: "s1", state: .running),
                                        gone: false, dismissed: false, lastSeen: Date()),
@@ -397,7 +572,7 @@ struct RemoteAppStateTests {
             state.remoteProvidersFetcher = {
                 throw DaemonClientError.rpcError(AppState.remoteBackendsDisabledMessage, code: nil)
             }
-            state.remoteSessionsFetcher = {
+            state.remoteSessionsFetcher = { _ in
                 throw DaemonClientError.rpcError(AppState.remoteBackendsDisabledMessage, code: nil)
             }
 
@@ -416,7 +591,7 @@ struct RemoteAppStateTests {
         await withStateAsync { state in
             state.selectRemoteSession(provider: "acme", sessionID: "s1")
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: []) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: []) }
 
             await state.refreshRemote()
 
@@ -429,7 +604,7 @@ struct RemoteAppStateTests {
         await withStateAsync { state in
             state.selectRemoteSession(provider: "acme", sessionID: "s1")
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = {
+            state.remoteSessionsFetcher = { _ in
                 RemoteSessionsResult(sessions: [
                     RemoteSessionInfo(provider: "acme", payload: RemoteSessionPayload(id: "s1", state: .running),
                                        gone: false, dismissed: false, lastSeen: Date()),
@@ -477,7 +652,7 @@ struct RemoteAppStateTests {
                 config: RemoteProviderConfig(name: "acme", exec: "/bin/acme"),
                 describe: nil, health: .ok, errorMessage: nil, remediationLabel: nil, remediationCommand: nil)
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: [provider]) }
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: []) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: []) }
             #expect(state.remoteProviders.isEmpty)
 
             state.handleDelta(.remoteSessionsChanged)
@@ -738,7 +913,7 @@ struct RemoteAppStateTests {
                 calls.record("\(provider)/\(sessionID)/\(pinned)")
             }
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = {
+            state.remoteSessionsFetcher = { _ in
                 RemoteSessionsResult(sessions: [self.session("s1", pinnedAt: Date())])
             }
 
@@ -758,7 +933,7 @@ struct RemoteAppStateTests {
                 calls.record("\(provider)/\(sessionID)/\(pinned)")
             }
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: [self.session("s1")]) }
+            state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: [self.session("s1")]) }
 
             await state.setRemoteSessionPinned(provider: "acme", sessionID: "s1", pinned: false)
 
@@ -774,7 +949,7 @@ struct RemoteAppStateTests {
             state.remoteSessions = [self.session("s1")]
             state.remoteSessionPinSetter = { _, _, _ in throw TestPinError.boom }
             var refreshed = false
-            state.remoteSessionsFetcher = {
+            state.remoteSessionsFetcher = { _ in
                 refreshed = true
                 return RemoteSessionsResult(sessions: [])
             }
@@ -836,7 +1011,7 @@ struct RemoteAppStateTests {
             return RemoteDeleteResult(id: sessionID, deleted: probe.deletedFlag)
         }
         state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-        state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: []) }
+        state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: []) }
     }
 
     /// Exited, clean, and the provider can retain: nothing is at stake, so the
@@ -939,10 +1114,10 @@ struct RemoteAppStateTests {
         }
     }
 
-    private func withStateAsync(_ body: (AppState) async -> Void) async {
+    private func withStateAsync(_ body: (AppState) async throws -> Void) async rethrows {
         let suite = TestDefaultsSuite("TBDAppTests.Remote")
         let defaults = suite.defaults
         defer { suite.tearDown() }
-        await body(AppState(userDefaults: defaults))
+        try await body(AppState(userDefaults: defaults))
     }
 }

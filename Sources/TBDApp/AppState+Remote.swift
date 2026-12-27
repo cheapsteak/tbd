@@ -60,9 +60,12 @@ extension AppState {
     func refreshRemote() async {
         remoteRefreshStartedGeneration += 1
         let generation = remoteRefreshStartedGeneration
+        // Read once: what this answer means depends on what was asked for, not
+        // on what the flag says when it arrives.
+        let excludeRetired = hideRetiredRemoteSessions
         do {
             let providers = try await remoteProvidersFetcher()
-            let sessions = try await remoteSessionsFetcher()
+            let sessions = try await remoteSessionsFetcher(excludeRetired)
             // The O(N) work on the mirror (identity sets for pruning, the
             // changed-or-not comparison) runs off the main actor: this list
             // is the daemon's whole mirror.
@@ -88,7 +91,10 @@ extension AppState {
                !providers.providers.contains(where: { $0.config.name == selectedRemoteProvider }) {
                 self.selectedRemoteProvider = nil
             }
-            pruneRemoteSessionState(selections: derived.selections, keys: derived.keys)
+            // A session missing from a filtered answer may only be left out, and
+            // reviving its lane brings it back, so its rename is kept.
+            pruneRemoteSessionState(
+                selections: derived.selections, renameKeys: excludeRetired ? nil : derived.keys)
             remoteMirrorLoaded = true
             drainPendingRemoteSessionLink()
             // Best-effort and last, deliberately. The receipts only decide
@@ -97,9 +103,9 @@ extension AppState {
             // and the previous answer is a better one to keep than none.
             do {
                 let receipts = try await retainedTranscriptsFetcher()
-                // A newer refresh has published since and fetches its own, or
-                // was refused and cleared them.
-                guard generation == remoteRefreshPublishedGeneration else { return }
+                // Newer receipts, or a refusal that cleared them, came first.
+                guard generation > remoteReceiptsAppliedGeneration else { return }
+                remoteReceiptsAppliedGeneration = generation
                 retainedTranscripts = receipts
             } catch {
                 remoteLogger.error(
@@ -110,6 +116,7 @@ extension AppState {
             case .unavailable:
                 guard generation > remoteRefreshPublishedGeneration else { return }
                 remoteRefreshPublishedGeneration = generation
+                remoteReceiptsAppliedGeneration = generation
                 // Deliberately does NOT prune: the daemon hasn't reported
                 // anything here (the feature is off), so `remoteSessions`
                 // is being cleared locally, not authoritatively replaced. A
@@ -133,21 +140,26 @@ extension AppState {
         }
     }
 
-    /// `pruneRemoteSessionState(selections:keys:)` for a caller that holds the
+    /// `pruneRemoteSessionState(selections:renameKeys:)` for a caller that holds the
     /// session list rather than its identity sets.
     func pruneRemoteSessionState(toKnownSessions sessions: [RemoteSessionInfo]) {
         let identity = AppState.remoteSessionIdentitySets(sessions)
-        pruneRemoteSessionState(selections: identity.selections, keys: identity.keys)
+        pruneRemoteSessionState(selections: identity.selections, renameKeys: identity.keys)
     }
 
-    /// Reload the mirror after worktree `id` was revived, if it is a remote
-    /// lane. The daemon leaves an ended session out of the app's list while
-    /// its lane is archived, and a revive that changes nothing on the session
-    /// itself broadcasts no `.remoteSessionsChanged`, so without this the lane
-    /// would come back with no session behind it.
-    func refreshRemoteAfterRevive(of id: UUID) async {
-        guard findWorktree(id: id)?.providerBinding != nil else { return }
-        await refreshRemote()
+    /// Settle the revived worktrees a load just listed, and reload the mirror
+    /// if one is a remote lane. A filtered mirror leaves an ended session out
+    /// while its lane is archived, and a revive that changes nothing on the
+    /// session itself broadcasts no `.remoteSessionsChanged`, so without this
+    /// the lane would come back with no session behind it. A row the load does
+    /// not list stays pending: the load may have been sent before the revive,
+    /// or for another repo.
+    func settleRevivedWorktrees(listed: [Worktree]) {
+        guard !pendingRevivedWorktreeIDs.isEmpty else { return }
+        let settled = listed.filter { pendingRevivedWorktreeIDs.contains($0.id) }
+        pendingRevivedWorktreeIDs.subtract(settled.map(\.id))
+        guard settled.contains(where: { $0.providerBinding != nil }) else { return }
+        Task { [weak self] in await self?.refreshRemote() }
     }
 
     /// The pure part of the mirror refresh, safe to run off the main actor:
@@ -191,9 +203,16 @@ extension AppState {
     /// only from the success path of `refreshRemote()` — see the doc comment
     /// on the `.unavailable` branch there for why the disabled path must NOT
     /// prune.
-    func pruneRemoteSessionState(selections: Set<RemoteSessionSelection>, keys: Set<String>) {
+    ///
+    /// `renameKeys` is nil when the answer left sessions out on request
+    /// (`hideRetiredRemoteSessions`), and renames are then all kept: the user
+    /// typed them, so they stay few. Everything else here is in-memory state
+    /// about a row on screen, and goes with the row.
+    func pruneRemoteSessionState(selections: Set<RemoteSessionSelection>, renameKeys: Set<String>?) {
         unreadByRemoteSession = unreadByRemoteSession.filter { selections.contains($0.key) }
-        remoteSessionDisplayNames = remoteSessionDisplayNames.filter { keys.contains($0.key) }
+        if let renameKeys {
+            remoteSessionDisplayNames = remoteSessionDisplayNames.filter { renameKeys.contains($0.key) }
+        }
         pruneRemoteAttachState(toKnownSelections: selections)
         if let selected = selectedRemoteSession, !selections.contains(selected) {
             selectedRemoteSession = nil

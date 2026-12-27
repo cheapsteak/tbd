@@ -547,6 +547,16 @@ final class AppState {
     /// the last one *started*, so a newer refresh that fails does not discard
     /// the older one's good answer.
     @ObservationIgnored var remoteRefreshPublishedGeneration: UInt64 = 0
+    /// The generation of the `refreshRemote()` whose receipts, or refusal,
+    /// `retainedTranscripts` reflects. Apart from the published one, because
+    /// the receipts are a later fetch that can fail on its own: a newer
+    /// refresh whose receipts failed must not discard an older one's.
+    @ObservationIgnored var remoteReceiptsAppliedGeneration: UInt64 = 0
+    /// Worktrees revived while `hideRetiredRemoteSessions` is on that no
+    /// worktree load has listed yet. The load that lists one settles it
+    /// (`settleRevivedWorktrees`), so a failed load leaves it for the next. One
+    /// archived again before any load lists it stays here, which costs nothing.
+    @ObservationIgnored var pendingRevivedWorktreeIDs: Set<UUID> = []
     /// The daemon's remote-session mirror across all providers, fetched by
     /// `refreshRemote()`. See `AppState+Remote.swift`.
     var remoteSessions: [RemoteSessionInfo] = [] {
@@ -2896,9 +2906,10 @@ final class AppState {
     @ObservationIgnored lazy var remoteProvidersFetcher: @MainActor () async throws -> RemoteProvidersResult =
         { [daemonClient] in try await daemonClient.remoteProviders() }
     /// How `refreshRemote()` fetches the session mirror — injectable for the
-    /// same reason as `remoteProvidersFetcher`.
-    @ObservationIgnored lazy var remoteSessionsFetcher: @MainActor () async throws -> RemoteSessionsResult =
-        { [daemonClient] in try await daemonClient.remoteSessions() }
+    /// same reason as `remoteProvidersFetcher`. The argument is whether to
+    /// leave out retired sessions (`hideRetiredRemoteSessions`).
+    @ObservationIgnored lazy var remoteSessionsFetcher: @MainActor (Bool) async throws -> RemoteSessionsResult =
+        { [daemonClient] in try await daemonClient.remoteSessions(excludeRetired: $0) }
     /// How `refreshRemote()` fetches the retained-transcript receipts —
     /// injectable for the same reason as `remoteProvidersFetcher`.
     @ObservationIgnored lazy var retainedTranscriptsFetcher: @MainActor () async throws -> [RetainedTranscript] =
@@ -3651,10 +3662,8 @@ final class AppState {
             // that stale row's Delete button trashes the folder of a scratch
             // space that is now live.
             archivedScratchWorktrees.removeAll { $0.id == d.worktreeID }
-            Task { [weak self] in
-                await self?.refreshWorktrees()
-                await self?.refreshRemoteAfterRevive(of: d.worktreeID)
-            }
+            if hideRetiredRemoteSessions { pendingRevivedWorktreeIDs.insert(d.worktreeID) }
+            Task { [weak self] in await self?.refreshWorktrees() }
         case .reapRecordsChanged:
             if let repoID = selectedRepoID {
                 Task { [weak self] in await self?.refreshReapRecords(repoID: repoID) }
@@ -4808,6 +4817,7 @@ final class AppState {
             if repoID == nil {
                 worktreesLoaded = true
             }
+            settleRevivedWorktrees(listed: allWts)
 
             // Single RPC — fetch all terminals, group client-side
             let terminalSnapshotGeneration = terminalReplacementObservationGeneration
@@ -5329,6 +5339,29 @@ final class AppState {
     /// the first release. See the spec's Rollout section. Do not flip this to
     /// `false` as a "soak" without the owner's decision.
     static let quietToolRowsDefault = true
+
+    /// UserDefaults key gating whether the app asks the daemon to leave
+    /// retired remote sessions out of the mirror
+    /// (`RemoteSessionsParams.excludeRetired`). On, ended sessions whose lane
+    /// is archived, and ones with no lane the provider stopped reporting,
+    /// disappear from the provider desk and the sidebar's Ended groups. They
+    /// are most of a long-lived mirror, which the app walks on the main actor.
+    /// There is no Settings toggle while it soaks:
+    /// `defaults write com.github.cheapsteak.tbd hideRetiredRemoteSessions -bool true`.
+    /// An unbundled build reads the `TBDApp` domain instead. Read at each
+    /// refresh, so it takes effect at the next one with no relaunch.
+    static let hideRetiredRemoteSessionsKey = "hideRetiredRemoteSessions"
+
+    /// The one default for `hideRetiredRemoteSessionsKey`. Off, because it
+    /// hides rows users already see. An unset key follows this constant and an
+    /// explicit choice survives a change to it.
+    static let hideRetiredRemoteSessionsDefault = false
+
+    static func hideRetiredRemoteSessions(defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: hideRetiredRemoteSessionsKey) as? Bool ?? hideRetiredRemoteSessionsDefault
+    }
+
+    var hideRetiredRemoteSessions: Bool { Self.hideRetiredRemoteSessions(defaults: userDefaults) }
 
     /// UserDefaults key for the usage reset-time display preference
     /// (Settings → Claude → "Usage reset times"). Stores the raw value of

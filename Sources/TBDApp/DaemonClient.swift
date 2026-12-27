@@ -1548,13 +1548,13 @@ actor DaemonClient {
         try await callNoParamsAsync(method: RPCMethod.remoteProviders, resultType: RemoteProvidersResult.self)
     }
 
-    /// List the daemon's remote-session mirror across all providers, without
-    /// the ended sessions nothing needs any more
-    /// (`RemoteSessionsParams.excludeRetired`). They are most of a long-lived
-    /// mirror, and the app holds and walks this list on the main actor.
-    func remoteSessions() async throws -> RemoteSessionsResult {
+    /// List the daemon's remote-session mirror across all providers: every
+    /// row, or without the ended sessions nothing needs any more
+    /// (`RemoteSessionsParams.excludeRetired`).
+    func remoteSessions(excludeRetired: Bool) async throws -> RemoteSessionsResult {
         try await callAsync(
-            method: RPCMethod.remoteSessions, params: RemoteSessionsParams(excludeRetired: true),
+            method: RPCMethod.remoteSessions,
+            params: RemoteSessionsParams(excludeRetired: excludeRetired ? true : nil),
             resultType: RemoteSessionsResult.self)
     }
 

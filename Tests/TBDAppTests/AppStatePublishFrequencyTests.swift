@@ -652,7 +652,7 @@ struct RemoteRefreshTests {
         defer { suite.tearDown() }
         let state = AppState(userDefaults: defaults)
         state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-        state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: []) }
+        state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: []) }
 
         await state.refreshRemote()
 

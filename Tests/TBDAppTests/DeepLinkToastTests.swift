@@ -509,7 +509,7 @@ struct DeepLinkToastTests {
             #expect(state.pendingRemoteSessionLink == held)
 
             state.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            state.remoteSessionsFetcher = { [session = remoteSession("s1")] in
+            state.remoteSessionsFetcher = { [session = remoteSession("s1")] _ in
                 RemoteSessionsResult(sessions: [session])
             }
             state.retainedTranscriptsFetcher = { [] }
