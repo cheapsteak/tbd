@@ -302,7 +302,7 @@ struct NavigationHistoryPersistenceTests {
                     gone: false, dismissed: false, lastSeen: Date())
             }
             second.remoteProvidersFetcher = { RemoteProvidersResult(providers: []) }
-            second.remoteSessionsFetcher = { RemoteSessionsResult(sessions: sessions) }
+            second.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: sessions) }
             second.retainedTranscriptsFetcher = { [] }
             await second.refreshRemote()
             #expect(second.canGoBack)

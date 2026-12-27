@@ -1548,9 +1548,14 @@ actor DaemonClient {
         try await callNoParamsAsync(method: RPCMethod.remoteProviders, resultType: RemoteProvidersResult.self)
     }
 
-    /// List the daemon's remote-session mirror across all providers.
-    func remoteSessions() async throws -> RemoteSessionsResult {
-        try await callNoParamsAsync(method: RPCMethod.remoteSessions, resultType: RemoteSessionsResult.self)
+    /// List the daemon's remote-session mirror across all providers: every
+    /// row, or without the ended sessions nothing needs any more
+    /// (`RemoteSessionsParams.excludeRetired`).
+    func remoteSessions(excludeRetired: Bool) async throws -> RemoteSessionsResult {
+        try await callAsync(
+            method: RPCMethod.remoteSessions,
+            params: RemoteSessionsParams(excludeRetired: excludeRetired ? true : nil),
+            resultType: RemoteSessionsResult.self)
     }
 
     /// Create a new remote session via `provider`. `paramsJSON` is the raw JSON

@@ -328,7 +328,7 @@ struct SidebarWorkflowGroupsToggleTests {
         let retired = SidebarGroupID(owner: .provider("retired"), kind: .remote)
         state.expandedSidebarGroups = [retired]
         state.retainedTranscriptsFetcher = { [] }
-        state.remoteSessionsFetcher = { RemoteSessionsResult(sessions: []) }
+        state.remoteSessionsFetcher = { _ in RemoteSessionsResult(sessions: []) }
 
         state.remoteProvidersFetcher = {
             throw DaemonClientError.rpcError(AppState.remoteBackendsDisabledMessage, code: nil)

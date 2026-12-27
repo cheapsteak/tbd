@@ -191,7 +191,20 @@ extension RPCRouter {
         return try RPCResponse(result: RemoteProvidersResult(providers: await manager.providerStatuses()))
     }
 
-    func handleRemoteSessions() async throws -> RPCResponse {
+    /// How long an `exited` mirror row with no lane stays in a
+    /// `remote.sessions` answer that excludes retired sessions, counted from
+    /// when the provider last reported it. Past this the row is left out
+    /// (never deleted) unless something still needs it; see
+    /// `RemoteSessionStore.list(exitedLastSeenBefore:)`.
+    static let remoteExitedSessionKeepInterval: TimeInterval = 6 * 60 * 60
+
+    /// The mirror: every row by default, or without the retired ones when the
+    /// caller asks (`RemoteSessionsParams.excludeRetired`).
+    func handleRemoteSessions(
+        excludeRetired: Bool = false,
+        now: Date = Date(),
+        exitedKeepInterval: TimeInterval = RPCRouter.remoteExitedSessionKeepInterval
+    ) async throws -> RPCResponse {
         guard let manager = try await remoteGate() else {
             return RemoteGateRefusal.backendsDisabled.response
         }
@@ -199,7 +212,10 @@ extension RPCRouter {
             await manager.providerStatuses()
                 .filter(\.hasStaleSnapshot)
                 .map { $0.config.name })
-        let rows = try await db.remoteSessions.list()
+        let rows = excludeRetired
+            ? try await db.remoteSessions.list(
+                exitedLastSeenBefore: now.addingTimeInterval(-exitedKeepInterval))
+            : try await db.remoteSessions.list()
         let sessions = rows.compactMap { row -> RemoteSessionInfo? in
             guard var payload = row.decodedPayload else { return nil }
             if staleProviders.contains(row.provider) {

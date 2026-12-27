@@ -339,35 +339,19 @@ extension AppState {
     /// Internal (not private) because `updateNavigationFlags()` lives in
     /// AppState.swift (next to its `private(set)` flags) and needs the walker
     /// to compute usability-aware values.
+    ///
+    /// `targets` holds what entries are checked against; a caller that walks
+    /// both ways passes one so the walks share it.
     func usableEntryIndex(
         from start: Int,
         step: Int,
-        excluding archivedID: UUID? = nil
+        excluding archivedID: UUID? = nil,
+        targets: NavigationTargets? = nil
     ) -> Int? {
-        // Built ONCE per walk and threaded through isUsableEntry — rebuilding
-        // it per entry made every selection change O(entries × worktrees).
-        // allWorktrees includes scratch spaces, so back/forward can land on a
-        // live scratch selection instead of skipping it as stale.
-        let existingWorktreeIDs = Set(allWorktrees.map(\.id))
-        // A remote-session entry is usable iff the daemon's mirror still
-        // reports it AND it hasn't been dismissed — `gone` (still reported,
-        // just no longer live) stays usable, matching the detail view and
-        // context menu, which both still render a gone row (read-only) rather
-        // than treating it as absent. Built once per walk for the same
-        // reason `existingWorktreeIDs` is.
-        let usableRemoteSelections = Set(
-            remoteSessions
-                .filter { !$0.dismissed }
-                .map { RemoteSessionSelection(provider: $0.provider, sessionID: $0.payload.id) }
-        )
+        let targets = targets ?? NavigationTargets(self)
         var index = start
         while index >= 0 && index < navigationEntries.count {
-            if isUsableEntry(
-                navigationEntries[index],
-                excluding: archivedID,
-                existingWorktreeIDs: existingWorktreeIDs,
-                usableRemoteSelections: usableRemoteSelections
-            ) { return index }
+            if isUsableEntry(navigationEntries[index], excluding: archivedID, targets: targets) { return index }
             index += step
         }
         return nil
@@ -375,25 +359,21 @@ extension AppState {
 
     /// Whether a history entry is still a valid landing spot: worktree entries
     /// must not reference `archivedID` (when given) and every referenced
-    /// worktree must still exist in `existingWorktreeIDs` (built once per walk
-    /// by `usableEntryIndex`); repo entries must reference a repo we still
+    /// worktree must still exist; repo entries must reference a repo we still
     /// know about; remote-session entries must still be present (and not
-    /// dismissed) in `usableRemoteSelections`.
+    /// dismissed) in the mirror.
     private func isUsableEntry(
-        _ entry: NavigationEntry,
-        excluding archivedID: UUID? = nil,
-        existingWorktreeIDs: Set<UUID>,
-        usableRemoteSelections: Set<RemoteSessionSelection>
+        _ entry: NavigationEntry, excluding archivedID: UUID?, targets: NavigationTargets
     ) -> Bool {
         switch entry {
         case .worktrees(let ids):
             guard !ids.isEmpty else { return false }
             if let archivedID, ids.contains(archivedID) { return false }
-            return ids.allSatisfy { existingWorktreeIDs.contains($0) }
+            return ids.allSatisfy { targets.worktreeIDs.contains($0) }
         case .repo(let id):
             return repos.contains { $0.id == id }
         case .remoteSession(let selection):
-            return usableRemoteSelections.contains(selection)
+            return targets.remoteSelections.contains(selection)
         }
     }
 
@@ -607,4 +587,30 @@ extension AppState {
         else { return nil }
         return RemoteSessionSelection(provider: binding.provider, sessionID: binding.sessionID)
     }
+}
+
+/// What a history walk checks entries against. Each set is built at most once,
+/// so a walk stays linear, and only when an entry of its kind is reached:
+/// `updateNavigationFlags()` runs on every remote refresh, and the nearest
+/// entry usually settles it. Good for one synchronous walk, never stored: it
+/// keeps what it first read.
+@MainActor
+final class NavigationTargets {
+    private let appState: AppState
+
+    init(_ appState: AppState) { self.appState = appState }
+
+    /// `allWorktrees` includes scratch spaces, so back/forward can land on a
+    /// live scratch selection instead of skipping it as stale.
+    private(set) lazy var worktreeIDs = Set(appState.allWorktrees.map(\.id))
+
+    /// A remote-session entry is usable iff the mirror still reports it AND it
+    /// hasn't been dismissed. `gone` (still reported, just no longer live)
+    /// stays usable, matching the detail view and context menu, which both
+    /// still render a gone row (read-only) rather than treating it as absent.
+    private(set) lazy var remoteSelections = Set(
+        appState.remoteSessions
+            .filter { !$0.dismissed }
+            .map { RemoteSessionSelection(provider: $0.provider, sessionID: $0.payload.id) }
+    )
 }

@@ -49,20 +49,52 @@ extension AppState {
     /// worktrees have loaded too (`drainPendingRemoteSessionLink`). A failure
     /// leaves a held click held, and the poll retries the load while it is
     /// (`retryRemoteLoadForHeldClick`).
+    ///
+    /// Refreshes overlap: each delta starts one, and each suspends for its
+    /// fetches and its off-main derivation. Whichever finishes last must not
+    /// win, so an answer older than the one already published is dropped
+    /// (`remoteRefreshPublishedGeneration`). Dropping it leaves nothing
+    /// undone: the newer answer has already set `remoteMirrorLoaded` and
+    /// replayed a held click. A failure publishes nothing, so it does not
+    /// stop an older refresh from publishing.
     func refreshRemote() async {
+        remoteRefreshStartedGeneration += 1
+        let generation = remoteRefreshStartedGeneration
+        // Read once: what this answer means depends on what was asked for, not
+        // on what the flag says when it arrives.
+        let excludeRetired = hideRetiredRemoteSessions
         do {
             let providers = try await remoteProvidersFetcher()
-            let sessions = try await remoteSessionsFetcher()
+            let sessions = try await remoteSessionsFetcher(excludeRetired)
+            // The O(N) work on the mirror (identity sets for pruning, the
+            // changed-or-not comparison) runs off the main actor: this list
+            // is the daemon's whole mirror.
+            let publishedBeforeDerivation = remoteRefreshPublishedGeneration
+            let derived = await AppState.deriveRemoteMirror(
+                previous: remoteSessions, incoming: sessions.sessions)
+            guard generation > remoteRefreshPublishedGeneration else { return }
+            // Skip an identical assignment: the setter and `didSet` each walk
+            // the whole mirror on the main actor to find that out. If another
+            // refresh published while this one derived, the comparison was
+            // against a mirror since replaced, so assign.
+            let mirrorChanged = derived.changed
+                || remoteRefreshPublishedGeneration != publishedBeforeDerivation
+            remoteRefreshPublishedGeneration = generation
             remoteProviders = providers.providers
             remoteProvidersLoaded = true
-            remoteSessions = sessions.sessions
+            if mirrorChanged {
+                remoteSessions = sessions.sessions
+            }
             updateNavigationFlags()
             pruneExpandedSidebarGroups(providerNames: Set(providers.providers.map(\.config.name)))
             if let selectedRemoteProvider,
                !providers.providers.contains(where: { $0.config.name == selectedRemoteProvider }) {
                 self.selectedRemoteProvider = nil
             }
-            pruneRemoteSessionState(toKnownSessions: sessions.sessions)
+            // A session missing from a filtered answer may only be left out, and
+            // reviving its lane brings it back, so its rename is kept.
+            pruneRemoteSessionState(
+                selections: derived.selections, renameKeys: excludeRetired ? nil : derived.keys)
             remoteMirrorLoaded = true
             drainPendingRemoteSessionLink()
             // Best-effort and last, deliberately. The receipts only decide
@@ -70,7 +102,11 @@ extension AppState {
             // here must not clear the roster and the mirror that did arrive —
             // and the previous answer is a better one to keep than none.
             do {
-                retainedTranscripts = try await retainedTranscriptsFetcher()
+                let receipts = try await retainedTranscriptsFetcher()
+                // Newer receipts, or a refusal that cleared them, came first.
+                guard generation > remoteReceiptsAppliedGeneration else { return }
+                remoteReceiptsAppliedGeneration = generation
+                retainedTranscripts = receipts
             } catch {
                 remoteLogger.error(
                     "Failed to refresh retained transcripts: \(error, privacy: .public)")
@@ -78,6 +114,9 @@ extension AppState {
         } catch {
             switch AppState.classifyRemoteRefreshFailure(error) {
             case .unavailable:
+                guard generation > remoteRefreshPublishedGeneration else { return }
+                remoteRefreshPublishedGeneration = generation
+                remoteReceiptsAppliedGeneration = generation
                 // Deliberately does NOT prune: the daemon hasn't reported
                 // anything here (the feature is off), so `remoteSessions`
                 // is being cleared locally, not authoritatively replaced. A
@@ -101,6 +140,56 @@ extension AppState {
         }
     }
 
+    /// `pruneRemoteSessionState(selections:renameKeys:)` for a caller that holds the
+    /// session list rather than its identity sets.
+    func pruneRemoteSessionState(toKnownSessions sessions: [RemoteSessionInfo]) {
+        let identity = AppState.remoteSessionIdentitySets(sessions)
+        pruneRemoteSessionState(selections: identity.selections, renameKeys: identity.keys)
+    }
+
+    /// Settle the revived worktrees a load just listed, and reload the mirror
+    /// if one is a remote lane. A filtered mirror leaves an ended session out
+    /// while its lane is archived, and a revive that changes nothing on the
+    /// session itself broadcasts no `.remoteSessionsChanged`, so without this
+    /// the lane would come back with no session behind it. A row the load does
+    /// not list stays pending: the load may have been sent before the revive,
+    /// or for another repo.
+    func settleRevivedWorktrees(listed: [Worktree]) {
+        guard !pendingRevivedWorktreeIDs.isEmpty else { return }
+        let settled = listed.filter { pendingRevivedWorktreeIDs.contains($0.id) }
+        pendingRevivedWorktreeIDs.subtract(settled.map(\.id))
+        guard settled.contains(where: { $0.providerBinding != nil }) else { return }
+        Task { [weak self] in await self?.refreshRemote() }
+    }
+
+    /// The pure part of the mirror refresh, safe to run off the main actor:
+    /// the identity sets `pruneRemoteSessionState` needs and whether the
+    /// incoming mirror differs from what the app already holds.
+    nonisolated static func deriveRemoteMirror(
+        previous: [RemoteSessionInfo], incoming: [RemoteSessionInfo]
+    ) async -> (selections: Set<RemoteSessionSelection>, keys: Set<String>, changed: Bool) {
+        await Task.detached(priority: .userInitiated) {
+            let identity = remoteSessionIdentitySets(incoming)
+            return (identity.selections, identity.keys, previous != incoming)
+        }.value
+    }
+
+    /// The selection and the `remoteSessionKey` of every session, which is what
+    /// `pruneRemoteSessionState` keeps.
+    nonisolated static func remoteSessionIdentitySets(
+        _ sessions: [RemoteSessionInfo]
+    ) -> (selections: Set<RemoteSessionSelection>, keys: Set<String>) {
+        var selections = Set<RemoteSessionSelection>()
+        var keys = Set<String>()
+        selections.reserveCapacity(sessions.count)
+        keys.reserveCapacity(sessions.count)
+        for session in sessions {
+            selections.insert(RemoteSessionSelection(provider: session.provider, sessionID: session.payload.id))
+            keys.insert(remoteSessionKey(provider: session.provider, sessionID: session.payload.id))
+        }
+        return (selections, keys)
+    }
+
     /// Prunes `unreadByRemoteSession` and `remoteSessionDisplayNames` down to
     /// the sessions the daemon just authoritatively returned, and clears
     /// `selectedRemoteSession` if the selected session is no longer among
@@ -114,11 +203,16 @@ extension AppState {
     /// only from the success path of `refreshRemote()` — see the doc comment
     /// on the `.unavailable` branch there for why the disabled path must NOT
     /// prune.
-    func pruneRemoteSessionState(toKnownSessions sessions: [RemoteSessionInfo]) {
-        let selections = Set(sessions.map { RemoteSessionSelection(provider: $0.provider, sessionID: $0.payload.id) })
-        let keys = Set(sessions.map { AppState.remoteSessionKey(provider: $0.provider, sessionID: $0.payload.id) })
+    ///
+    /// `renameKeys` is nil when the answer left sessions out on request
+    /// (`hideRetiredRemoteSessions`), and renames are then all kept: the user
+    /// typed them, so they stay few. Everything else here is in-memory state
+    /// about a row on screen, and goes with the row.
+    func pruneRemoteSessionState(selections: Set<RemoteSessionSelection>, renameKeys: Set<String>?) {
         unreadByRemoteSession = unreadByRemoteSession.filter { selections.contains($0.key) }
-        remoteSessionDisplayNames = remoteSessionDisplayNames.filter { keys.contains($0.key) }
+        if let renameKeys {
+            remoteSessionDisplayNames = remoteSessionDisplayNames.filter { renameKeys.contains($0.key) }
+        }
         pruneRemoteAttachState(toKnownSelections: selections)
         if let selected = selectedRemoteSession, !selections.contains(selected) {
             selectedRemoteSession = nil

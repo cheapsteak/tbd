@@ -1112,7 +1112,8 @@ public final class RPCRouter: Sendable {
             case RPCMethod.remoteProviders:
                 return try await handleRemoteProviders()
             case RPCMethod.remoteSessions:
-                return try await handleRemoteSessions()
+                let params = try decoder.decode(RemoteSessionsParams.self, from: request.paramsData)
+                return try await handleRemoteSessions(excludeRetired: params.excludeRetired ?? false)
             case RPCMethod.remoteCreate:
                 return try await handleRemoteCreate(request.paramsData, actor: request.actor)
             case RPCMethod.remoteStop:

@@ -528,7 +528,7 @@ private func stubRemoteLoad(
         if let failure { throw failure }
         return RemoteProvidersResult(providers: [])
     }
-    appState.remoteSessionsFetcher = {
+    appState.remoteSessionsFetcher = { _ in
         if let failure { throw failure }
         return RemoteSessionsResult(sessions: sessions)
     }
@@ -960,7 +960,7 @@ private final class RemoteFetchCount {
         fetches.value += 1
         return RemoteProvidersResult(providers: [])
     }
-    appState.remoteSessionsFetcher = {
+    appState.remoteSessionsFetcher = { _ in
         fetches.value += 1
         return RemoteSessionsResult(sessions: [])
     }
@@ -1000,7 +1000,7 @@ private final class RemoteFetchCount {
         fetches.value += 1
         return RemoteProvidersResult(providers: [])
     }
-    appState.remoteSessionsFetcher = {
+    appState.remoteSessionsFetcher = { _ in
         fetches.value += 1
         return RemoteSessionsResult(sessions: [])
     }
@@ -1197,7 +1197,7 @@ private func showsHeldClickToast(_ appState: AppState) -> Bool {
         fetches.value += 1
         return RemoteProvidersResult(providers: [])
     }
-    appState.remoteSessionsFetcher = {
+    appState.remoteSessionsFetcher = { _ in
         fetches.value += 1
         return RemoteSessionsResult(sessions: [])
     }
