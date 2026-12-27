@@ -48,6 +48,30 @@ struct RemoteCommand: ParsableCommand {
 ///    ambiguous and resolves to nothing rather than to a guess: acting on the
 ///    wrong session is worse than being asked to say which.
 enum RemoteSessionRef {
+    /// Resolves `raw`, fetching only the worktree rows its form needs: none for
+    /// the compound or a mirror row's id, and the rows that could match for any
+    /// other UUID or a name.
+    ///
+    /// Archived rows are searched on purpose: a lane that was retired is exactly
+    /// the one whose transcript somebody wants to keep.
+    static func resolve(
+        _ raw: String, sessions: [RemoteSessionInfo], lookup: WorktreeLookup
+    ) throws -> (provider: String, sessionID: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let worktrees: [Worktree]
+        if trimmed.isEmpty || trimmed.contains("/") {
+            worktrees = []
+        } else if let uuid = UUID(uuidString: trimmed) {
+            // A mirror row's id is derived from its provider and session id, so
+            // a worktree with the same id could only name the same session.
+            let isMirrorRow = sessions.contains { $0.id == uuid }
+            worktrees = try isMirrorRow ? [] : lookup.row(id: uuid).map { [$0] } ?? []
+        } else {
+            worktrees = try lookup.rows(named: trimmed)
+        }
+        return resolve(trimmed, sessions: sessions, worktrees: worktrees)
+    }
+
     static func resolve(
         _ raw: String, sessions: [RemoteSessionInfo], worktrees: [Worktree]
     ) -> (provider: String, sessionID: String)? {
@@ -85,12 +109,12 @@ enum RemoteSessionRef {
 // MARK: - Shared plumbing
 
 /// The daemon-side facts a `tbd remote` subcommand needs before it calls
-/// anything: which providers exist and what they declared, which sessions are
-/// mirrored, and which worktrees are bound to one.
+/// anything: which providers exist and what they declared, and which sessions
+/// are mirrored. Worktree rows are not part of it: only some operands need any,
+/// so `RemoteSessionRef.resolve` fetches them when one does.
 struct RemoteFleetSnapshot {
     let providers: [RemoteProviderStatus]
     let sessions: [RemoteSessionInfo]
-    let worktrees: [Worktree]
 
     func capabilities(of provider: String) -> Set<String> {
         Set(providers.first { $0.config.name == provider }?.describe?.capabilities ?? [])
@@ -115,14 +139,7 @@ func readRemoteFleet(client: SocketClient) throws -> RemoteFleetSnapshot {
         method: RPCMethod.remoteProviders, resultType: RemoteProvidersResult.self)
     let sessions = try client.call(
         method: RPCMethod.remoteSessions, resultType: RemoteSessionsResult.self)
-    // Archived rows are included on purpose: a lane that was retired is exactly
-    // the one whose transcript somebody wants to keep.
-    let worktrees = try client.call(
-        method: RPCMethod.worktreeList,
-        params: WorktreeListParams(excludeArchived: false, includeSessionCounts: false),
-        resultType: [Worktree].self)
-    return RemoteFleetSnapshot(
-        providers: providers.providers, sessions: sessions.sessions, worktrees: worktrees)
+    return RemoteFleetSnapshot(providers: providers.providers, sessions: sessions.sessions)
 }
 
 /// Write one line to stderr. Everything a key-returning command says that is
@@ -213,8 +230,8 @@ struct RemoteRetain: AsyncParsableCommand {
     mutating func run() async throws {
         let client = SocketClient()
         let fleet = try readRemoteFleet(client: client)
-        guard let target = RemoteSessionRef.resolve(
-            session, sessions: fleet.sessions, worktrees: fleet.worktrees) else {
+        guard let target = try RemoteSessionRef.resolve(
+            session, sessions: fleet.sessions, lookup: WorktreeLookup(client: client)) else {
             remoteNote("Error: could not resolve '\(session)' to a remote session")
             throw ExitCode.failure
         }
@@ -682,8 +699,8 @@ struct RemoteDelete: AsyncParsableCommand {
     mutating func run() async throws {
         let client = SocketClient()
         let fleet = try readRemoteFleet(client: client)
-        guard let target = RemoteSessionRef.resolve(
-            session, sessions: fleet.sessions, worktrees: fleet.worktrees) else {
+        guard let target = try RemoteSessionRef.resolve(
+            session, sessions: fleet.sessions, lookup: WorktreeLookup(client: client)) else {
             remoteNote("Error: could not resolve '\(session)' to a remote session")
             throw ExitCode.failure
         }
@@ -762,8 +779,8 @@ struct RemoteDismiss: AsyncParsableCommand {
     mutating func run() async throws {
         let client = SocketClient()
         let fleet = try readRemoteFleet(client: client)
-        guard let target = RemoteSessionRef.resolve(
-            session, sessions: fleet.sessions, worktrees: fleet.worktrees) else {
+        guard let target = try RemoteSessionRef.resolve(
+            session, sessions: fleet.sessions, lookup: WorktreeLookup(client: client)) else {
             remoteNote("Error: could not resolve '\(session)' to a remote session")
             throw ExitCode.failure
         }
@@ -804,8 +821,8 @@ struct RemoteReconnect: AsyncParsableCommand {
     mutating func run() async throws {
         let client = SocketClient()
         let fleet = try readRemoteFleet(client: client)
-        guard let target = RemoteSessionRef.resolve(
-            session, sessions: fleet.sessions, worktrees: fleet.worktrees) else {
+        guard let target = try RemoteSessionRef.resolve(
+            session, sessions: fleet.sessions, lookup: WorktreeLookup(client: client)) else {
             remoteNote("Error: could not resolve '\(session)' to a remote session")
             throw ExitCode.failure
         }
@@ -1134,7 +1151,7 @@ struct RemoteCreate: AsyncParsableCommand {
             seedKey = try importTranscript(readTranscriptOperand(fromFile), client: client)
         } else if let continueTerminal {
             seedKey = try carryLocalConversation(
-                terminalRef: continueTerminal, client: client, fleet: fleet)
+                terminalRef: continueTerminal, client: client)
         }
 
         let session = try client.call(
@@ -1167,7 +1184,7 @@ struct RemoteCreate: AsyncParsableCommand {
     /// The teleport: read a local terminal's Claude transcript, check what
     /// would be left behind, and store the conversation on the provider.
     private func carryLocalConversation(
-        terminalRef: String, client: SocketClient, fleet: RemoteFleetSnapshot
+        terminalRef: String, client: SocketClient
     ) throws -> String {
         guard let terminalID = UUID(uuidString: terminalRef) else {
             throw CLIError.invalidArgument(
@@ -1188,7 +1205,7 @@ struct RemoteCreate: AsyncParsableCommand {
         // The precondition runs before the import, so a refusal costs nothing
         // on the provider. An import that succeeded and was then abandoned
         // would leave a retained blob nobody will ever use.
-        if let worktree = fleet.worktrees.first(where: { $0.id == terminal.worktreeID }),
+        if let worktree = try WorktreeLookup(client: client).row(id: terminal.worktreeID),
            worktree.location.isLocal, !worktree.localPath.isEmpty {
             if let summary = readTeleportSummary(worktreePath: worktree.localPath) {
                 if let refusal = TeleportPrecondition.refusal(summary, force: force) {
@@ -1371,8 +1388,8 @@ func runRemoteSessionVerb(
 ) throws {
     let client = SocketClient()
     let fleet = try readRemoteFleet(client: client)
-    guard let target = RemoteSessionRef.resolve(
-        session, sessions: fleet.sessions, worktrees: fleet.worktrees) else {
+    guard let target = try RemoteSessionRef.resolve(
+        session, sessions: fleet.sessions, lookup: WorktreeLookup(client: client)) else {
         remoteNote("Error: could not resolve '\(session)' to a remote session")
         throw ExitCode.failure
     }
@@ -1510,8 +1527,8 @@ struct RemoteTranscript: AsyncParsableCommand {
     mutating func run() async throws {
         let client = SocketClient()
         let fleet = try readRemoteFleet(client: client)
-        guard let target = RemoteSessionRef.resolve(
-            session, sessions: fleet.sessions, worktrees: fleet.worktrees) else {
+        guard let target = try RemoteSessionRef.resolve(
+            session, sessions: fleet.sessions, lookup: WorktreeLookup(client: client)) else {
             remoteNote("Error: could not resolve '\(session)' to a remote session")
             throw ExitCode.failure
         }
