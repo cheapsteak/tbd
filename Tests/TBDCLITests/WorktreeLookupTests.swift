@@ -27,11 +27,12 @@ struct WorktreeLookupTests {
                     if params.excludeArchived == true, row.status == .archived { return false }
                     if params.scratchOnly == true, row.repoID != nil { return false }
                     guard let query = params.nameQuery else { return true }
-                    // Code point by code point, like SQLite's LIKE: `contains`
-                    // on String would apply canonical equivalence.
+                    // Like SQLite's LIKE: code point by code point, folding the
+                    // case of ASCII only. `contains` on String would apply
+                    // canonical equivalence, and `lowercased()` would turn the
+                    // Kelvin sign into "k".
                     return [row.name, row.displayName].contains { text in
-                        Array(text.lowercased().utf8)
-                            .containsRun(Array(query.lowercased().utf8))
+                        asciiFolded(text).containsRun(asciiFolded(query))
                     }
                 }
             }
@@ -127,6 +128,11 @@ struct WorktreeLookupTests {
         // "e" may be the base of a combining mark, so it is left out.
         ("cafe\u{301} menu", "menu"),
         ("caf\u{e9}", "ca"),
+        ("K lane", "lane"),
+        ("Kit;lane`x", "lane"),
+        ("k lane", "k lane"),
+        ("K", nil),
+        (";K`", nil),
         ("\u{e9}", nil),
         ("e\u{301}", nil),
         ("", nil),
@@ -144,6 +150,29 @@ struct WorktreeLookupTests {
         let daemon = StubDaemon([decomposed, composed])
         #expect(try resolveWorktreeNameOrID("caf\u{e9}", lookup: daemon.lookup) == decomposed.id)
         #expect(try resolveWorktreeNameOrID("the\u{301} vert", lookup: daemon.lookup) == composed.id)
+    }
+
+    /// U+212A is the Kelvin sign, which Swift calls equal to "K". The daemon
+    /// does not, so "K" must stay out of the query.
+    @Test func aNameStoredWithAnASCIILookalikeStillResolves() throws {
+        for (stored, operand) in [
+            ("\u{212A} lane", "K lane"), ("K lane", "\u{212A} lane"),
+            ("a\u{37E}b", "a;b"), ("a\u{1FEF}b", "a`b"),
+        ] {
+            let target = row("x", displayName: stored)
+            let daemon = StubDaemon([target, row("other")])
+            #expect(try resolveWorktreeNameOrID(operand, lookup: daemon.lookup) == target.id)
+        }
+    }
+
+    @Test(arguments: ["K lane", "\u{212A} lane"])
+    func rowsDifferingOnlyByAnASCIILookalikeAreAmbiguous(operand: String) {
+        let daemon = StubDaemon([
+            row("K lane"), row("x", displayName: "\u{212A} lane", status: .archived),
+        ])
+        #expect(throws: CLIError.self) {
+            try resolveWorktreeNameOrID(operand, lookup: daemon.lookup)
+        }
     }
 
     // MARK: - tbd remote operands
@@ -252,6 +281,10 @@ struct WorktreeLookupTests {
         #expect(try ScratchList.scratchSpaces(lookup: daemon.lookup).map(\.id) == [live.id, old.id])
         #expect(daemon.requests.map(\.scratchOnly) == [true])
     }
+}
+
+private func asciiFolded(_ text: String) -> [UInt8] {
+    text.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }
 }
 
 private extension Array where Element == UInt8 {

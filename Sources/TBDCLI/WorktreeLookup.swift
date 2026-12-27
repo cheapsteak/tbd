@@ -49,23 +49,37 @@ struct WorktreeLookup {
         )).filter { $0.name == name || $0.displayName == name }
     }
 
+    /// ASCII characters that a non-ASCII one is canonically equivalent to: the
+    /// Greek question mark (U+037E), the Greek varia (U+1FEF) and the Kelvin
+    /// sign (U+212A). A scan of every Unicode scalar found no others. Lowercase
+    /// "k" is not one: the Kelvin sign equals "K" alone.
+    private static let asciiWithLookalikes: Set<Unicode.Scalar> = [";", "`", "K"]
+
     /// A `nameQuery` that every row named exactly `name` is sure to match, or
-    /// nil when there is none: the longest run of ASCII in `name`.
+    /// nil when there is none: the longest run in `name` that can be stored only
+    /// one way.
     ///
-    /// Only ASCII is sent because the two sides compare differently. The daemon
-    /// matches code point by code point, while Swift's `==` treats a composed
-    /// and a decomposed "é" as equal, so a query holding one spelling would drop
-    /// a row stored in the other. For the same reason a run stops short of an
-    /// ASCII character directly before a non-ASCII one: that pair may be a
-    /// letter and its combining mark, stored elsewhere as one code point.
+    /// The two sides compare differently. The daemon matches code point by code
+    /// point, while Swift's `==` treats canonically equivalent spellings as
+    /// equal, so a query holding one spelling would drop a row stored in the
+    /// other. A run therefore ends at:
+    /// - any non-ASCII character, and also leaves out the ASCII character
+    ///   directly before it: the pair may be a letter and its combining mark,
+    ///   stored elsewhere as one code point;
+    /// - any of `asciiWithLookalikes`.
     static func nameQuery(forExactName name: String) -> String? {
         let scalars = Array(name.unicodeScalars)
         var best: Range<Int> = 0..<0
         var start = 0
         for index in 0...scalars.count {
-            let atEnd = index == scalars.count
-            guard atEnd || !scalars[index].isASCII else { continue }
-            let end = atEnd ? index : max(start, index - 1)
+            var end = index
+            if index < scalars.count {
+                if !scalars[index].isASCII {
+                    end = max(start, index - 1)
+                } else if !asciiWithLookalikes.contains(scalars[index]) {
+                    continue
+                }
+            }
             if end - start > best.count { best = start..<end }
             start = index + 1
         }
